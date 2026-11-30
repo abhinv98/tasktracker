@@ -14,6 +14,7 @@ import { mayRecruitFor, myCandidate, recruitAccess, type RecruitAccess } from ".
 import { ARCHIVED, addToCandidates, followApplication, rowsOf, settleTeams, standing, today, withTeam } from "./lib/candidates";
 import { livePositions, loadPipelines } from "./lib/pipelines";
 import { appliedIn, matches } from "./lib/applicantMatch";
+import { dayStart, newest } from "./lib/recruitOverview";
 import { webAddress } from "./lib/links";
 import { mailProblem, stopsEverySend, textToHtml } from "./lib/mail";
 import { candidateContact } from "./recruitBank";
@@ -124,6 +125,13 @@ export function positionOfApplicant(live: readonly Doc<"recruitJobs">[]) {
   return (c: { jobSourceId: number; position?: string }) => roles.get(`${c.jobSourceId} ${(c.position ?? "").trim().toLowerCase()}`) ?? c.jobSourceId;
 }
 
+/** Applicants newest applied first (undated last), through by_created: from a "YYYY-MM-DD" day (India time)
+ *  on when one is given, so a 30-day view reads 30 days; with none, everyone. appliedIn still decides. */
+export const byApplied = (ctx: QueryCtx, from?: string) => {
+  const start = dayStart(from);
+  return ctx.db.query("recruitCandidates").withIndex("by_created", (r) => (start === null ? r : r.gte("createdAt", start))).order("desc");
+};
+
 /** Who applied between two days ("YYYY-MM-DD"), for a list's date filter. Neither: everyone. */
 const appliedArgs = { from: v.optional(v.string()), to: v.optional(v.string()) };
 
@@ -137,7 +145,7 @@ async function positionsWithCounts(ctx: QueryCtx, from?: string, to?: string) {
   if (!access) return [];
   const live = livePositions(await ctx.db.query("recruitJobs").collect());
   const jobs = live.filter((j) => mayRecruitFor(access, j.sourceId));
-  const candidates = (await ctx.db.query("recruitCandidates").collect()).filter((c) => appliedIn(c.createdAt, from, to));
+  const candidates = (await byApplied(ctx, from).collect()).filter((c) => appliedIn(c.createdAt, from, to));
   const at = positionOfApplicant(live);
 
   const none = () => ({ total: 0, fresh: 0, shortlisted: 0, onHold: 0, rejected: 0, lastApplied: 0 });
@@ -267,17 +275,18 @@ export const recentApplicants = query({
     const at = positionOfApplicant(live);
     const statusOf = (stage: string) =>
       stage === "applied" ? "new" : stage === "on_hold" || stage === "rejected" ? stage : "shortlisted";
-    return (await ctx.db.query("recruitCandidates").collect())
-      .filter(
+    return (
+      await newest(
+        byApplied(ctx, from),
         (r) =>
           mayRecruitFor(access, r.jobSourceId) &&
           jobs.has(r.jobSourceId) &&
           (jobSourceId === undefined || at(r) === jobSourceId) &&
           (!status || statusOf(r.stage ?? "applied") === status) &&
-          appliedIn(r.createdAt, from, to)
+          appliedIn(r.createdAt, from, to),
+        Math.min(limit ?? 10, 300)
       )
-      .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
-      .slice(0, Math.min(limit ?? 10, 300))
+    )
       // The role they are for, where they named one: what the list says and filters by.
       .map((r) => ({ ...shown(access, r), jobName: jobs.get(at(r))!, positionId: at(r) }));
   },
@@ -309,11 +318,7 @@ export const searchCandidates = query({
     if (s.length < 2) return [];
     const jobs = await ctx.db.query("recruitJobs").collect();
     const at = positionOfApplicant(livePositions(jobs));
-    const rows = await ctx.db.query("recruitCandidates").collect();
-    return rows
-      .filter((r) => mayRecruitFor(access, r.jobSourceId) && matches(r, s) && appliedIn(r.createdAt, from, to))
-      .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
-      .slice(0, limit ?? 20)
+    return (await newest(byApplied(ctx, from), (r) => mayRecruitFor(access, r.jobSourceId) && matches(r, s) && appliedIn(r.createdAt, from, to), limit ?? 20))
       .map((r) => ({
         ...shown(access, r),
         jobName: nameOf(jobs.find((j) => j.sourceId === at(r))),

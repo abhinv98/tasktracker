@@ -160,8 +160,11 @@ export default defineSchema({
   })
     .index("by_status", ["status"])
     .index("by_type_brand", ["briefType", "brandId"])
+    .searchIndex("search_title", { searchField: "title" })
+    .searchIndex("search_description", { searchField: "description" })
     .index("by_manager", ["assignedManagerId"])
-    .index("by_priority", ["globalPriority"]),
+    .index("by_priority", ["globalPriority"])
+    .index("by_brand", ["brandId"]),
 
   // ─── BRIEF ↔ TEAM (Many-to-Many) ─────────────
   briefTeams: defineTable({
@@ -265,9 +268,13 @@ export default defineSchema({
     .index("by_brief", ["briefId"])
     .index("by_assignee", ["assigneeId"])
     .index("by_assignee_sort", ["assigneeId", "sortOrder"])
+    .searchIndex("search_title", { searchField: "title", filterFields: ["assigneeId"] })
     .index("by_brief_assignee", ["briefId", "assigneeId"])
     .index("by_parent", ["parentTaskId"])
-    .index("by_assigned_by", ["assignedBy"]),
+    .index("by_assigned_by", ["assignedBy"])
+    .index("by_deadline", ["deadline"])
+    .index("by_completed", ["completedAt"])
+    .index("by_brief_deadline", ["briefId", "deadline"]),
 
   // ─── DELIVERABLES ────────────────────────────
   deliverables: defineTable({
@@ -352,7 +359,9 @@ export default defineSchema({
     manual: v.boolean(),
   })
     .index("by_task", ["taskId"])
-    .index("by_user", ["userId"]),
+    .index("by_user", ["userId"])
+    .index("by_user_stopped", ["userId", "stoppedAt"])
+    .index("by_started", ["startedAt"]),
 
   // ─── TASK DAILY SUMMARIES ─────────────────────
   taskDailySummaries: defineTable({
@@ -421,7 +430,9 @@ export default defineSchema({
   })
     .index("by_recipient", ["recipientId"])
     .index("by_recipient_read", ["recipientId", "read"])
-    .index("by_recipient_time", ["recipientId", "createdAt"]),
+    .index("by_recipient_time", ["recipientId", "createdAt"])
+    .index("by_brief", ["briefId", "recipientId", "createdAt"])
+    .index("by_task", ["taskId", "recipientId", "createdAt"]),
 
   // ─── USER AUDIT LOG ──────────────────────────
   // Who changed whose role / deleted whom. Readable only by the owner.
@@ -529,7 +540,8 @@ export default defineSchema({
     createdAt: v.number(),
   })
     .index("by_user_date", ["userId", "date"])
-    .index("by_task", ["taskId"]),
+    .index("by_task", ["taskId"])
+    .index("by_date", ["date"]),
 
   // ─── DAILY NOTES (Calendar Planner) ───────
   dailyNotes: defineTable({
@@ -577,7 +589,8 @@ export default defineSchema({
   })
     .index("by_participants", ["senderId", "recipientId", "createdAt"])
     .index("by_recipient", ["recipientId", "createdAt"])
-    .index("by_sender_recipient", ["senderId", "recipientId"]),
+    .index("by_sender_recipient", ["senderId", "recipientId"])
+    .index("by_recipient_read", ["recipientId", "readAt"]),
 
   // ─── BRAND DOCUMENTS ──────────────────
   brandDocuments: defineTable({
@@ -738,7 +751,8 @@ export default defineSchema({
     createdAt: v.number(),
   })
     .index("by_brand", ["brandId"])
-    .index("by_jsr_link", ["jsrLinkId"]),
+    .index("by_jsr_link", ["jsrLinkId"])
+    .index("by_status", ["status"]),
 
   // ─── JSR MESSAGES (brand manager <-> client) ──
   jsrMessages: defineTable({
@@ -1213,6 +1227,9 @@ export default defineSchema({
     .index("by_job", ["jobSourceId"])
     .index("by_source", ["sourceId"])
     .index("by_email", ["email"])
+    .index("by_created", ["createdAt"])
+    .index("by_stage_updated", ["stageUpdatedAt"])
+    .searchIndex("search_name", { searchField: "name", filterFields: ["jobSourceId"] })
     .index("by_status", ["status"])
     .index("by_stage", ["stage"]),
 
@@ -1380,7 +1397,8 @@ export default defineSchema({
     ),
     openQuestions: v.array(v.string()),
     nextMeeting: v.optional(v.string()),
-    transcript: v.string(),
+    /** Old rows only: new and re-run meetings keep it in echoTranscripts (echo.moveTranscripts moves the rest). */
+    transcript: v.optional(v.string()),
     /** Echo has an MP3 of the call (played through a signed link, see echo.recordingUrl). */
     hasRecording: v.optional(v.boolean()),
     /** The brand this meeting is filed under: worked out from who was in it, or picked by its owner. */
@@ -1403,6 +1421,12 @@ export default defineSchema({
     .index("by_owner_time", ["ownerId", "startedAt"])
     .index("by_session", ["sessionId"])
     .index("by_recruit_job", ["recruitJobSourceId", "startedAt"]),
+
+  // A meeting's transcript, kept off echoMeetings so listing meetings stays light.
+  echoTranscripts: defineTable({
+    meetingId: v.id("echoMeetings"),
+    transcript: v.string(),
+  }).index("by_meeting", ["meetingId"]),
 
   // People from outside the company seen in meetings, and the brand they belong
   // to. Once someone is known here, a meeting they are in files itself.

@@ -64,14 +64,39 @@ async function requireActivePortalClient(ctx: QueryCtx | MutationCtx): Promise<C
   return client;
 }
 
-/** Non-archived briefs + their tasks for a brand (same scan approach as jsr.ts). */
+/** Non-archived briefs + their tasks for a brand, both in creation order
+ *  (the order the old whole-table scans returned). */
 async function brandBriefsAndTasks(ctx: QueryCtx | MutationCtx, brandId: Id<"brands">) {
-  const briefs = await ctx.db.query("briefs").collect();
-  const brandBriefs = briefs.filter((b) => b.brandId === brandId && b.status !== "archived");
-  const briefIds = new Set(brandBriefs.map((b) => b._id));
-  const allTasks = await ctx.db.query("tasks").collect();
-  const brandTasks = allTasks.filter((t) => briefIds.has(t.briefId));
+  const briefs = await ctx.db
+    .query("briefs")
+    .withIndex("by_brand", (q) => q.eq("brandId", brandId))
+    .collect();
+  const brandBriefs = briefs.filter((b) => b.status !== "archived");
+  const perBrief = await Promise.all(
+    brandBriefs.map((b) =>
+      ctx.db
+        .query("tasks")
+        .withIndex("by_brief", (q) => q.eq("briefId", b._id))
+        .collect()
+    )
+  );
+  const brandTasks = perBrief.flat().sort((a, b) => a._creationTime - b._creationTime);
   return { brandBriefs, brandTasks };
+}
+
+/** Every deliverable waiting on a client (all brands), in creation order. Callers keep only their brand's tasks. */
+async function pendingClientDeliverables(ctx: QueryCtx | MutationCtx) {
+  return await ctx.db
+    .query("deliverables")
+    .withIndex("by_clientStatus", (q) => q.eq("clientStatus", "pending_client"))
+    .collect();
+}
+
+async function deliverablesOfTask(ctx: QueryCtx | MutationCtx, taskId: Id<"tasks">) {
+  return await ctx.db
+    .query("deliverables")
+    .withIndex("by_task", (q) => q.eq("taskId", taskId))
+    .collect();
 }
 
 /** Map of linked task id → published (client-visible) status for the brand's
@@ -536,9 +561,8 @@ export const getPortalSession = query({
     // Sidebar badge counts
     const { brandTasks } = await brandBriefsAndTasks(ctx, client.clientBrandId);
     const taskIds = new Set(brandTasks.map((t) => t._id));
-    const allDeliverables = await ctx.db.query("deliverables").collect();
-    const pendingApprovals = allDeliverables.filter(
-      (d) => d.clientStatus === "pending_client" && taskIds.has(d.taskId)
+    const pendingApprovals = (await pendingClientDeliverables(ctx)).filter((d) =>
+      taskIds.has(d.taskId)
     ).length;
     const inputRequests = brandTasks.filter(
       (t) => t.clientFacing && t.needsClientInput
@@ -619,7 +643,6 @@ export const getPortalDashboard = query({
       .query("jsrRemarks")
       .withIndex("by_brand", (q) => q.eq("brandId", brandId))
       .collect();
-    const allDeliverables = await ctx.db.query("deliverables").collect();
 
     const rows = await Promise.all(
       requests
@@ -642,10 +665,8 @@ export const getPortalDashboard = query({
                 .sort((a, b) => a.createdAt - b.createdAt)
                 .map(remarkShape);
               // Only approved or client-routed work; rejected/pending drafts stay internal.
-              const dels = allDeliverables.filter(
-                (d) =>
-                  d.taskId === task._id &&
-                  (d.status === "approved" || d.clientStatus !== undefined)
+              const dels = (await deliverablesOfTask(ctx, task._id)).filter(
+                (d) => d.status === "approved" || d.clientStatus !== undefined
               );
               deliverables = await Promise.all(
                 dels.map(async (d) => ({
@@ -1098,7 +1119,6 @@ export const getMonthlyLog = query({
       .query("jsrClientTasks")
       .withIndex("by_brand", (q) => q.eq("brandId", client.clientBrandId))
       .collect();
-    const allDeliverables = await ctx.db.query("deliverables").collect();
 
     const entries = [];
     for (const r of requests) {
@@ -1116,7 +1136,7 @@ export const getMonthlyLog = query({
         requestedBy: r.clientName,
         completedAt,
         monthKey: monthKeyFromTimestamp(completedAt),
-        deliverableCount: allDeliverables.filter((d) => d.taskId === task._id).length,
+        deliverableCount: (await deliverablesOfTask(ctx, task._id)).length,
       });
     }
 
@@ -1134,10 +1154,9 @@ export const getClientPendingWork = query({
     const taskById = new Map(brandTasks.map((t) => [t._id, t]));
 
     // Deliverables awaiting client approval
-    const allDeliverables = await ctx.db.query("deliverables").collect();
     const pendingDeliverables = await Promise.all(
-      allDeliverables
-        .filter((d) => d.clientStatus === "pending_client" && taskById.has(d.taskId))
+      (await pendingClientDeliverables(ctx))
+        .filter((d) => taskById.has(d.taskId))
         .map(async (d) => {
           const task = taskById.get(d.taskId)!;
           const brief = brandBriefs.find((b) => b._id === task.briefId);
@@ -1424,14 +1443,13 @@ export const getFeedbackLog = query({
       .query("jsrRemarks")
       .withIndex("by_brand", (q) => q.eq("brandId", brandId))
       .collect();
-    const allDeliverables = await ctx.db.query("deliverables").collect();
     for (const r of remarks) {
       if (r.senderType !== "client") continue;
       let context = "Comment";
       if (r.taskId && taskById.has(r.taskId)) {
         context = `Task: ${taskById.get(r.taskId)!.title}`;
       } else if (r.deliverableId) {
-        const d = allDeliverables.find((x) => x._id === r.deliverableId);
+        const d = await ctx.db.get(r.deliverableId);
         const task = d ? taskById.get(d.taskId) : undefined;
         context = task ? `Deliverable on: ${task.title}` : "Deliverable comment";
       }
@@ -1444,13 +1462,22 @@ export const getFeedbackLog = query({
       });
     }
 
-    // Deliverable change requests / denials
-    for (const d of allDeliverables) {
+    // Deliverable change requests / denials (all brands, creation order; kept to this brand's tasks below)
+    const reviewed = (
+      await Promise.all(
+        (["client_changes_requested", "client_denied"] as const).map((cs) =>
+          ctx.db
+            .query("deliverables")
+            .withIndex("by_clientStatus", (q) => q.eq("clientStatus", cs))
+            .collect()
+        )
+      )
+    )
+      .flat()
+      .sort((a, b) => a._creationTime - b._creationTime);
+    for (const d of reviewed) {
       if (!taskById.has(d.taskId)) continue;
-      if (
-        (d.clientStatus === "client_changes_requested" || d.clientStatus === "client_denied") &&
-        d.clientNote
-      ) {
+      if (d.clientNote) {
         entries.push({
           kind: "deliverable_changes",
           content: d.clientNote,

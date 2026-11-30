@@ -26,10 +26,14 @@ export const getTimeEntries = query({
       .withIndex("by_task", (q) => q.eq("taskId", taskId))
       .collect();
 
-    const users = await ctx.db.query("users").collect();
+    const users = new Map(
+      await Promise.all(
+        [...new Set(entries.map((e) => e.userId))].map(async (id) => [id, await ctx.db.get(id)] as const)
+      )
+    );
 
     return entries.map((e) => {
-      const user = users.find((u) => u._id === e.userId);
+      const user = users.get(e.userId);
       return {
         ...e,
         userName: user?.name ?? user?.email ?? "Unknown",
@@ -44,13 +48,11 @@ export const getActiveTimer = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return null;
 
-    const entries = await ctx.db
+    // The oldest entry without stoppedAt (stoppedAt is only ever Date.now()).
+    const active = await ctx.db
       .query("timeEntries")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .collect();
-
-    // Find an entry without stoppedAt
-    const active = entries.find((e) => !e.stoppedAt);
+      .withIndex("by_user_stopped", (q) => q.eq("userId", userId).eq("stoppedAt", undefined))
+      .first();
     if (!active) return null;
 
     const task = await ctx.db.get(active.taskId);
@@ -66,11 +68,10 @@ export const startTimer = mutation({
     await assertCanLogTime(ctx, userId, taskId);
 
     // Stop any active timer first
-    const entries = await ctx.db
+    const active = await ctx.db
       .query("timeEntries")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .collect();
-    const active = entries.find((e) => !e.stoppedAt);
+      .withIndex("by_user_stopped", (q) => q.eq("userId", userId).eq("stoppedAt", undefined))
+      .first();
     if (active) {
       const elapsed = Math.round((Date.now() - active.startedAt) / 60000);
       await ctx.db.patch(active._id, {

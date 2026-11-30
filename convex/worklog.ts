@@ -1,7 +1,7 @@
 import { getAuthUserId } from "./lib/internalAuth";
 import { query } from "./_generated/server";
 import { v } from "convex/values";
-import { Id } from "./_generated/dataModel";
+import { Doc, Id } from "./_generated/dataModel";
 
 export const getEmployeeWorkLog = query({
   args: { date: v.string() }, // "YYYY-MM-DD"
@@ -14,8 +14,6 @@ export const getEmployeeWorkLog = query({
     const allUsers = await ctx.db.query("users").collect();
     // Include ALL users (employees, admins, super admins) — not just employees
     const employees = allUsers.filter((u) => u.name || u.email);
-    const allTasks = await ctx.db.query("tasks").collect();
-    const allTimeEntries = await ctx.db.query("timeEntries").collect();
 
     // IST calendar day; the Convex runtime is UTC.
     const dayStart = new Date(date + "T00:00:00+05:30").getTime();
@@ -27,15 +25,39 @@ export const getEmployeeWorkLog = query({
       .query("activityLog")
       .withIndex("by_time", (q) => q.gte("timestamp", dayStart).lte("timestamp", dayEnd))
       .collect();
-
-    const taskById = new Map<string, (typeof allTasks)[number]>(allTasks.map((t) => [t._id, t]));
-    const tasksByAssignee = new Map<string, typeof allTasks>();
-    for (const t of allTasks) {
-      const arr = tasksByAssignee.get(t.assigneeId);
-      if (arr) arr.push(t);
-      else tasksByAssignee.set(t.assigneeId, [t]);
+    // Same for time entries and tasks: only the day's, not every one ever made.
+    // Put back in table order (as a full read returns them), which sets the list order below.
+    const byCreation = <T extends { _creationTime: number }>(rows: T[]) =>
+      rows.sort((a, b) => a._creationTime - b._creationTime);
+    const allTimeEntries = byCreation(
+      await ctx.db
+        .query("timeEntries")
+        .withIndex("by_started", (q) => q.gte("startedAt", dayStart).lte("startedAt", dayEnd))
+        .collect()
+    );
+    const dueToday = byCreation(
+      await ctx.db
+        .query("tasks")
+        .withIndex("by_deadline", (q) => q.gte("deadline", dayStart).lte("deadline", dayEnd))
+        .collect()
+    );
+    const doneToday = byCreation(
+      await ctx.db
+        .query("tasks")
+        .withIndex("by_completed", (q) => q.gte("completedAt", dayStart).lte("completedAt", dayEnd))
+        .collect()
+    );
+    const taskById = new Map<string, Doc<"tasks">>([...dueToday, ...doneToday].map((t) => [t._id, t]));
+    const otherIds = new Set<Id<"tasks">>([
+      ...allTimeEntries.map((te) => te.taskId),
+      ...dayActivity.flatMap((al) => (al.taskId ? [al.taskId] : [])),
+    ]);
+    for (const id of otherIds) {
+      if (taskById.has(id)) continue;
+      const task = await ctx.db.get(id);
+      if (task) taskById.set(id, task);
     }
-    const briefCache = new Map<string, any>();
+    const briefCache = new Map<string, Doc<"briefs"> | null>();
     const getBrief = async (id: Id<"briefs">) => {
       if (!briefCache.has(id)) briefCache.set(id, await ctx.db.get(id));
       return briefCache.get(id);
@@ -43,12 +65,10 @@ export const getEmployeeWorkLog = query({
 
     const employeeWorkLogs = await Promise.all(employees.map(async (emp) => {
       const taskIds = new Set<string>();
-      const ownTasks = tasksByAssignee.get(emp._id) ?? [];
+      const own = (t: Doc<"tasks">) => t.assigneeId === emp._id;
 
       // Tasks with deadline on this date
-      const tasksWithDeadline = ownTasks.filter(
-        (t) => t.deadline && t.deadline >= dayStart && t.deadline <= dayEnd
-      );
+      const tasksWithDeadline = dueToday.filter(own);
       tasksWithDeadline.forEach((t) => taskIds.add(t._id));
 
       // Tasks with time entries on this date
@@ -60,15 +80,13 @@ export const getEmployeeWorkLog = query({
 
       // Tasks with activity (status changes) on this date. Only their own
       // tasks: creating or approving someone else's task isn't their work.
-      const ownTaskIds = new Set(ownTasks.map((t) => t._id as string));
       for (const al of dayActivity) {
-        if (al.userId === emp._id && al.taskId && ownTaskIds.has(al.taskId)) taskIds.add(al.taskId);
+        const task = al.taskId ? taskById.get(al.taskId) : undefined;
+        if (al.userId === emp._id && task && own(task)) taskIds.add(task._id);
       }
 
       // Tasks completed on this date
-      const completedToday = ownTasks.filter(
-        (t) => t.completedAt && t.completedAt >= dayStart && t.completedAt <= dayEnd
-      );
+      const completedToday = doneToday.filter(own);
       completedToday.forEach((t) => taskIds.add(t._id));
 
       const tasks = (await Promise.all([...taskIds]
@@ -165,7 +183,7 @@ export const getTaskManifest = query({
           return {
             briefId: brief._id,
             briefTitle: brief.title,
-            briefType: (brief as any).briefType,
+            briefType: brief.briefType,
             brandName: brand?.name ?? "No Brand",
             brandColor: brand?.color ?? "#6b7280",
             totalTasks: tasksInBrief.length,
@@ -303,7 +321,7 @@ export const getTeamMemberTasks = query({
           assignedByName: assignedByUser?.name ?? assignedByUser?.email ?? "Unknown",
           deadline: t.deadline,
           createdAt: t._creationTime,
-          assignedAt: t.assignedAt ?? (t as any)._creationTime ?? null,
+          assignedAt: t.assignedAt ?? t._creationTime ?? null,
           submittedForReviewAt: t.submittedForReviewAt ?? null,
           completedAt: t.completedAt ?? null,
         };
@@ -323,19 +341,23 @@ export const getTeamLoadView = query({
     const teams = await ctx.db.query("teams").collect();
     const userTeams = await ctx.db.query("userTeams").collect();
     const allUsers = await ctx.db.query("users").collect();
-    const allTasks = await ctx.db.query("tasks").collect();
     const allBriefs = await ctx.db.query("briefs").collect();
 
     const activeBriefs = allBriefs.filter(
       (b) => !["archived", "completed", "on_hold"].includes(b.status)
     );
-    // A Set, not activeBriefs.some() per task: that was tasks × briefs work.
-    const activeBriefIds = new Set<string>(activeBriefs.map((b) => b._id));
     // Open work only: a finished task is not load, and the member panel
     // (getTeamMemberTasks) lists the same set, so the row and panel agree.
-    const activeTasks = allTasks.filter(
-      (t) => activeBriefIds.has(t.briefId) && t.status !== "done"
-    );
+    // Read brief by brief: closed briefs hold most tasks and none of them count.
+    const activeTasks = (
+      await Promise.all(
+        activeBriefs.map((b) =>
+          ctx.db.query("tasks").withIndex("by_brief", (q) => q.eq("briefId", b._id)).collect()
+        )
+      )
+    )
+      .flat()
+      .filter((t) => t.status !== "done");
 
     return teams.map((team) => {
       const memberLinks = userTeams.filter((ut) => ut.teamId === team._id);
@@ -487,7 +509,7 @@ export const getEmployeeHistory = query({
           _id: brief._id as string,
           title: brief.title,
           status: brief.status,
-          briefType: (brief as any).briefType,
+          briefType: brief.briefType,
           tasks: [],
         };
         group.briefs.push(briefEntry);

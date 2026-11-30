@@ -1,9 +1,11 @@
 import { v } from "convex/values";
 import { query } from "./_generated/server";
+import type { Doc } from "./_generated/dataModel";
 import { mayRecruitFor, recruitAccess } from "./lib/guards";
 import { livePositions, loadPipelines } from "./lib/pipelines";
 import { scopeOf } from "./lib/recruitScope";
-import { tally, type Dated } from "./lib/recruitOverview";
+import { dayStart, tally, type Dated } from "./lib/recruitOverview";
+import { byApplied } from "./recruitment";
 
 // The Overview's numbers for a date range and a position. Each one is counted
 // from where its own date lives:
@@ -33,11 +35,20 @@ export const stats = query({
     const here = new Set(live.map((j) => j.sourceId));
     const roleOf = (c: { jobSourceId: number; position?: string }) => book.roleOf(c.jobSourceId, c.position ?? "")?.sourceId ?? c.jobSourceId;
 
-    const applicants = (await ctx.db.query("recruitCandidates").collect()).filter((c) => mayRecruitFor(access, c.jobSourceId) && here.has(c.jobSourceId));
+    const mine = (c: Doc<"recruitCandidates">) => mayRecruitFor(access, c.jobSourceId) && here.has(c.jobSourceId);
+    // With a start day, who applied from it on (by_created) and whose stage changed from it on (by_stage_updated)
+    // are read, not everyone. With none, everyone is: see the top.
+    const start = dayStart(from);
+    const applicants = start === null ? (await ctx.db.query("recruitCandidates").collect()).filter(mine) : null;
+    const created = applicants ?? (await byApplied(ctx, from).collect()).filter(mine);
     // A stage change in the range leaves the applicant's last one (stageUpdatedAt) in it or later, so with
     // a start date only those applicants' logs are read. With none, the log is not read: see the top.
     const since = from ? Date.parse(`${from}T00:00:00+05:30`) : 0;
-    const changed = applicants.filter((c) => c.stageUpdatedAt != null && c.stageUpdatedAt >= since);
+    const changed = from
+      ? (applicants ?? (await ctx.db.query("recruitCandidates").withIndex("by_stage_updated", (q) => q.gte("stageUpdatedAt", since)).collect()).filter(mine)).filter(
+          (c) => c.stageUpdatedAt != null && c.stageUpdatedAt >= since
+        )
+      : [];
     const log = from
       ? (
           await Promise.all(
@@ -45,7 +56,7 @@ export const stats = query({
           )
         ).flat()
       : [];
-    const byId = new Map(applicants.map((c) => [String(c._id), c]));
+    const byId = new Map(changed.map((c) => [String(c._id), c]));
     const rejections = new Map<string, Dated>();
     for (const a of log) {
       const c = byId.get(String(a.candidateId));
@@ -56,9 +67,14 @@ export const stats = query({
     }
     const rejected: Dated[] = from
       ? [...rejections.values()]
-      : applicants.filter((c) => c.stage === "rejected").map((c) => ({ at: roleOf(c), when: [c.stageUpdatedAt] }));
+      : (applicants ?? []).filter((c) => c.stage === "rejected").map((c) => ({ at: roleOf(c), when: [c.stageUpdatedAt] }));
 
-    const every = await ctx.db.query("hrRecords").collect();
+    // Only the trackers counted here (and that their scope is worked out from: rounds, pipeline). The rest are HR's only.
+    const every = (
+      await Promise.all(
+        ["rounds", "pipeline", "interviews", "assignments", "offers"].map((t) => ctx.db.query("hrRecords").withIndex("by_tracker", (q) => q.eq("tracker", t)).collect())
+      )
+    ).flat();
     const seen = access.full ? null : scopeOf(every, access);
     const rows = every.filter((r) => !seen || seen.has(r._id));
     const of = (tracker: string) => rows.filter((r) => r.tracker === tracker);
@@ -71,7 +87,7 @@ export const stats = query({
 
     return {
       newPositions: tally(live.map((j) => ({ at: j.sourceId, when: [j.createdAt] })), range, job),
-      newApplicants: tally(applicants.map((c) => ({ at: roleOf(c), when: [c.createdAt] })), range, job),
+      newApplicants: tally(created.map((c) => ({ at: roleOf(c), when: [c.createdAt] })), range, job),
       shortlisted: tally(of("pipeline").map((r) => ({ at: book.jobOf(r), when: [text(r.fields, "firstContact")] })), range, job),
       rejected: tally(rejected, range, job),
       assignmentsGiven: tally(

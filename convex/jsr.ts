@@ -14,6 +14,17 @@ import type { Id } from "./_generated/dataModel";
 import { cascadeDeleteTask } from "./lib/cascadeDeleteTask";
 import { reopenBriefForNewTask } from "./lib/syncBriefStatus";
 
+/** Newest first; equal timestamps keep creation order (what a stable sort of
+ *  the whole table gave). Mirrored in scripts/clientPortalScans.check.ts. */
+function newestActivity<T extends { timestamp: number; _creationTime: number }>(
+  rows: T[],
+  n: number
+): T[] {
+  return [...rows]
+    .sort((a, b) => b.timestamp - a.timestamp || a._creationTime - b._creationTime)
+    .slice(0, n);
+}
+
 function generateToken(): string {
   const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
   let token = "";
@@ -194,15 +205,26 @@ export const getJsrByToken = query({
     const brand = await ctx.db.get(jsrLink.brandId);
     if (!brand) return null;
 
-    const briefs = await ctx.db.query("briefs").collect();
-    const brandBriefs = briefs.filter(
-      (b) => b.brandId === jsrLink.brandId && b.status !== "archived"
-    );
+    const brandBriefs = (
+      await ctx.db
+        .query("briefs")
+        .withIndex("by_brand", (q) => q.eq("brandId", jsrLink.brandId))
+        .collect()
+    ).filter((b) => b.status !== "archived");
 
-    const allTasks = await ctx.db.query("tasks").collect();
-    const internalTasks = allTasks.filter((t) =>
-      brandBriefs.some((b) => b._id === t.briefId)
-    );
+    // Creation order, as the old whole-table scan returned them.
+    const internalTasks = (
+      await Promise.all(
+        brandBriefs.map((b) =>
+          ctx.db
+            .query("tasks")
+            .withIndex("by_brief", (q) => q.eq("briefId", b._id))
+            .collect()
+        )
+      )
+    )
+      .flat()
+      .sort((a, b) => a._creationTime - b._creationTime);
 
     // Split tasks: regular tasks vs content calendar tasks
     const ccBriefIds = new Set(
@@ -230,7 +252,6 @@ export const getJsrByToken = query({
     };
 
     // Fetch deliverables and remarks for completed tasks
-    const allDeliverables = await ctx.db.query("deliverables").collect();
     const allRemarks = await ctx.db
       .query("jsrRemarks")
       .withIndex("by_brand", (q) => q.eq("brandId", jsrLink.brandId))
@@ -239,7 +260,10 @@ export const getJsrByToken = query({
     const taskDeliverableMap: Record<string, any[]> = {};
     for (const t of internalTasks) {
       if (t.status !== "done") continue;
-      const dels = allDeliverables.filter((d) => d.taskId === t._id);
+      const dels = await ctx.db
+        .query("deliverables")
+        .withIndex("by_task", (q) => q.eq("taskId", t._id))
+        .collect();
       if (dels.length === 0) continue;
       taskDeliverableMap[t._id] = await Promise.all(
         dels.map(async (d) => {
@@ -324,12 +348,25 @@ export const getJsrByToken = query({
     }));
 
     // Recent activity — last 5 status changes across brand briefs
-    const briefIds = brandBriefs.map((b) => b._id);
-    const allActivity = await ctx.db.query("activityLog").collect();
-    const brandActivity = allActivity
-      .filter((a) => briefIds.includes(a.briefId))
-      .sort((a, b) => b.timestamp - a.timestamp)
-      .slice(0, 6);
+    // Each brief's newest 6, widened to every row tied with its 6th timestamp
+    // so the merged cut keeps the old tie-break (oldest row first).
+    const perBriefActivity = await Promise.all(
+      brandBriefs.map(async (b) => {
+        const top = await ctx.db
+          .query("activityLog")
+          .withIndex("by_brief_time", (q) => q.eq("briefId", b._id))
+          .order("desc")
+          .take(6);
+        if (top.length < 6) return top;
+        return await ctx.db
+          .query("activityLog")
+          .withIndex("by_brief_time", (q) =>
+            q.eq("briefId", b._id).gte("timestamp", top[5].timestamp)
+          )
+          .collect();
+      })
+    );
+    const brandActivity = newestActivity(perBriefActivity.flat(), 6);
 
     const recentActivity = brandActivity.map((a) => {
       const brief = brandBriefs.find((b) => b._id === a.briefId);
@@ -386,9 +423,12 @@ export const getJsrByToken = query({
       });
 
     // Ready for Review: deliverables with clientStatus === "pending_client"
+    const pendingClient = await ctx.db
+      .query("deliverables")
+      .withIndex("by_clientStatus", (q) => q.eq("clientStatus", "pending_client"))
+      .collect();
     const readyForReview = await Promise.all(
-      allDeliverables
-        .filter((d) => d.clientStatus === "pending_client")
+      pendingClient
         .filter((d) => internalTasks.some((t) => t._id === d.taskId))
         .map(async (d) => {
           const task = internalTasks.find((t) => t._id === d.taskId);
@@ -626,11 +666,13 @@ export const listCampaignBriefsForBrand = query({
     const user = await ctx.db.get(userId);
     if (!user || user.role !== "admin") return [];
 
-    const allBriefs = await ctx.db.query("briefs").collect();
-    return allBriefs
+    const brandBriefs = await ctx.db
+      .query("briefs")
+      .withIndex("by_brand", (q) => q.eq("brandId", brandId))
+      .collect();
+    return brandBriefs
       .filter(
         (b) =>
-          b.brandId === brandId &&
           b.status !== "archived" &&
           b.status !== "completed" &&
           b.status !== "on_hold" &&
@@ -1385,20 +1427,36 @@ export const listBrandTasksForClient = query({
     const user = await ctx.db.get(userId);
     if (!user || user.role !== "admin") return [];
 
-    const briefs = await ctx.db.query("briefs").collect();
-    const brandBriefs = briefs.filter((b) => b.brandId === brandId && b.status !== "archived");
-    const briefIds = new Set(brandBriefs.map((b) => b._id));
+    const brandBriefs = (
+      await ctx.db
+        .query("briefs")
+        .withIndex("by_brand", (q) => q.eq("brandId", brandId))
+        .collect()
+    ).filter((b) => b.status !== "archived");
 
-    const allTasks = await ctx.db.query("tasks").collect();
-    const brandTasks = allTasks.filter((t) => briefIds.has(t.briefId) && !t.parentTaskId);
+    // Creation order, as the old whole-table scan returned them.
+    const brandTasks = (
+      await Promise.all(
+        brandBriefs.map((b) =>
+          ctx.db
+            .query("tasks")
+            .withIndex("by_brief", (q) => q.eq("briefId", b._id))
+            .collect()
+        )
+      )
+    )
+      .flat()
+      .filter((t) => !t.parentTaskId)
+      .sort((a, b) => a._creationTime - b._creationTime);
 
-    const allDeliverables = await ctx.db.query("deliverables").collect();
-
-    return brandTasks.map((t) => {
+    return await Promise.all(brandTasks.map(async (t) => {
       const brief = brandBriefs.find((b) => b._id === t.briefId);
-      const latestDeliverable = allDeliverables
-        .filter((d) => d.taskId === t._id)
-        .sort((a, b) => b.submittedAt - a.submittedAt)[0];
+      const latestDeliverable = (
+        await ctx.db
+          .query("deliverables")
+          .withIndex("by_task", (q) => q.eq("taskId", t._id))
+          .collect()
+      ).sort((a, b) => b.submittedAt - a.submittedAt)[0];
       return {
         _id: t._id,
         title: t.title,
@@ -1411,7 +1469,7 @@ export const listBrandTasksForClient = query({
         deliverableStatus: latestDeliverable?.status,
         clientStatus: latestDeliverable?.clientStatus,
       };
-    });
+    }));
   },
 });
 
@@ -1476,19 +1534,18 @@ export const listJsrRemarks = query({
       .withIndex("by_brand", (q) => q.eq("brandId", brandId))
       .collect();
 
-    const deliverables = await ctx.db.query("deliverables").collect();
-    const tasks = await ctx.db.query("tasks").collect();
-
-    return remarks
-      .sort((a, b) => b.createdAt - a.createdAt)
-      .map((r) => {
-        const deliverable = deliverables.find((d) => d._id === r.deliverableId);
-        const task = deliverable ? tasks.find((t) => t._id === deliverable.taskId) : null;
-        return {
-          ...r,
-          taskTitle: task?.title ?? "Unknown",
-        };
-      });
+    return await Promise.all(
+      remarks
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .map(async (r) => {
+          const deliverable = r.deliverableId ? await ctx.db.get(r.deliverableId) : null;
+          const task = deliverable ? await ctx.db.get(deliverable.taskId) : null;
+          return {
+            ...r,
+            taskTitle: task?.title ?? "Unknown",
+          };
+        })
+    );
   },
 });
 
@@ -1647,11 +1704,10 @@ export const countPendingClientRequests = query({
     if (!userId) return 0;
     const visible = await visibleBrandIdsForRequests(ctx, userId);
     if (visible !== null && visible.size === 0) return 0;
-    const all = await ctx.db.query("jsrClientTasks").collect();
-    return all.filter(
-      (t) =>
-        t.status === "pending_review" &&
-        (visible === null || visible.has(t.brandId))
-    ).length;
+    const pending = await ctx.db
+      .query("jsrClientTasks")
+      .withIndex("by_status", (q) => q.eq("status", "pending_review"))
+      .collect();
+    return pending.filter((t) => visible === null || visible.has(t.brandId)).length;
   },
 });

@@ -28,7 +28,11 @@ export async function GET(req: NextRequest) {
 
     const signedUrl = await getSignedUrl(r2Client, command, { expiresIn: 3600 });
 
-    return NextResponse.redirect(signedUrl, 302);
+    // Let the browser reuse the redirect for 50 min, well inside the URL's
+    // 60 min life, so images are not fetched again on every view.
+    const res = NextResponse.redirect(signedUrl, 302);
+    res.headers.set("Cache-Control", "private, max-age=3000");
+    return res;
   } catch (err) {
     console.error("R2 file presign error:", err);
     return NextResponse.json({ error: "Failed to generate file URL" }, { status: 500 });

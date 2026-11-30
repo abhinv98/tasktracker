@@ -108,12 +108,17 @@ export const all = query({
       .map((t) => ({ _id: t._id as string, name: t.name, color: t.color }))
       .sort((a, b) => a.name.localeCompare(b.name));
     /** What each candidate's application says: when they applied, their experience and notice, and for whoever
-     *  sees pay what they earn and expect. ponytail: one read per candidate; store it on the row past ~3,000 of them. */
+     *  sees pay what they earn and expect. Each application is read once, all at the same time.
+     *  ponytail: one read per applicant; store it on the row past ~3,000 of them. */
+    const mineHere = every.filter((r) => r.tracker === "pipeline" && (!seen || seen.has(r._id)));
+    const applicantOf = (r: Doc<"hrRecords">) => ctx.db.normalizeId("recruitCandidates", text(r.fields, "applicantId"));
+    const ids = [...new Set(mineHere.map(applicantOf).filter((id) => id !== null))];
+    const read = await Promise.all(ids.map((id) => ctx.db.get(id)));
+    const applications = new Map(ids.map((id, i) => [id, read[i]]));
     const applied = new Map<string, Record<string, string>>();
-    for (const r of every) {
-      if (r.tracker !== "pipeline" || (seen && !seen.has(r._id))) continue;
-      const id = ctx.db.normalizeId("recruitCandidates", text(r.fields, "applicantId"));
-      const a = id ? await ctx.db.get(id) : null;
+    for (const r of mineHere) {
+      const id = applicantOf(r);
+      const a = id ? applications.get(id) : null;
       if (!a) continue;
       const said = {
         appliedOn: a.createdAt ? today(a.createdAt) : "",

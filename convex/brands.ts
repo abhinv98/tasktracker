@@ -592,11 +592,12 @@ export const deleteBrand = mutation({
       }
 
       // Delete notifications linked to this brief
-      const notifications = await ctx.db.query("notifications").collect();
+      const notifications = await ctx.db
+        .query("notifications")
+        .withIndex("by_brief", (q) => q.eq("briefId", brief._id))
+        .collect();
       for (const n of notifications) {
-        if (n.briefId === brief._id) {
-          await ctx.db.delete(n._id);
-        }
+        await ctx.db.delete(n._id);
       }
 
       // Delete comment read receipts for this brief

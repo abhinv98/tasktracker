@@ -2,7 +2,8 @@ import { getAuthUserId } from "./lib/internalAuth";
 import { canViewThread, visibleTasks } from "./lib/guards";
 import { mutation, query } from "./_generated/server";
 import { v } from "convex/values";
-import { Id } from "./_generated/dataModel";
+import { Doc, Id } from "./_generated/dataModel";
+import { OPEN_BRIEF_STATUSES } from "./lib/openBriefs";
 
 export const getComments = query({
   args: {
@@ -239,22 +240,35 @@ export const getUnreadCounts = query({
       .collect();
     const receiptMap = new Map(receipts.map((r) => [r.briefId, r.lastReadAt]));
 
-    // Get all briefs user has access to
+    // Get all briefs user has access to. Archived briefs never count, so they
+    // are not read; the rest go back to creation order, as the table scan was.
     const user = await ctx.db.get(userId);
-    let briefs = await ctx.db.query("briefs").collect();
+    let briefs: Doc<"briefs">[];
     if (user?.role === "employee") {
       const tasks = await ctx.db.query("tasks").withIndex("by_assignee", (q) => q.eq("assigneeId", userId)).collect();
-      const briefIds = new Set(tasks.map((t) => t.briefId));
-      briefs = briefs.filter((b) => briefIds.has(b._id));
+      const briefIds = [...new Set(tasks.map((t) => t.briefId))];
+      briefs = (await Promise.all(briefIds.map((id) => ctx.db.get(id)))).filter((b) => b !== null);
+    } else {
+      briefs = (
+        await Promise.all(
+          ([...OPEN_BRIEF_STATUSES, "completed"] as const).map((s) =>
+            ctx.db.query("briefs").withIndex("by_status", (q) => q.eq("status", s)).collect()
+          )
+        )
+      ).flat();
     }
+    briefs.sort((a, b) => a._creationTime - b._creationTime);
 
     const counts: Record<string, number> = {};
     for (const brief of briefs) {
       if (brief.status === "archived") continue;
       const lastRead = receiptMap.get(brief._id) ?? 0;
+      // Only comments after the last read can be unread.
       const comments = await ctx.db
         .query("comments")
-        .withIndex("by_parent", (q) => q.eq("parentType", "brief").eq("parentId", brief._id))
+        .withIndex("by_parent", (q) =>
+          q.eq("parentType", "brief").eq("parentId", brief._id).gt("createdAt", lastRead)
+        )
         .collect();
       // The brief thread also shows task-level comments, so count those too.
       const briefTasks = await ctx.db
@@ -265,7 +279,9 @@ export const getUnreadCounts = query({
         comments.push(
           ...(await ctx.db
             .query("comments")
-            .withIndex("by_parent", (q) => q.eq("parentType", "task").eq("parentId", t._id))
+            .withIndex("by_parent", (q) =>
+              q.eq("parentType", "task").eq("parentId", t._id).gt("createdAt", lastRead)
+            )
             .collect())
         );
       }

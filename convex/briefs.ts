@@ -1557,11 +1557,12 @@ export const deleteBrief = mutation({
     }
 
     // Delete notifications referencing this brief
-    const notifs = await ctx.db.query("notifications").collect();
+    const notifs = await ctx.db
+      .query("notifications")
+      .withIndex("by_brief", (q) => q.eq("briefId", briefId))
+      .collect();
     for (const n of notifs) {
-      if (n.briefId === briefId) {
-        await ctx.db.delete(n._id);
-      }
+      await ctx.db.delete(n._id);
     }
 
     await ctx.db.delete(briefId);

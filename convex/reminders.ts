@@ -1,4 +1,5 @@
 import { internalMutation } from "./_generated/server";
+import { openBriefsAndTasks } from "./lib/openBriefs";
 
 export const checkDeadlines = internalMutation({
   args: {},
@@ -6,14 +7,23 @@ export const checkDeadlines = internalMutation({
     const now = Date.now();
     const in24h = now + 24 * 60 * 60 * 1000;
 
+    // Only briefs that are not completed or archived can need a reminder, so
+    // read those and their tasks instead of both whole tables. Sorted back to
+    // creation order so notifications are written in the same order as before.
+    const open = await openBriefsAndTasks(ctx, () => true);
+    const byCreation = (a: { _creationTime: number }, b: { _creationTime: number }) =>
+      a._creationTime - b._creationTime;
+    const openBriefs = open.briefs.sort(byCreation);
+    const briefById = new Map(openBriefs.map((b) => [b._id, b]));
+
     // Check task deadlines
-    const tasks = await ctx.db.query("tasks").collect();
+    const tasks = open.tasks.sort(byCreation);
     for (const task of tasks) {
       // Overdue applies to pending / in-progress / on-hold only, and not to
       // tasks inside completed or archived briefs (see STATUSES.txt). A brief
       // on hold is paused: no "due soon" or "overdue" nudges until it resumes.
       if (!task.deadline || task.status === "done" || task.status === "review") continue;
-      const brief = await ctx.db.get(task.briefId);
+      const brief = briefById.get(task.briefId);
       if (!brief || ["completed", "archived", "on_hold"].includes(brief.status)) continue;
 
       // 24h reminder
@@ -21,14 +31,14 @@ export const checkDeadlines = internalMutation({
         // Check if we already sent a reminder recently (within 12h)
         const recentNotifs = await ctx.db
           .query("notifications")
-          .withIndex("by_recipient", (q) => q.eq("recipientId", task.assigneeId))
+          .withIndex("by_task", (q) =>
+            q
+              .eq("taskId", task._id)
+              .eq("recipientId", task.assigneeId)
+              .gt("createdAt", now - 12 * 60 * 60 * 1000)
+          )
           .collect();
-        const alreadySent = recentNotifs.some(
-          (n) =>
-            n.type === "deadline_reminder" &&
-            n.taskId === task._id &&
-            n.createdAt > now - 12 * 60 * 60 * 1000
-        );
+        const alreadySent = recentNotifs.some((n) => n.type === "deadline_reminder");
         if (!alreadySent) {
           await ctx.db.insert("notifications", {
             recipientId: task.assigneeId,
@@ -71,16 +81,14 @@ export const checkDeadlines = internalMutation({
         for (const recipientId of recipientIds) {
           const recentNotifs = await ctx.db
             .query("notifications")
-            .withIndex("by_recipient", (q) =>
-              q.eq("recipientId", recipientId as any)
+            .withIndex("by_task", (q) =>
+              q
+                .eq("taskId", task._id)
+                .eq("recipientId", recipientId as any)
+                .gt("createdAt", now - 24 * 60 * 60 * 1000)
             )
             .collect();
-          const alreadySent = recentNotifs.some(
-            (n) =>
-              n.type === "deadline_reminder" &&
-              n.taskId === task._id &&
-              n.createdAt > now - 24 * 60 * 60 * 1000
-          );
+          const alreadySent = recentNotifs.some((n) => n.type === "deadline_reminder");
           if (!alreadySent) {
             await ctx.db.insert("notifications", {
               recipientId: recipientId as any,
@@ -99,7 +107,7 @@ export const checkDeadlines = internalMutation({
     }
 
     // Check brief deadlines - notify brand managers + super admins only
-    const briefs = await ctx.db.query("briefs").collect();
+    const briefs = openBriefs;
     const allUsers = await ctx.db.query("users").collect();
     const superAdmins = allUsers.filter((u) => u.isSuperAdmin === true);
     const allBrandManagers = await ctx.db.query("brandManagers").collect();
@@ -126,14 +134,15 @@ export const checkDeadlines = internalMutation({
         for (const recipientId of recipientIds) {
           const recentNotifs = await ctx.db
             .query("notifications")
-            .withIndex("by_recipient", (q) => q.eq("recipientId", recipientId as any))
+            .withIndex("by_brief", (q) =>
+              q
+                .eq("briefId", brief._id)
+                .eq("recipientId", recipientId as any)
+                .gt("createdAt", now - 24 * 60 * 60 * 1000)
+            )
             .collect();
           const alreadySent = recentNotifs.some(
-            (n) =>
-              n.type === "deadline_reminder" &&
-              n.briefId === brief._id &&
-              !n.taskId &&
-              n.createdAt > now - 24 * 60 * 60 * 1000
+            (n) => n.type === "deadline_reminder" && !n.taskId
           );
           if (!alreadySent) {
             await ctx.db.insert("notifications", {

@@ -203,12 +203,13 @@ export const getUnreadTotal = query({
     const authId = await getAuthUserId(ctx);
     if (!authId) return 0;
 
-    const incomingMessages = await ctx.db
+    // Unread = no readAt (readAt is only ever set to Date.now()).
+    const unread = await ctx.db
       .query("directMessages")
-      .withIndex("by_recipient", (q) => q.eq("recipientId", authId))
+      .withIndex("by_recipient_read", (q) => q.eq("recipientId", authId).eq("readAt", undefined))
       .collect();
 
-    return incomingMessages.filter((m) => !m.readAt).length;
+    return unread.length;
   },
 });
 

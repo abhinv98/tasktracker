@@ -12,6 +12,27 @@ export function inRange(when: number | string | null | undefined, { from, to }: 
   return (!from || day >= from) && (!to || day <= to);
 }
 
+/** When a "YYYY-MM-DD" day starts in India, in ms, so that `when >= dayStart(day)` is exactly inRange's (and
+ *  appliedIn's) "on or after day". Null for anything else (a blank, or a day like 30 Feb): read everything then. */
+export function dayStart(day: string | undefined): number | null {
+  const ms = day && /^\d{4}-\d{2}-\d{2}$/.test(day) ? Date.parse(`${day}T00:00:00+05:30`) : NaN;
+  return Number.isFinite(ms) && ist(ms) === day ? ms : null;
+}
+
+type Applied = { createdAt?: number | null; _creationTime: number };
+const appliedKey = (r: Applied) => r.createdAt ?? 0;
+/** The first n rows that pass, newest applied first, undated last, ties in the order they were added: what
+ *  filtering, sorting by createdAt and slicing the whole table gives. `desc` is recruitCandidates.by_created
+ *  read newest first; it is read only as far as the nth row that passes and whoever applied at that same moment. */
+export async function newest<T extends Applied>(desc: AsyncIterable<T> | Iterable<T>, keep: (r: T) => boolean, n: number): Promise<T[]> {
+  const picked: T[] = [];
+  for await (const r of desc) {
+    if (n >= 1 && picked.length >= n && appliedKey(r) < appliedKey(picked[picked.length - 1])) break;
+    if (keep(r)) picked.push(r);
+  }
+  return picked.sort((a, b) => a._creationTime - b._creationTime).sort((a, b) => appliedKey(b) - appliedKey(a)).slice(0, n);
+}
+
 /** One thing to count: the position it is under and its dates. It counts if any date is in the range. */
 export type Dated = { at: number | null; when: (number | string | null | undefined)[] };
 export const tally = (rows: Dated[], range: Range, job: number | undefined) =>

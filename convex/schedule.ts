@@ -39,25 +39,31 @@ export const getScheduleForDate = query({
       .withIndex("by_user_date", (q) => q.eq("userId", userId).eq("date", date))
       .collect();
 
-    // Enrich with brief/task info
-    const briefs = await ctx.db.query("briefs").collect();
-    const tasks = await ctx.db.query("tasks").collect();
-    const briefTeams = await ctx.db.query("briefTeams").collect();
-    const teams = await ctx.db.query("teams").collect();
+    // Enrich with brief/task info: read only the briefs, tasks and teams these
+    // blocks point at. A brief's colour is its first-linked team's.
+    const briefIds = [...new Set(blocks.flatMap((b) => (b.briefId ? [b.briefId] : [])))];
+    const taskIds = [...new Set(blocks.flatMap((b) => (b.taskId ? [b.taskId] : [])))];
+    const briefs = new Map(await Promise.all(briefIds.map(async (id) => [id, await ctx.db.get(id)] as const)));
+    const tasks = new Map(await Promise.all(taskIds.map(async (id) => [id, await ctx.db.get(id)] as const)));
+    const teamColors = new Map(
+      await Promise.all(
+        briefIds.map(async (id) => {
+          const bt = await ctx.db
+            .query("briefTeams")
+            .withIndex("by_brief", (q) => q.eq("briefId", id))
+            .first();
+          const team = bt ? await ctx.db.get(bt.teamId) : null;
+          return [id, bt ? team?.color ?? null : null] as const;
+        })
+      )
+    );
 
     return blocks
       .sort((a, b) => a.startTime - b.startTime)
       .map((block) => {
-        const brief = block.briefId ? briefs.find((b) => b._id === block.briefId) : null;
-        const task = block.taskId ? tasks.find((t) => t._id === block.taskId) : null;
-        let teamColor: string | null = null;
-        if (block.briefId) {
-          const bt = briefTeams.find((x) => x.briefId === block.briefId);
-          if (bt) {
-            const team = teams.find((t) => t._id === bt.teamId);
-            teamColor = team?.color ?? null;
-          }
-        }
+        const brief = block.briefId ? briefs.get(block.briefId) : null;
+        const task = block.taskId ? tasks.get(block.taskId) : null;
+        const teamColor = block.briefId ? teamColors.get(block.briefId) ?? null : null;
         return {
           ...block,
           briefTitle: brief?.title ?? null,
@@ -124,9 +130,14 @@ export const getEmployeesWithSchedule = query({
     const user = await ctx.db.get(authId);
     if (!user || user.role !== "admin") return [];
 
-    const employees = await ctx.db.query("users").collect();
-    const allBlocks = await ctx.db.query("scheduleBlocks").collect();
-    const dayBlocks = allBlocks.filter((b) => b.date === date);
+    const employees = await ctx.db
+      .query("users")
+      .withIndex("by_role", (q) => q.eq("role", "employee"))
+      .collect();
+    const dayBlocks = await ctx.db
+      .query("scheduleBlocks")
+      .withIndex("by_date", (q) => q.eq("date", date))
+      .collect();
 
     // Blocks are IST wall-clock minutes; the Convex runtime is UTC.
     const ist = new Date(Date.now() + 330 * 60_000);
@@ -166,11 +177,15 @@ export const getUnscheduledTasks = query({
       .query("tasks")
       .withIndex("by_assignee_sort", (q) => q.eq("assigneeId", userId))
       .collect();
-    const briefs = await ctx.db.query("briefs").collect();
+    const briefs = new Map(
+      await Promise.all(
+        [...new Set(tasks.filter((t) => t.status !== "done").map((t) => t.briefId))].map(async (id) => [id, await ctx.db.get(id)] as const)
+      )
+    );
 
     const activeTasks = tasks.filter((t) => {
       if (t.status === "done") return false;
-      const brief = briefs.find((b) => b._id === t.briefId);
+      const brief = briefs.get(t.briefId);
       // Paused (on-hold) briefs can't be worked on, so nothing to schedule.
       return brief && brief.status !== "archived" && brief.status !== "on_hold";
     });
@@ -189,7 +204,7 @@ export const getUnscheduledTasks = query({
       .filter((t) => !scheduledTaskIds.has(t._id))
       .sort((a, b) => a.sortOrder - b.sortOrder)
       .map((t) => {
-        const brief = briefs.find((b) => b._id === t.briefId);
+        const brief = briefs.get(t.briefId);
         return {
           _id: t._id,
           title: t.title,

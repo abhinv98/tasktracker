@@ -14,8 +14,18 @@ export const getDashboardAnalytics = query({
     const users = await ctx.db.query("users").collect();
     const teams = await ctx.db.query("teams").collect();
     const brands = await ctx.db.query("brands").collect();
-    const timeEntries = await ctx.db.query("timeEntries").collect();
-    const activityLog = await ctx.db.query("activityLog").collect();
+    // The counts below are all-time, so tasks are still read whole. Time
+    // entries are read only for the people listed, and the activity log only
+    // for its newest rows: every timestamp from the 20th newest up, so ties
+    // there sort as they always did (oldest-made first).
+    const newest = await ctx.db.query("activityLog").withIndex("by_time").order("desc").take(20);
+    const activityLog =
+      newest.length === 0
+        ? []
+        : await ctx.db
+            .query("activityLog")
+            .withIndex("by_time", (q) => q.gte("timestamp", newest[newest.length - 1].timestamp))
+            .collect();
 
     // Brief stats
     const briefsByStatus: Record<string, number> = {};
@@ -57,10 +67,13 @@ export const getDashboardAnalytics = query({
 
     // Employee utilization
     const employees = users.filter((u) => u.role === "employee");
-    const employeeStats = employees.map((emp) => {
+    const employeeStats = await Promise.all(employees.map(async (emp) => {
       const empTasks = tasks.filter((t) => t.assigneeId === emp._id);
       const empDone = empTasks.filter((t) => t.status === "done").length;
-      const empTimeEntries = timeEntries.filter((te) => te.userId === emp._id);
+      const empTimeEntries = await ctx.db
+        .query("timeEntries")
+        .withIndex("by_user", (q) => q.eq("userId", emp._id))
+        .collect();
       const totalTrackedMinutes = empTimeEntries.reduce(
         (sum, te) => sum + (te.durationMinutes ?? 0),
         0
@@ -77,7 +90,7 @@ export const getDashboardAnalytics = query({
         trackedHours: Math.round(totalTrackedMinutes / 60 * 10) / 10,
         estimatedHours: Math.round(estimatedMinutes / 60 * 10) / 10,
       };
-    });
+    }));
 
     // Weekly velocity (tasks completed per week, last 8 weeks)
     const now = Date.now();
@@ -97,7 +110,7 @@ export const getDashboardAnalytics = query({
 
     // Recent activity (last 20)
     const recentActivity = activityLog
-      .sort((a, b) => b.timestamp - a.timestamp)
+      .sort((a, b) => b.timestamp - a.timestamp || a._creationTime - b._creationTime)
       .slice(0, 20)
       .map((log) => {
         const actUser = users.find((u) => u._id === log.userId);

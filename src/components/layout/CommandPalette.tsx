@@ -58,10 +58,15 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
   const router = useRouter();
   const user = useQuery(api.users.getCurrentUser);
 
-  const results = useQuery(
-    api.search.globalSearch,
-    query.trim().length >= 2 ? { query: query.trim() } : "skip"
-  );
+  // The server is asked once typing pauses, not on every key; the box itself stays instant.
+  const [asked, setAsked] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setAsked(query.trim()), 250);
+    return () => clearTimeout(t);
+  }, [query]);
+  const results = useQuery(api.search.globalSearch, asked.length >= 2 ? { query: asked } : "skip");
+  // Until typing settles, the answer in hand is for earlier text: none is shown and Enter waits.
+  const settled = query.trim() === asked;
 
   // Commands the current user is actually allowed to reach — an empty palette
   // is better than one that offers a page and then bounces you off it.
@@ -95,7 +100,8 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
       });
     }
 
-    if (results) {
+    // Under two letters nothing is asked, so an answer still in hand from before is not shown.
+    if (results && settled && q.length >= 2) {
       for (const b of results.briefs)
         items.push({ type: "Brief", label: b.title, sub: b.status, href: `/brief/${b._id}`, icon: RESULT_ICONS.Brief });
       for (const t of results.tasks)
@@ -111,7 +117,7 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
         items.push({ type: "Person", label: p.name, sub: p.sub, href: p.href, icon: RESULT_ICONS.Person });
     }
     return items;
-  }, [query, commands, results]);
+  }, [query, commands, results, settled]);
 
   useEffect(() => {
     if (isOpen) {
@@ -150,18 +156,19 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
         setSelectedIndex(
           (i) => (i - 1 + allResults.length) % Math.max(allResults.length, 1)
         );
-      } else if (e.key === "Enter" && allResults[selectedIndex]) {
-        run(allResults[selectedIndex]);
+      } else if (e.key === "Enter") {
+        if (settled && allResults[selectedIndex]) run(allResults[selectedIndex]);
       } else if (e.key === "Escape") {
         onClose();
       }
     },
-    [allResults, selectedIndex, run, onClose]
+    [allResults, selectedIndex, run, onClose, settled]
   );
 
   if (!isOpen) return null;
 
   const empty = query.trim().length >= 2 && allResults.length === 0;
+  const searching = !settled || (asked.length >= 2 && results === undefined);
 
   return (
     <>
@@ -192,7 +199,9 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
         </div>
 
         <div ref={listRef} className="max-h-[360px] overflow-y-auto">
-          {empty ? (
+          {empty && searching ? (
+            <p className="px-4 py-8 text-center text-[13px] text-[var(--text-muted)]">Searching…</p>
+          ) : empty ? (
             <div className="px-4 py-8 text-center">
               <p className="text-[13px] text-[var(--text-secondary)]">
                 Nothing matches “{query.trim()}”

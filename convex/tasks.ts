@@ -1,4 +1,4 @@
-import { openBriefsAndTasks } from "./lib/openBriefs";
+import { OPEN_BRIEF_STATUSES, openBriefsAndTasks } from "./lib/openBriefs";
 import { getAuthUserId } from "./lib/internalAuth";
 import { stopTaskTimers } from "./lib/stopTaskTimers";
 import { canViewBrief, canViewTask, canViewThread, guardRecruitment, myCandidate, recruitAccess, recruitmentBriefView, visibleTasks } from "./lib/guards";
@@ -1740,7 +1740,15 @@ export const listActionNeededTasks = query({
     // Only open briefs this manager owns, and their tasks.
     const mine = (b: { assignedManagerId?: string; brandId?: string }) =>
       b.assignedManagerId === userId || (!!b.brandId && myBrandIds.has(b.brandId));
-    const { briefs, tasks: allTasks } = await openBriefsAndTasks(ctx, mine);
+    const briefs = (
+      await Promise.all(
+        OPEN_BRIEF_STATUSES.map((s) =>
+          ctx.db.query("briefs").withIndex("by_status", (q) => q.eq("status", s)).collect()
+        )
+      )
+    )
+      .flat()
+      .filter(mine);
     // Content calendars run month after month, so one marked completed can
     // still hold entries that need an owner or a date; keep those in view.
     const completedCalendars = (
@@ -1749,15 +1757,19 @@ export const listActionNeededTasks = query({
         .withIndex("by_type_brand", (q) => q.eq("briefType", "content_calendar"))
         .collect()
     ).filter((b) => b.status === "completed" && mine(b));
-    for (const b of completedCalendars) {
-      briefs.push(b);
-      allTasks.push(
-        ...(await ctx.db
-          .query("tasks")
-          .withIndex("by_brief", (q) => q.eq("briefId", b._id))
-          .collect())
-      );
-    }
+    briefs.push(...completedCalendars);
+    // Every task has an assignee (schema), so only tasks with no deadline can
+    // pass the filter below: read just those, brief by brief, in the same order.
+    const allTasks = (
+      await Promise.all(
+        briefs.map((b) =>
+          ctx.db
+            .query("tasks")
+            .withIndex("by_brief_deadline", (q) => q.eq("briefId", b._id).eq("deadline", undefined))
+            .collect()
+        )
+      )
+    ).flat();
 
     const myBriefIds = new Set(
       briefs

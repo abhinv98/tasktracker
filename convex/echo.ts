@@ -78,7 +78,7 @@ export const ingest = internalMutation({
     sharedWith: v.optional(v.array(v.string())),
     continuesSessionId: v.optional(v.string()),
   },
-  handler: async (ctx, { ownerId: rawOwner, sharedWith, ...meeting }) => {
+  handler: async (ctx, { ownerId: rawOwner, sharedWith, transcript, ...meeting }) => {
     // Staff accounts only. Echo's keys are good for 180 days, so the recorder's
     // account may have been removed or made a client since. The meeting then goes
     // to the first teammate who was attached to it instead of being refused,
@@ -111,6 +111,8 @@ export const ingest = internalMutation({
         meetingUrl: meeting.meetingUrl,
         nextMeeting: meeting.nextMeeting,
         continuesSessionId: meeting.continuesSessionId,
+        // The transcript lives in echoTranscripts now; an old row's copy goes.
+        transcript: undefined,
         updatedAt: now,
       });
       meetingId = existing._id;
@@ -122,6 +124,12 @@ export const ingest = internalMutation({
         updatedAt: now,
       });
     }
+    const kept = await ctx.db
+      .query("echoTranscripts")
+      .withIndex("by_meeting", (q) => q.eq("meetingId", meetingId))
+      .first();
+    if (kept) await ctx.db.patch(kept._id, { transcript });
+    else await ctx.db.insert("echoTranscripts", { meetingId, transcript });
     // Everyone else who was in the call sees the same notes. Only ever added to:
     // a re-run of the notes must not take a meeting away from someone.
     const already = new Set(
@@ -153,6 +161,35 @@ export const ingest = internalMutation({
   },
 });
 
+/**
+ * Moves old meetings' transcripts into echoTranscripts, ten meetings a run, and
+ * schedules itself again until it has been through them all. Run once after the
+ * deploy: `npx convex run echo:moveTranscripts`. Safe to run again: a moved
+ * meeting has no transcript left to move.
+ */
+export const moveTranscripts = internalMutation({
+  args: { cursor: v.optional(v.union(v.string(), v.null())), moved: v.optional(v.number()) },
+  handler: async (ctx, { cursor = null, moved = 0 }): Promise<{ moved: number; done: boolean }> => {
+    const page = await ctx.db.query("echoMeetings").paginate({ cursor, numItems: 10 });
+    for (const m of page.page) {
+      if (m.transcript === undefined) continue;
+      const kept = await ctx.db
+        .query("echoTranscripts")
+        .withIndex("by_meeting", (q) => q.eq("meetingId", m._id))
+        .first();
+      // A row already there came from a later re-run (ingest) and is the newer text.
+      if (!kept) await ctx.db.insert("echoTranscripts", { meetingId: m._id, transcript: m.transcript });
+      await ctx.db.patch(m._id, { transcript: undefined });
+      moved++;
+    }
+    if (!page.isDone) {
+      await ctx.scheduler.runAfter(0, internal.echo.moveTranscripts, { cursor: page.continueCursor, moved });
+    }
+    console.log(`moveTranscripts: ${moved} moved so far${page.isDone ? ", done" : ""}`);
+    return { moved, done: page.isDone };
+  },
+});
+
 /** Whether `userId` may read a meeting: they recorded it, or their Echo was in the call. */
 async function canSeeMeeting(ctx: QueryCtx, meeting: Doc<"echoMeetings">, userId: Id<"users">) {
   if (meeting.ownerId === userId) return true;
@@ -177,8 +214,6 @@ export const listMine = query({
       .query("echoMeetings")
       .withIndex("by_owner_time", (q) => q.eq("ownerId", me._id))
       .order("desc")
-      // ponytail: reads whole rows (transcripts included) to list 50; split the
-      // transcript into its own table if people pile up long meetings.
       .take(50);
     const sharedIds = (
       await ctx.db
@@ -193,8 +228,9 @@ export const listMine = query({
     const rows = [...mine, ...shared].sort((a, b) => b.startedAt - a.startedAt).slice(0, 50);
     return await Promise.all(
       rows.map(async (m) => {
+        // Only rows not yet moved by moveTranscripts still carry it; `get` returns it.
         const { transcript, ...rest } = m;
-        void transcript; // the list stays light; `get` returns the full row
+        void transcript;
         return {
           ...rest,
           brandName: m.brandId ? (await ctx.db.get(m.brandId))?.name : undefined,
@@ -240,8 +276,14 @@ export const get = query({
           };
         })
     );
+    // Its own table first; an old row not moved yet still carries it.
+    const kept = await ctx.db
+      .query("echoTranscripts")
+      .withIndex("by_meeting", (q) => q.eq("meetingId", meetingId))
+      .first();
     return {
       ...meeting,
+      transcript: kept?.transcript ?? meeting.transcript ?? "",
       mine,
       myItems,
       /** Who the owner may email the notes to (lib/echoFiling.ts notesRecipients). */
@@ -314,7 +356,7 @@ export const listRecruit = query({
         .query("echoMeetings")
         .withIndex("by_recruit_job", (q) => q.eq("recruitJobSourceId", job.sourceId))
         .order("desc")
-        // ponytail: the latest 50 per position, whole rows read. Page it if a role piles up interviews.
+        // ponytail: the latest 50 per position. Page it if a role piles up interviews.
         .take(50);
       for (const m of rows) {
         const candidate = m.recruitCandidateId ? await ctx.db.get(m.recruitCandidateId) : null;
