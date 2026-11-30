@@ -14,12 +14,13 @@ import {
   useAudioPlayback,
   useChat,
   useLocalParticipant,
+  useMediaDeviceSelect,
   useParticipants,
   useRoomContext,
   useTracks,
 } from "@livekit/components-react";
 import { RoomEvent, Track, type Participant } from "livekit-client";
-import { AudioLines, Check, Link2, ListChecks, LogOut, MessageSquare, Mic, MicOff, MonitorUp, PhoneOff, Send, Trash2, Users, Video, VideoOff, Volume2, X } from "lucide-react";
+import { AudioLines, Check, Link2, ListChecks, LogOut, MessageSquare, Settings2, Mic, MicOff, MonitorUp, PhoneOff, Send, Trash2, Users, Video, VideoOff, Volume2, X } from "lucide-react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 
@@ -50,6 +51,7 @@ export function Room({ code, info }: { code: string; info: Info }) {
   const [ending, setEnding] = useState(false);
   // Whether guests may read the notes afterwards: the host says, at the moment of ending.
   const [share, setShare] = useState(true);
+  const [devices, setDevices] = useState(false);
   const flush = useRef<(() => Promise<void>) | null>(null);
   const staff = !!info.me;
   const unread = tab === "chat" ? 0 : Math.max(0, chat.chatMessages.length - read);
@@ -206,6 +208,12 @@ export function Room({ code, info }: { code: string; info: Info }) {
           </div>
         </div>
         <div className="col-start-3 flex items-center justify-end gap-2">
+          <div className="relative">
+            {devices && <Devices onClose={() => setDevices(false)} />}
+            <Key label="Microphone, speaker and camera" on={devices} onClick={() => setDevices((v) => !v)}>
+              <Settings2 size={19} />
+            </Key>
+          </div>
           <Key label="People" on={tab === "people"} badge={staff && info.waiting.length ? info.waiting.length : undefined} onClick={() => show("people")}>
             <Users size={19} />
           </Key>
@@ -220,6 +228,49 @@ export function Room({ code, info }: { code: string; info: Info }) {
         </div>
       </footer>
     </div>
+  );
+}
+
+/**
+ * Which microphone, speaker and camera the call uses. It starts on whatever the computer has set as
+ * its own, which is headphones whenever a pair is connected: the usual reason someone "cannot hear".
+ */
+function Devices({ onClose }: { onClose: () => void }) {
+  return (
+    <div role="dialog" aria-label="Microphone, speaker and camera" className="absolute bottom-full right-0 z-30 mb-3 w-[min(88vw,320px)] rounded-xl border border-[var(--m-line)] bg-[var(--m-raised)] p-3 shadow-[0_12px_32px_rgba(0,0,0,0.5)]">
+      <div className="mb-1 flex items-center justify-between">
+        <p className="text-[13px] font-semibold">Sound and camera</p>
+        <button type="button" aria-label="Close" onClick={onClose} className="grid h-8 w-8 place-items-center rounded-lg text-[var(--m-text-2)] hover:bg-[var(--m-hover)] hover:text-[var(--m-text)]">
+          <X size={15} />
+        </button>
+      </div>
+      <Device kind="audioinput" label="Microphone" />
+      <Device kind="audiooutput" label="Speaker" />
+      <Device kind="videoinput" label="Camera" />
+      <p className="mt-2 text-[12px] leading-4 text-[var(--m-text-3)]">Cannot hear anyone? Check the speaker here: with headphones connected, the sound goes to them.</p>
+    </div>
+  );
+}
+
+function Device({ kind, label }: { kind: MediaDeviceKind; label: string }) {
+  const { devices, activeDeviceId, setActiveMediaDevice } = useMediaDeviceSelect({ kind });
+  return (
+    <label className="mt-2 block">
+      <span className="mb-1 block text-[12px] font-medium text-[var(--m-text-2)]">{label}</span>
+      <select
+        value={devices.some((d) => d.deviceId === activeDeviceId) ? activeDeviceId : ""}
+        onChange={(e) => void setActiveMediaDevice(e.target.value).catch(() => {})}
+        disabled={devices.length === 0}
+        className="h-10 w-full rounded-lg border border-[var(--m-line)] bg-[var(--m-bg)] px-2 text-[13px] disabled:opacity-50"
+      >
+        {devices.length === 0 && <option value="">{kind === "audiooutput" ? "This browser picks the speaker itself" : "None found"}</option>}
+        {devices.map((d) => (
+          <option key={d.deviceId} value={d.deviceId}>
+            {d.label || label}
+          </option>
+        ))}
+      </select>
+    </label>
   );
 }
 
