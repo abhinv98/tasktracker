@@ -1544,6 +1544,10 @@ export default defineSchema({
     notes: v.optional(v.union(v.literal("writing"), v.literal("ready"), v.literal("failed"))),
     notesError: v.optional(v.string()),
     echoMeetingId: v.optional(v.id("echoMeetings")),
+    /** The host's choice when ending: guests who were let in may read the transcript and what Echo heard. */
+    shareNotes: v.optional(v.boolean()),
+    /** How many of the notes' action items the team typed (they come first). Those are the team's own and never shown to guests. */
+    typedPoints: v.optional(v.number()),
   })
     .index("by_code", ["code"])
     .index("by_start", ["startsAt"]),
@@ -1554,6 +1558,8 @@ export default defineSchema({
     name: v.string(),
     status: v.union(v.literal("waiting"), v.literal("admitted"), v.literal("denied")),
     at: v.number(),
+    /** They said they are from the brand and asked for a portal login: asked once. */
+    askedPortal: v.optional(v.boolean()),
   })
     .index("by_room", ["roomId", "status"])
     .index("by_key", ["key"]),

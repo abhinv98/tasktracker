@@ -48,6 +48,8 @@ export function Room({ code, info }: { code: string; info: Info }) {
   const [read, setRead] = useState(0);
   const [confirmEnd, setConfirmEnd] = useState(false);
   const [ending, setEnding] = useState(false);
+  // Whether guests may read the notes afterwards: the host says, at the moment of ending.
+  const [share, setShare] = useState(true);
   const flush = useRef<(() => Promise<void>) | null>(null);
   const staff = !!info.me;
   const unread = tab === "chat" ? 0 : Math.max(0, chat.chatMessages.length - read);
@@ -64,7 +66,7 @@ export function Room({ code, info }: { code: string; info: Info }) {
     setEnding(true);
     // The last few minutes of sound go up before the meeting closes.
     await flush.current?.().catch(() => {});
-    await end({ code }).catch(() => setEnding(false));
+    await end({ code, shareNotes: info.echo && share }).catch(() => setEnding(false));
   }
 
   return (
@@ -81,16 +83,6 @@ export function Room({ code, info }: { code: string; info: Info }) {
               <button type="button" onClick={() => void sound.startAudio()} className="inline-flex h-12 items-center gap-2 rounded-full bg-[var(--m-accent)] px-5 text-[14px] font-semibold text-[var(--m-accent-ink)] shadow-[0_8px_24px_rgba(0,0,0,0.45)] hover:brightness-110">
                 <Volume2 size={18} aria-hidden />
                 Your browser muted the meeting. Click to hear everyone.
-              </button>
-            </div>
-          )}
-          {/* Our own word that the screen is being shared, with the way to stop it: the browser's own strip is drawn in
-              the browser's theme and can be very hard to read. */}
-          {sharing && (
-            <div role="status" className="absolute left-3 top-3 z-10 flex items-center gap-3 rounded-full bg-[var(--m-accent)] py-1.5 pl-4 pr-1.5 text-[var(--m-accent-ink)] shadow-[0_8px_24px_rgba(0,0,0,0.45)]">
-              <span className="text-[13px] font-semibold">You are sharing your screen</span>
-              <button type="button" onClick={() => void localParticipant.setScreenShareEnabled(false)} className="h-8 rounded-full bg-[var(--m-accent-ink)] px-3.5 text-[13px] font-semibold text-[var(--m-text)] hover:bg-black">
-                Stop sharing
               </button>
             </div>
           )}
@@ -148,8 +140,18 @@ export function Room({ code, info }: { code: string; info: Info }) {
       </div>
 
       <footer className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 border-t border-[var(--m-line)] bg-[var(--m-surface)] px-3 py-2.5">
-        <div className="hidden min-w-0 md:block">
+        <div className="hidden min-w-0 items-center gap-4 md:flex">
           <Clock startsAt={info.startedAt ?? info.startsAt} minutes={info.minutes} />
+          {/* Our own word that the screen is being shared, with the way to stop it: the browser's strip takes the
+              browser's theme and can be very hard to read. */}
+          {sharing && (
+            <div role="status" className="flex min-w-0 items-center gap-2 rounded-full bg-[var(--m-accent)] py-1 pl-3.5 pr-1 text-[var(--m-accent-ink)]">
+              <span className="truncate text-[13px] font-semibold">You are sharing your screen</span>
+              <button type="button" onClick={() => void localParticipant.setScreenShareEnabled(false)} className="h-8 shrink-0 rounded-full bg-[var(--m-accent-ink)] px-3.5 text-[13px] font-semibold text-[var(--m-text)] hover:bg-black">
+                Stop sharing
+              </button>
+            </div>
+          )}
         </div>
         <div className="col-start-2 flex items-center gap-2">
           <Key label={mic ? "Mute" : "Unmute"} off={!mic} onClick={() => void localParticipant.setMicrophoneEnabled(!mic)}>
@@ -159,15 +161,21 @@ export function Room({ code, info }: { code: string; info: Info }) {
             {cam ? <Video size={19} /> : <VideoOff size={19} />}
           </Key>
           {typeof navigator !== "undefined" && !!navigator.mediaDevices?.getDisplayMedia && (
-            <Key label={sharing ? "Stop sharing" : "Share screen"} on={sharing} className="hidden sm:grid" onClick={() => void localParticipant.setScreenShareEnabled(!sharing).catch(() => {})}>
+            <Key label={sharing ? "Stop sharing" : "Share screen"} on={sharing} className="hidden sm:grid" onClick={() => void localParticipant.setScreenShareEnabled(!sharing, { selfBrowserSurface: "exclude", surfaceSwitching: "include" }).catch(() => {})}>
               <MonitorUp size={19} />
             </Key>
           )}
           <span className="mx-1 hidden h-7 w-px bg-[var(--m-line)] sm:block" />
           <div className="relative">
             {confirmEnd && (
-              <div role="dialog" aria-label="End the meeting" className="absolute bottom-full left-1/2 z-30 mb-3 w-64 -translate-x-1/2 rounded-xl border border-[var(--m-line)] bg-[var(--m-raised)] p-3 shadow-[0_12px_32px_rgba(0,0,0,0.5)]">
-                <p className="text-[13px] text-[var(--m-text)]">End the meeting for everyone? Echo then writes the notes.</p>
+              <div role="dialog" aria-label="End the meeting" className="absolute bottom-full left-1/2 z-30 mb-3 w-72 -translate-x-1/2 rounded-xl border border-[var(--m-line)] bg-[var(--m-raised)] p-3 shadow-[0_12px_32px_rgba(0,0,0,0.5)]">
+                <p className="text-[13px] text-[var(--m-text)]">End the meeting for everyone?{info.echo ? " Echo then writes the notes." : ""}</p>
+                {info.echo && (
+                  <label className="mt-3 flex cursor-pointer items-start gap-2 text-[12px] leading-4 text-[var(--m-text-2)]">
+                    <input type="checkbox" className="mt-0.5" checked={share} onChange={(e) => setShare(e.target.checked)} />
+                    <span>Guests can read the transcript and what was agreed afterwards. Untick if something private was said. Action points the team typed are never shown to them.</span>
+                  </label>
+                )}
                 <div className="mt-3 flex justify-end gap-2">
                   <button type="button" onClick={() => setConfirmEnd(false)} className={`${PILL} h-8 text-[var(--m-text-2)] hover:bg-[var(--m-hover)]`}>
                     Not yet

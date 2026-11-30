@@ -220,11 +220,83 @@ export const room = query({
       echo: !!process.env.GEMINI_API_KEY,
       me: me ? { name: me.name ?? me.email ?? "Me", runs: runs(r, me) } : null,
       knock: knock && knock.roomId === r._id ? knock.status : null,
+      // After the meeting, for a guest who was in it: the brand's client portal, and whether the notes are theirs to read.
+      after:
+        !me && r.status === "ended" && knock && knock.roomId === r._id && knock.status === "admitted"
+          ? { portal: brand ? await portalOf(ctx, brand._id) : null, asked: knock.askedPortal === true, notes: r.shareNotes !== true ? ("none" as const) : (r.notes ?? ("none" as const)) }
+          : null,
       waiting: waiting.map((k) => ({ _id: k._id, name: k.name, at: k.at })),
       notes: me ? (r.notes ?? null) : null,
       notesError: me ? (r.notesError ?? null) : null,
       echoMeetingId: me ? (r.echoMeetingId ?? null) : null,
     };
+  },
+});
+
+/** The brand's client portal, where it has one switched on. Its address shows a login page, nothing more. */
+async function portalOf(ctx: QueryCtx, brandId: Id<"brands">) {
+  const portal = (await ctx.db.query("clientPortals").withIndex("by_brand", (q) => q.eq("brandId", brandId)).collect()).find((p) => p.isActive);
+  return portal ? `/portal/${portal.token}` : null;
+}
+
+/** A guest's own knock on this meeting, once they were let in and the meeting is over. */
+async function guestAfter(ctx: QueryCtx, code: string, key: string) {
+  const r = await roomBy(ctx, code);
+  const k = r
+    ? await ctx.db
+        .query("meetKnocks")
+        .withIndex("by_key", (q) => q.eq("key", key))
+        .unique()
+    : null;
+  return r && k && k.roomId === r._id && k.status === "admitted" && r.status === "ended" ? { r, k } : null;
+}
+
+/**
+ * The meeting's notes for a guest who was in it, when the host chose to share them: the summary,
+ * the decisions, what Echo heard as action points, and the transcript. Never what the team typed for itself.
+ */
+export const guestNotes = query({
+  args: { code: v.string(), key: v.string() },
+  handler: async (ctx, { code, key }) => {
+    const g = await guestAfter(ctx, code, key);
+    if (!g || g.r.shareNotes !== true || g.r.notes !== "ready" || !g.r.echoMeetingId) return null;
+    const m = await ctx.db.get(g.r.echoMeetingId);
+    if (!m) return null;
+    const kept = await ctx.db
+      .query("echoTranscripts")
+      .withIndex("by_meeting", (q) => q.eq("meetingId", m._id))
+      .first();
+    return {
+      title: m.title,
+      summary: m.summary,
+      actionItems: m.actionItems.slice(g.r.typedPoints ?? 0).map((a) => ({ task: a.task, owner: a.ownerName ?? "", due: a.dueText ?? a.dueDate ?? "" })),
+      decisions: m.decisions.map((d) => d.text),
+      transcript: kept?.transcript ?? m.transcript ?? "",
+    };
+  },
+});
+
+/** A guest says they are from the brand and asks for a login to its portal. The host is told; an admin makes the login. */
+export const askPortal = mutation({
+  args: { code: v.string(), key: v.string(), email: v.string() },
+  handler: async (ctx, { code, key, email: raw }): Promise<{ ok: boolean; problem?: string }> => {
+    const g = await guestAfter(ctx, code, key);
+    if (!g || !g.r.brandId) return { ok: false, problem: "This link no longer works." };
+    if (g.k.askedPortal) return { ok: true };
+    const email = raw.trim().toLowerCase().slice(0, 200);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { ok: false, problem: "That email does not look right." };
+    const brand = await ctx.db.get(g.r.brandId);
+    await ctx.db.patch(g.k._id, { askedPortal: true });
+    await ctx.db.insert("notifications", {
+      recipientId: g.r.hostId,
+      type: "meeting_invite",
+      title: `Portal login asked for: ${g.k.name}`,
+      message: `${g.k.name} (${email}) was in "${g.r.title.slice(0, 80)}" and asked for a login to the ${brand?.name ?? "brand"} client portal. Make one under the brand's Clients if they are from the client.`,
+      triggeredBy: g.r.hostId,
+      read: false,
+      createdAt: Date.now(),
+    });
+    return { ok: true };
   },
 });
 
@@ -397,8 +469,8 @@ export const addAudio = mutation({
 
 /** The host ends the meeting for everyone. The notes are written from what was recorded. */
 export const end = mutation({
-  args: { code: v.string() },
-  handler: async (ctx, { code }) => {
+  args: { code: v.string(), shareNotes: v.optional(v.boolean()) },
+  handler: async (ctx, { code, shareNotes }) => {
     const me = await requireStaff(ctx);
     const r = await roomBy(ctx, code);
     if (!r || !runs(r, me)) throw new Error("Only its host can end the meeting");
@@ -412,7 +484,7 @@ export const end = mutation({
       .withIndex("by_room", (q) => q.eq("roomId", r._id))
       .first();
     const pieces = sound ?? typed;
-    await ctx.db.patch(r._id, { status: "ended", endedAt: Date.now(), recording: false, ...(pieces ? { notes: "writing" as const, notesError: undefined } : {}) });
+    await ctx.db.patch(r._id, { status: "ended", endedAt: Date.now(), recording: false, shareNotes: shareNotes === true, ...(pieces ? { notes: "writing" as const, notesError: undefined } : {}) });
     // A moment for the last piece's own transcription to be queued first.
     if (pieces) await ctx.scheduler.runAfter(2000, internal.meet.writeNotes, { roomId: r._id });
     // Everyone still connected is put out, and their seat tokens open nothing after this.
@@ -632,6 +704,7 @@ export const _file = internalMutation({
     });
     // The brand was chosen when the meeting was made: that, not a guess from who came.
     if (r.brandId) await fileMeeting(ctx, meetingId, { brandId: r.brandId });
+    await ctx.db.patch(roomId, { typedPoints: typed.length });
     if (failed) return void (await ctx.db.patch(roomId, { notes: "failed", notesError: `${failed} The action points you typed are saved.`, echoMeetingId: meetingId }));
     for (const p of await ctx.db.query("meetAudio").withIndex("by_room", (q) => q.eq("roomId", roomId)).collect()) {
       await ctx.storage.delete(p.storageId);

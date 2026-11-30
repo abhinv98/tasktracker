@@ -7,7 +7,7 @@ import Link from "next/link";
 import { LiveKitRoom, PreJoin } from "@livekit/components-react";
 import "@livekit/components-styles";
 import "../meet.css";
-import { AudioLines, DoorOpen, ShieldCheck } from "lucide-react";
+import { AudioLines, DoorOpen, Download, ExternalLink, ShieldCheck } from "lucide-react";
 import { api } from "@/convex/_generated/api";
 import { Room, type Info } from "@/components/meet/Room";
 
@@ -71,6 +71,18 @@ export default function MeetPage() {
 
   if (info === undefined) return <Plain>Loading...</Plain>;
   if (info === null) return <Plain title="No such meeting">Check the link, or ask whoever invited you for a new one.</Plain>;
+
+  if (info.status === "ended" && info.after && key) {
+    return (
+      <Shell>
+        <div className="mx-auto w-full max-w-4xl self-start pt-6">
+          <About info={info} />
+          <p className="mt-5 text-[15px] text-[var(--m-text-2)]">The meeting has ended. Thank you for joining.</p>
+          <GuestAfter code={code} guestKey={key} info={info} after={info.after} />
+        </div>
+      </Shell>
+    );
+  }
 
   if (info.status === "ended" || info.status === "cancelled") {
     return (
@@ -282,6 +294,141 @@ function SelfView({ on }: { on: boolean }) {
         <p className="grid h-full place-items-center px-6 text-center text-[14px] text-[var(--m-text-3)]">{failed ? "Your camera could not be shown." : "Your camera is off."}</p>
       )}
       <span className="absolute bottom-3 left-3 rounded-lg bg-[rgba(18,17,16,0.72)] px-2 py-1 text-[12px] text-[var(--m-text)]">Only you can see this</span>
+    </div>
+  );
+}
+
+/**
+ * After the meeting, for a guest: the two things they might want, side by side. If they are from
+ * the brand, its client portal (or a way to ask for a login). And, where the host shared them, the notes.
+ */
+function GuestAfter({ code, guestKey, info, after }: { code: string; guestKey: string; info: Info; after: NonNullable<Info["after"]> }) {
+  const notes = useQuery(api.meet.guestNotes, after.notes === "ready" ? { code, key: guestKey } : "skip");
+  const askPortal = useMutation(api.meet.askPortal);
+  const [email, setEmail] = useState("");
+  const [asked, setAsked] = useState(after.asked);
+  const [problem, setProblem] = useState("");
+  const [busy, setBusy] = useState(false);
+  const HEAD = "text-[18px] font-semibold tracking-[-0.01em]";
+  const TEXT = "mt-2 text-[14px] leading-6 text-[var(--m-text-2)]";
+
+  return (
+    <div className={`mt-8 grid gap-x-12 gap-y-10 border-t border-[var(--m-line)] pt-8 ${info.brand ? "md:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]" : ""}`}>
+      {info.brand && (
+        <section aria-labelledby="after-portal">
+          <h2 id="after-portal" className={HEAD}>
+            From {info.brand.name}?
+          </h2>
+          <p className={TEXT}>Your team&apos;s portal shows what the agency is working on for you, what is waiting for your approval, and lets you send new requests.</p>
+          {after.portal && (
+            <a href={after.portal} target="_blank" rel="noopener noreferrer" className={`${BUTTON} mt-5 bg-[var(--m-accent)] text-[var(--m-accent-ink)] hover:brightness-110`}>
+              Open the {info.brand.name} portal
+              <ExternalLink size={15} aria-hidden />
+            </a>
+          )}
+          {asked ? (
+            <p role="status" className="mt-6 text-[14px] leading-6 text-[var(--m-text)]">
+              Asked. {info.host} will set up your login and send it to you.
+            </p>
+          ) : (
+            <form
+              className="mt-6"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setBusy(true);
+                setProblem("");
+                const got = await askPortal({ code, key: guestKey, email }).catch(() => ({ ok: false, problem: "That did not go through. Try again." }));
+                setBusy(false);
+                if (got.ok) setAsked(true);
+                else setProblem(got.problem ?? "That did not go through. Try again.");
+              }}
+            >
+              <label htmlFor="after-email" className="block text-[13px] font-medium text-[var(--m-text)]">
+                No login yet? Ask for one
+              </label>
+              <div className="mt-2 flex gap-2">
+                <input id="after-email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Your work email" maxLength={200} className="h-11 min-w-0 flex-1 rounded-[10px] border border-[var(--m-line)] bg-[var(--m-surface)] px-3.5 text-[15px] placeholder:text-[var(--m-text-3)]" />
+                <button type="submit" disabled={busy || !email.trim()} className={`${BUTTON} bg-[var(--m-raised)] text-[var(--m-text)] hover:bg-[var(--m-hover)]`}>
+                  Ask
+                </button>
+              </div>
+              {problem && (
+                <p role="alert" className="mt-2 text-[13px] text-[#ffb4a8]">
+                  {problem}
+                </p>
+              )}
+            </form>
+          )}
+        </section>
+      )}
+
+      <section aria-labelledby="after-notes" aria-live="polite">
+        <h2 id="after-notes" className={HEAD}>
+          The meeting&apos;s notes
+        </h2>
+        {after.notes === "writing" ? (
+          <p className={TEXT}>The notes are being written. Keep this page open and they will show here in a minute or two.</p>
+        ) : after.notes !== "ready" || notes === null ? (
+          <p className={TEXT}>No notes were shared for this meeting. If you need them, ask {info.host}.</p>
+        ) : notes === undefined ? (
+          <p className={TEXT}>Loading...</p>
+        ) : (
+          <div className="mt-3 flex flex-col gap-6 text-[14px] leading-6">
+            {notes.summary.length > 0 && (
+              <ul className="flex flex-col gap-1.5 text-[var(--m-text)]">
+                {notes.summary.map((line, i) => (
+                  <li key={i}>{line}</li>
+                ))}
+              </ul>
+            )}
+            {notes.actionItems.length > 0 && (
+              <div>
+                <h3 className="mb-2 text-[13px] font-semibold text-[var(--m-text-2)]">Action points</h3>
+                <ul className="flex flex-col gap-2">
+                  {notes.actionItems.map((a, i) => (
+                    <li key={i} className="rounded-[10px] bg-[var(--m-surface)] px-3.5 py-2.5">
+                      <span className="block text-[var(--m-text)]">{a.task}</span>
+                      {(a.owner || a.due) && <span className="block text-[13px] text-[var(--m-text-2)]">{[a.owner, a.due].filter(Boolean).join(" · ")}</span>}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {notes.decisions.length > 0 && (
+              <div>
+                <h3 className="mb-2 text-[13px] font-semibold text-[var(--m-text-2)]">Decided</h3>
+                <ul className="flex list-disc flex-col gap-1 pl-5 text-[var(--m-text)]">
+                  {notes.decisions.map((d, i) => (
+                    <li key={i}>{d}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {notes.transcript.trim() ? (
+              <div>
+                <div className="mb-2 flex items-center justify-between gap-3">
+                  <h3 className="text-[13px] font-semibold text-[var(--m-text-2)]">Transcript</h3>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const url = URL.createObjectURL(new Blob([`${notes.title}\n\n${notes.transcript}\n`], { type: "text/plain;charset=utf-8" }));
+                      Object.assign(document.createElement("a"), { href: url, download: `${notes.title.replace(/[^\w\- ]+/g, "").trim() || "meeting"} transcript.txt` }).click();
+                      URL.revokeObjectURL(url);
+                    }}
+                    className="inline-flex h-9 items-center gap-2 rounded-full bg-[var(--m-raised)] px-3.5 text-[13px] font-medium text-[var(--m-text)] hover:bg-[var(--m-hover)]"
+                  >
+                    <Download size={14} aria-hidden />
+                    Download
+                  </button>
+                </div>
+                <div className="max-h-[46vh] overflow-y-auto whitespace-pre-wrap rounded-[10px] bg-[var(--m-surface)] px-3.5 py-3 text-[13px] leading-6 text-[var(--m-text-2)]">{notes.transcript}</div>
+              </div>
+            ) : (
+              notes.summary.length === 0 && notes.actionItems.length === 0 && <p className="text-[var(--m-text-2)]">Nothing was recorded in this meeting.</p>
+            )}
+          </div>
+        )}
+      </section>
     </div>
   );
 }
