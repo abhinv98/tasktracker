@@ -76,7 +76,10 @@ export function TrackerBoard({
       (f) => f.type === type && f.key !== meta.title && !skip.includes(f.key) && !(type === "job" && skip.includes("reqId"))
     )
   );
-  const secondLine = (row: Row) => seconds.map((f) => show(f, row, data)).find(Boolean) ?? "";
+  // A candidate's work experience, from their application, goes beside it.
+  const years = fieldsOf(tracker).find((f) => f.key === "experience" && f.as === "years");
+  const secondLine = (row: Row) =>
+    [seconds.map((f) => show(f, row, data)).find(Boolean), years && show(years, row, data)].filter(Boolean).join(" · ");
   const dueKey = ["nextDue", "dueDate", "plannedJoin"].find((k) => fieldsOf(tracker).some((f) => f.key === k));
 
   // Rows with no value yet (or one that is no longer an option) get a column of

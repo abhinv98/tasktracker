@@ -9,3 +9,13 @@ export function mailProblem(error: string): string {
 
 /** True when the same thing would stop every other email too. */
 export const stopsEverySend = (error: string) => /LE_102|credit exhausted|SERR_157|invalid api token/i.test(error);
+
+const ESC: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+
+/** A message HR typed, as an email body: every character shown as typed, one
+ *  paragraph per line and a blank line kept, the way the template editor stores them. */
+export const textToHtml = (text: string) =>
+  text
+    .split(/\r?\n/)
+    .map((line) => `<p style="margin: 0px;">${line.trim() ? line.replace(/[&<>"']/g, (c) => ESC[c]) : "<br>"}</p>`)
+    .join("");

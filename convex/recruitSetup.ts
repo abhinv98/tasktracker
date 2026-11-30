@@ -169,7 +169,7 @@ export const savePosition = mutation({
     const says = job ? before.teamsOf(job.sourceId).of === job.sourceId : args.parent == null;
     const patch = {
       ...(args.open === undefined ? {} : { status: args.open ? ("open" as const) : ("closed" as const) }),
-      ...(args.description === undefined ? {} : { description: args.description.replace(/[<>\u0000-\u0008]/g, " ").trim().slice(0, 2000) }),
+      ...(args.description === undefined ? {} : { description: args.description.replace(/[<>\u0000-\u0008]/g, " ").trim().slice(0, 8000) }),
       ...(args.closesOn === undefined ? {} : { closesOn: args.closesOn || undefined }),
       ...(args.hrOwner === undefined ? {} : { hrOwner: args.hrOwner ?? undefined }),
       ...(args.hiringManager === undefined ? {} : { hiringManager: args.hiringManager ?? undefined }),

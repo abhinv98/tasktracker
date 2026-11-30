@@ -1225,6 +1225,21 @@ export default defineSchema({
     createdAt: v.number(),
   }).index("by_job", ["jobSourceId"]),
 
+  /** JDs and assignments HR keeps to pick from (recruitBank.ts). Picking one copies it. */
+  recruitBank: defineTable({
+    kind: v.union(v.literal("jd"), v.literal("assignment")),
+    /** Assignments: AB-001 and on, never given out twice. */
+    code: v.optional(v.string()),
+    title: v.string(),
+    text: v.string(),
+    link: v.optional(v.string()),
+    /** Assignments: the usual number of days to submit. */
+    days: v.optional(v.number()),
+    createdAt: v.number(),
+    /** Deleted ones keep their row, so their ID is not given out again. */
+    removedAt: v.optional(v.number()),
+  }).index("by_kind", ["kind"]),
+
   recruitCampaigns: defineTable({
     sourceId: v.optional(v.number()),
     jobSourceId: v.number(),
@@ -1378,6 +1393,10 @@ export default defineSchema({
     /** The recruitment position (recruitJobs.sourceId) its recorder filed it under, if any:
      *  HR and the people hiring for that position can then read it under Recruitment. */
     recruitJobSourceId: v.optional(v.number()),
+    /** The candidate (a Candidates row) it was found to be with (lib/echoFiling.ts linkCandidate). */
+    recruitCandidateId: v.optional(v.id("hrRecords")),
+    /** The last time its owner emailed the notes to the people in it (echo.emailNotes), and to how many. */
+    notesEmailed: v.optional(v.object({ at: v.number(), count: v.number() })),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
@@ -1421,6 +1440,8 @@ export default defineSchema({
       v.literal("accepted"),
       v.literal("dismissed")
     ),
+    /** The task it became (echo.actionItemToTask), for its assignee or someone they gave it to. */
+    taskId: v.optional(v.id("tasks")),
     createdAt: v.number(),
   })
     .index("by_assignee_status", ["assigneeId", "status"])
@@ -1432,6 +1453,39 @@ export default defineSchema({
     userId: v.id("users"),
     googleEmail: v.string(),
     refreshTokenEnc: v.string(),
+    /** What Google granted, space separated. Older rows have none: read only (lib/google.ts canWriteCalendar). */
+    scope: v.optional(v.string()),
     connectedAt: v.number(),
   }).index("by_user", ["userId"]),
+
+  // ─── INTERVIEW BOOKING (convex/booking.ts) ─────
+  /** When someone takes interviews: weekly free times in India time, cut into slots of `minutes`. */
+  interviewSlots: defineTable({
+    userId: v.id("users"),
+    windows: v.array(v.object({ day: v.number(), start: v.string(), end: v.string() })),
+    minutes: v.number(),
+    updatedAt: v.number(),
+  }).index("by_user", ["userId"]),
+  /** A link a candidate books their interview from. The random token is the only way in. */
+  bookingInvites: defineTable({
+    token: v.string(),
+    candidateId: v.id("hrRecords"),
+    interviewerId: v.id("users"),
+    round: v.string(),
+    createdBy: v.id("users"),
+    createdAt: v.number(),
+    expiresAt: v.number(),
+    /** Once booked: the interview row, its start and length, and its Google Calendar event. */
+    interviewId: v.optional(v.id("hrRecords")),
+    start: v.optional(v.number()),
+    minutes: v.optional(v.number()),
+    eventId: v.optional(v.string()),
+    /** Times the candidate changed the booked time, and when they last did (lib/slots.ts changeRefused). The first booking is not a change. */
+    changes: v.optional(v.number()),
+    changedAt: v.optional(v.number()),
+  })
+    .index("by_token", ["token"])
+    .index("by_candidate", ["candidateId"])
+    .index("by_interviewer", ["interviewerId"])
+    .index("by_interview", ["interviewId"]),
 });

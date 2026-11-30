@@ -9,6 +9,8 @@ import { ARCHIVED, GONE, addToCandidates, atStep, followCandidate, nextCode, pla
 import { CLOSING, STANDARD, entryStep, fitStage } from "./lib/hirePipeline";
 import { livePositions, loadPipelines, type Pipelines } from "./lib/pipelines";
 import { inScope, scopeOf } from "./lib/recruitScope";
+import { fromIst, icsAttachment, icsInvite } from "./lib/slots";
+import { withMove } from "./lib/recruitOverview";
 import {
   TRACKERS,
   TRACKER_KEYS,
@@ -233,6 +235,9 @@ export const save = mutation({
         // The step says who does it and by when, unless this save says otherwise.
         const says = await atStep(ctx, steps.find((s) => s.name === fields.stage));
         for (const [key, value] of Object.entries(says)) if (!(key in args.fields)) fields[key] = value;
+        // A step on, dated, for the Overview's "Moved to next round" (recruitOverview.ts). Kept like applicantId, off the form.
+        const moved = existing && book.keyOf(existing) === book.keyOf({ fields }) ? withMove(steps, before, String(fields.stage), existing.fields.movedOn, today()) : undefined;
+        if (moved) fields.movedOn = moved;
       }
       // Whoever gets to the offer, or joins, has a team to join. Cleared by hand after that, it stays cleared.
       const kind = steps.find((s) => s.name === fields.stage)?.kind;
@@ -331,6 +336,25 @@ export const remove = mutation({
   },
 });
 
+/** A day's Daily HR Log in one go: one row per line, each checked as `save` checks it.
+ *  One line that does not pass and none are saved. Edits and removals go through save and remove. */
+export const saveLog = mutation({
+  args: { lines: v.array(fieldsValidator) },
+  handler: async (ctx, { lines }) => {
+    const { user, full } = await requireAccess(ctx);
+    const tracker = trackerFor("log", full);
+    if (lines.length === 0 || lines.length > 50) throw new Error("Write between 1 and 50 lines");
+    const ids = [];
+    for (const line of lines) {
+      const fields = cleanFields(tracker, line);
+      await checkLinks(ctx, tracker, fields);
+      const now = Date.now();
+      ids.push(await ctx.db.insert("hrRecords", { tracker, code: await nextCode(ctx, tracker), fields, createdBy: user._id, createdAt: now, updatedAt: now }));
+    }
+    return ids;
+  },
+});
+
 /** Put website applicants into one open position, as candidates. */
 export const addApplicants = mutation({
   args: { candidateIds: v.array(v.id("recruitCandidates")), roundId: v.id("hrRecords") },
@@ -410,13 +434,15 @@ function whenText(date: string, time: string) {
 /**
  * A planned interview that is new, or whose interviewer, date or time changed,
  * goes to its interviewer: a notification now, and a calendar invite by email.
+ * `invite: false` leaves the email to the caller (booking sends it once the Meet link is made).
  */
-async function tellInterviewer(
+export async function tellInterviewer(
   ctx: MutationCtx,
   id: Id<"hrRecords">,
   before: Fields,
   after: Fields,
-  by: Id<"users">
+  by: Id<"users">,
+  invite = true
 ) {
   const interviewer = ctx.db.normalizeId("users", text(after, "interviewer"));
   if (!interviewer || text(after, "status") !== "Planned" || !text(after, "date")) return;
@@ -432,7 +458,21 @@ async function tellInterviewer(
     read: false,
     createdAt: Date.now(),
   });
-  await ctx.scheduler.runAfter(0, internal.hrOps.sendInterviewInvite, { id });
+  if (invite) await ctx.scheduler.runAfter(0, internal.hrOps.sendInterviewInvite, { id });
+}
+
+/** A new interview row, checked and stamped the way `save` does it, and told to its interviewer. For booking, which has no signed-in HR. */
+export async function addInterview(ctx: MutationCtx, given: Fields, by: Id<"users">, invite = true) {
+  const fields = cleanFields("interviews", { status: "Planned", recommendation: "Pending", ...given });
+  await checkLinks(ctx, "interviews", fields);
+  for (const field of TRACKERS.interviews.fields as readonly Field[]) if (field.stamp) fields[field.key] = today();
+  if (typeof fields.date === "string" && !fields.feedbackDue) {
+    fields.feedbackDue = new Date(Date.parse(fields.date) + 86_400_000).toISOString().slice(0, 10);
+  }
+  const now = Date.now();
+  const id = await ctx.db.insert("hrRecords", { tracker: "interviews", code: await nextCode(ctx, "interviews"), fields, createdBy: by, createdAt: now, updatedAt: now });
+  await tellInterviewer(ctx, id, {}, fields, by, invite);
+  return id;
 }
 
 /** What the interviewer needs about one interview. Null when it is not theirs to see. */
@@ -454,6 +494,7 @@ async function interviewCard(ctx: QueryCtx, row: { _id: Id<"hrRecords">; code: s
     status: text(row.fields, "status"),
     feedbackDue: text(row.fields, "feedbackDue"),
     notes: text(row.fields, "notes"),
+    meetLink: text(row.fields, "meetLink"),
   };
 }
 
@@ -475,7 +516,18 @@ export const myInterviews = query({
         !r.fields.feedbackReceived &&
         ["Planned", "Completed"].includes(text(r.fields, "status"))
     );
-    const cards = await Promise.all(rows.map((r) => interviewCard(ctx, r)));
+    // What the candidate earns and expects, from their application: only for an interviewer who sees CTC
+    // (HR, or switched on in Access), and only in a position of theirs.
+    const access = await recruitAccess(ctx);
+    const payOf = async (r: Doc<"hrRecords">) => {
+      if (!access?.pay) return {};
+      const candidateId = ctx.db.normalizeId("hrRecords", text(r.fields, "candidateId"));
+      const candidate = candidateId ? await myCandidate(ctx, candidateId, access) : null;
+      const applicantId = candidate ? ctx.db.normalizeId("recruitCandidates", text(candidate.fields, "applicantId")) : null;
+      const a = applicantId ? await ctx.db.get(applicantId) : null;
+      return a ? { currentCtc: a.currentCtc ?? "", expectedCtc: a.expectedCtc ?? "" } : {};
+    };
+    const cards = await Promise.all(rows.map(async (r) => ({ ...(await interviewCard(ctx, r)), ...(await payOf(r)) })));
     return cards.sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
   },
 });
@@ -614,17 +666,20 @@ export const _inviteContext = internalQuery({
     const interviewerId = ctx.db.normalizeId("users", text(row.fields, "interviewer"));
     const interviewer = interviewerId ? await ctx.db.get(interviewerId) : null;
     if (!interviewer?.email) return null;
+    // Booked by the candidate: as long as the slot they picked.
+    const booking = await ctx.db
+      .query("bookingInvites")
+      .withIndex("by_interview", (q) => q.eq("interviewId", id))
+      .first();
     return {
       ...(await interviewCard(ctx, row)),
       email: interviewer.email,
       name: interviewer.name ?? interviewer.email,
       updatedAt: row.updatedAt,
+      minutes: booking?.minutes ?? 45,
     };
   },
 });
-
-const pad = (n: number) => String(n).padStart(2, "0");
-const icsText = (s: string) => s.replace(/[\\;,]/g, (c) => `\\${c}`).replace(/\r?\n/g, "\\n");
 
 /** Email the interviewer a calendar invite (an .ics the mail client offers to add). */
 export const sendInterviewInvite = internalAction({
@@ -635,35 +690,21 @@ export const sendInterviewInvite = internalAction({
     const it = await ctx.runQuery(internal.hrOps._inviteContext, { id });
     if (!token || !it || !it.date) return;
 
-    const stamp = (d: Date) =>
-      `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}T${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}00Z`;
-    // The trackers keep India time; a calendar wants UTC.
-    const start = new Date(Date.parse(`${it.date}T${it.time || "00:00"}:00Z`) - 5.5 * 3_600_000);
-    const day = it.date.replace(/-/g, "");
     const title = `Interview: ${it.candidate}${it.role ? ` for ${it.role}` : ""}`;
-    const details = [it.round, it.mode, it.resume && `Resume: ${it.resume}`, "Give your feedback from your tasktracker dashboard."]
+    const details = [it.round, it.mode, it.meetLink && `Join: ${it.meetLink}`, it.resume && `Resume: ${it.resume}`, "Give your feedback from your tasktracker dashboard."]
       .filter(Boolean)
       .join("\n");
-    const ics = [
-      "BEGIN:VCALENDAR",
-      "VERSION:2.0",
-      "PRODID:-//Ecultify//Tasktracker//EN",
-      "METHOD:REQUEST",
-      "BEGIN:VEVENT",
-      `UID:${id}@tasktracker.ecultify.com`,
-      `SEQUENCE:${Math.floor(it.updatedAt / 1000)}`,
-      `DTSTAMP:${stamp(new Date())}`,
-      // 45 minutes when a time is set; otherwise the whole day.
-      ...(it.time
-        ? [`DTSTART:${stamp(start)}`, `DTEND:${stamp(new Date(start.getTime() + 45 * 60_000))}`]
-        : [`DTSTART;VALUE=DATE:${day}`]),
-      `SUMMARY:${icsText(title)}`,
-      `DESCRIPTION:${icsText(details)}`,
-      `ORGANIZER;CN=Ecultify HR:mailto:${from}`,
-      `ATTENDEE;CN=${icsText(it.name)};RSVP=TRUE:mailto:${it.email}`,
-      "END:VEVENT",
-      "END:VCALENDAR",
-    ].join("\r\n");
+    const ics = icsInvite({
+      uid: `${id}@tasktracker.ecultify.com`,
+      sequence: Math.floor(it.updatedAt / 1000),
+      // The trackers keep India time. The slot's length when booked, 45 minutes otherwise; no time, the whole day.
+      when: it.time ? { start: fromIst(it.date, it.time), minutes: it.minutes } : { day: it.date },
+      title,
+      details,
+      location: it.meetLink || undefined,
+      organizer: { name: "Ecultify HR", email: from },
+      attendee: { name: it.name, email: it.email },
+    });
 
     const res = await fetch("https://api.zeptomail.com/v1.1/email", {
       method: "POST",
@@ -673,13 +714,7 @@ export const sendInterviewInvite = internalAction({
         to: [{ email_address: { address: it.email, name: it.name } }],
         subject: `${title}, ${whenText(it.date, it.time)}`,
         textbody: `${title}\n${whenText(it.date, it.time)}${it.mode ? `, ${it.mode}` : ""}\n\n${details}\n\nOpen the attached invite to add it to your calendar.`,
-        attachments: [
-          {
-            name: "interview.ics",
-            mime_type: "text/calendar",
-            content: btoa(String.fromCharCode(...new TextEncoder().encode(ics))),
-          },
-        ],
+        attachments: [icsAttachment(ics)],
       }),
     });
     // The notification already reached them in the app; a failed email is logged, not retried.

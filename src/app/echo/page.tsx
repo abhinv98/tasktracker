@@ -43,7 +43,7 @@ export default function EchoHomePage() {
       <h2 className="mt-10 text-[20px] font-semibold">How Echo uses Google Calendar</h2>
       <p className="mt-3">
         A team member can choose to connect their Google Calendar from their profile page. Echo asks for one
-        permission, to see their calendar events, and it is read-only. Echo uses it for two things:
+        permission, to see and edit their calendar events. Echo reads events for two things:
       </p>
       <ul className="mt-3 list-disc pl-5 flex flex-col gap-2">
         <li>to show that person today&apos;s meetings on their task tracker dashboard, each with a link to join;</li>
@@ -53,7 +53,8 @@ export default function EchoHomePage() {
         </li>
       </ul>
       <p className="mt-3">
-        Echo never changes a calendar. It does not use calendar data for advertising and does not sell it. The
+        The only events Echo creates or updates are the interviews that candidates book with that person. It never
+        edits or deletes an event it did not create. It does not use calendar data for advertising and does not sell it. The
         connection can be removed at any time from the profile page or from the Google Account&apos;s security
         settings. The details, including who processes the data, are in the{" "}
         <a href="/echo/privacy.html" className="font-medium text-[var(--accent-admin-text)] underline underline-offset-2">

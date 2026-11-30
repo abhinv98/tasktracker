@@ -11,6 +11,7 @@ import {
   Tag,
   Users,
   UserCircle,
+  UserSearch,
   X,
   CornerDownLeft,
   type LucideIcon,
@@ -37,6 +38,7 @@ const RESULT_ICONS: Record<string, LucideIcon> = {
   Brand: Tag,
   Team: Users,
   User: UserCircle,
+  Person: UserSearch,
 };
 
 /** Trivial subsequence match, so "cdr" finds "Client Requests". */
@@ -104,6 +106,9 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
         items.push({ type: "Team", label: t.name, href: "/teams", icon: RESULT_ICONS.Team });
       for (const u of results.users)
         items.push({ type: "User", label: u.name, sub: u.role ?? undefined, href: "/users", icon: RESULT_ICONS.User });
+      // Applicants and candidates, for whoever has recruitment access (the server sends nothing to anyone else).
+      for (const p of results.people)
+        items.push({ type: "Person", label: p.name, sub: p.sub, href: p.href, icon: RESULT_ICONS.Person });
     }
     return items;
   }, [query, commands, results]);

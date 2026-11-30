@@ -228,6 +228,12 @@ export default function BriefsPage() {
     }
   }, []);
 
+  // A link can ask for one type, over whatever was kept: /briefs?type=recruitment from the Recruitment Overview.
+  useEffect(() => {
+    const asked = new URLSearchParams(window.location.search).get("type");
+    if (asked) setFilterBriefType(asked);
+  }, []);
+
   useEffect(() => {
     try {
       sessionStorage.setItem(

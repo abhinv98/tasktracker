@@ -12,6 +12,7 @@ import { STANDARD } from "@/convex/lib/hirePipeline";
 import { POSITION_STATUSES, type PositionStatus } from "@/lib/recruitStages";
 import { plainMessage } from "@/components/ui/Toast";
 import { PositionOptions } from "./MoveApplicants";
+import { JdPicker } from "./RecruitBank";
 import type { HrData } from "./hrShared";
 import { LABEL, StepTrail, movedNote, type Position, type Setup } from "./setupShared";
 
@@ -227,10 +228,14 @@ export function PositionEditor({
               </div>
             )}
           </fieldset>
-          <label className="block sm:col-span-2">
-            <span className={LABEL}>Description, for the team</span>
-            <textarea value={draft.description} onChange={(e) => set({ description: e.target.value })} rows={2} maxLength={2000} className={`${fieldBaseClass} w-full py-2`} />
-          </label>
+          <div className="sm:col-span-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label htmlFor="position-description" className={LABEL}>Description, for the team</label>
+              {/* Copied in: changing the JD bank later leaves this position as it is. */}
+              <JdPicker onPick={(description) => set({ description })} />
+            </div>
+            <textarea id="position-description" value={draft.description} onChange={(e) => set({ description: e.target.value })} rows={draft.description.length > 300 ? 8 : 2} maxLength={8000} className={`${fieldBaseClass} w-full py-2`} />
+          </div>
           <label className="flex cursor-pointer select-none items-start gap-2.5 sm:col-span-2">
             <input type="checkbox" checked={draft.open} onChange={(e) => set({ open: e.target.checked })} className="mt-0.5 h-4 w-4 accent-[var(--text-primary)]" />
             <span className="text-[13px] text-[var(--text-primary)]">

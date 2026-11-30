@@ -1,7 +1,7 @@
 // Self-check for how Echo meetings are filed (convex/lib/echoFiling.ts), run against an in-memory
 // stand-in for ctx.db:  node scripts/echo.check.ts
 import assert from "node:assert/strict";
-import { fileMeeting } from "../convex/lib/echoFiling.ts";
+import { applicantsIn, fileMeeting, linkCandidate, meetCode, notesEmail, notesRecipients } from "../convex/lib/echoFiling.ts";
 
 type Row = Record<string, unknown> & { _id: string };
 
@@ -11,6 +11,7 @@ function fakeDb(tables: Record<string, Row[]>) {
   return {
     tables,
     get: async (id: string) => find(id),
+    normalizeId: (_table: string, id: string) => (id && find(id) ? id : null),
     insert: async (table: string, doc: Record<string, unknown>) => {
       const _id = `${table}:${++n}`;
       const row: Row = { _id };
@@ -214,5 +215,138 @@ assert.deepEqual(
   t.echoActionItems.filter((a) => a.meetingId === m12).map((a) => [a.assigneeId, a.task]),
   [["u:rahul", "Send invoice"], ["u:ravi", "Fix the form"]]
 );
+
+// 12. Recruitment: which candidate a recording is with.
+assert.equal(meetCode("https://meet.google.com/ABC-defg-hij?authuser=0"), "abc-defg-hij");
+assert.equal(meetCode("https://zoom.us/j/123"), "");
+Object.assign(t, {
+  recruitJobs: [
+    { _id: "j:design", sourceId: 10, name: "Design" },
+    { _id: "j:motion", sourceId: 11, name: "Motion", parentSourceId: 10 },
+    { _id: "j:copy", sourceId: 20, name: "Copy" },
+  ],
+  recruitCandidates: [{ _id: "a:das", email: "rohan.das@gmail.com" }],
+  hrRecords: [
+    { _id: "c:mehta", tracker: "pipeline", fields: { name: "Rohan Mehta", job: "10" } },
+    { _id: "c:das", tracker: "pipeline", fields: { name: "Rohan Das", job: "10", roleOriginal: "Motion", applicantId: "a:das" } },
+    { _id: "c:kiran", tracker: "pipeline", fields: { name: "Kiran Rao", job: "20" } },
+    { _id: "c:asha", tracker: "pipeline", fields: { name: "Asha Kulkarni", job: "10" } },
+    // Booked with a Meet link (new rows) and without (older ones).
+    { _id: "i:1", tracker: "interviews", fields: { candidateId: "c:kiran", date: "2026-11-13", time: "10:30", meetLink: "https://meet.google.com/abc-defg-hij" } },
+    { _id: "i:2", tracker: "interviews", fields: { candidateId: "c:das", date: "2026-11-20" } },
+    { _id: "i:3", tracker: "interviews", fields: { candidateId: "c:mehta", date: "2026-11-14", meetLink: "https://meet.google.com/zzz-zzzz-zzz" } },
+    { _id: "i:4", tracker: "interviews", fields: { candidateId: "c:asha", date: "2026-11-13", meetLink: "https://meet.google.com/zzz-zzzz-zzz" } },
+  ],
+  bookingInvites: [],
+});
+
+// A Meet link typed into an interview row by hand files nothing: the candidate has to have booked it from their link,
+// and the recording (10:30) has to start within 90 minutes of the booked time.
+const r0 = await meeting({ meetingUrl: "https://meet.google.com/abc-defg-hij", seenNames: ["Someone Else"] });
+await linkCandidate(ctx, r0, true);
+assert.equal((await get(r0)).recruitJobSourceId, undefined, "a hand-typed Meet link must not file recordings");
+t.bookingInvites.push({ _id: "bi:1", interviewId: "i:1", start: Date.parse("2026-11-13T07:01:00Z") }); // 12:31
+await linkCandidate(ctx, r0, true);
+assert.equal((await get(r0)).recruitJobSourceId, undefined, "two hours from the booked time must not file it");
+t.bookingInvites[0].start = Date.parse("2026-11-13T06:30:00Z"); // 12:00, 90 minutes after
+
+// The Meet code finds them, whatever else the link carries, and a new recording is filed under their position.
+const r1 = await meeting({ meetingUrl: "https://meet.google.com/ABC-DEFG-HIJ?authuser=1", seenNames: ["Someone Else"] });
+await linkCandidate(ctx, r1, true);
+assert.equal((await get(r1)).recruitCandidateId, "c:kiran");
+assert.equal((await get(r1)).recruitJobSourceId, 20);
+// Taken out of Recruitment, a re-run of the notes does not put it back.
+await db.patch(r1, { recruitJobSourceId: undefined });
+await linkCandidate(ctx, r1, false);
+assert.equal((await get(r1)).recruitJobSourceId, undefined);
+assert.equal((await get(r1)).recruitCandidateId, undefined);
+// The same room on another day is not their interview, even filed by hand and with nobody else in that room.
+const r1b = await meeting({ meetingUrl: "https://meet.google.com/abc-defg-hij", startedAt: Date.parse("2026-11-16T05:00:00Z"), recruitJobSourceId: 20 });
+await linkCandidate(ctx, r1b);
+assert.equal((await get(r1b)).recruitCandidateId, undefined);
+const r1c = await meeting({ meetingUrl: "https://meet.google.com/abc-defg-hij", startedAt: Date.parse("2026-11-16T05:00:00Z") });
+await linkCandidate(ctx, r1c, true);
+assert.equal((await get(r1c)).recruitJobSourceId, undefined);
+
+// One Meet room booked for two candidates: the one booked that day (the meeting is on 13 Nov).
+const r2 = await meeting({ meetingUrl: "https://meet.google.com/zzz-zzzz-zzz", recruitJobSourceId: 10 });
+await linkCandidate(ctx, r2);
+assert.equal((await get(r2)).recruitCandidateId, "c:asha");
+
+// No Meet link: by name within the position. Two candidates fit "Rohan": no link.
+const r3 = await meeting({ seenNames: ["Rohan", "Asha"], recruitJobSourceId: 10 });
+await db.patch("i:2", { fields: { candidateId: "c:das", date: "2026-11-13" } });
+await db.patch("i:3", { fields: { candidateId: "c:mehta", date: "2026-11-13" } });
+await linkCandidate(ctx, r3);
+assert.equal((await get(r3)).recruitCandidateId, undefined, "two candidates fit: it must not guess");
+// Staff on the call ("Asha" is Asha Rao) are not taken for a candidate called Asha.
+assert.notEqual((await get(r3)).recruitCandidateId, "c:asha");
+// Rohan Das's interview is on another day: Rohan Mehta it is. Filed under the role (Motion) counts as the position.
+await db.patch("i:2", { fields: { candidateId: "c:das", date: "2026-11-20" } });
+await db.patch(r3, { recruitJobSourceId: 11 });
+await linkCandidate(ctx, r3);
+assert.equal((await get(r3)).recruitCandidateId, "c:mehta");
+// Their email on the invite settles it whatever name the call shows; outside the position nobody is found.
+const r4 = await meeting({ attendees: [{ name: "RD", email: "Rohan.Das@gmail.com" }], startedAt: Date.parse("2026-11-20T05:00:00Z"), recruitJobSourceId: 10 });
+await linkCandidate(ctx, r4);
+assert.equal((await get(r4)).recruitCandidateId, "c:das");
+await db.patch(r4, { recruitJobSourceId: 20 });
+await linkCandidate(ctx, r4);
+assert.equal((await get(r4)).recruitCandidateId, undefined);
+
+// Emailing the notes: the other people in it with an address, each once; the owner is left out,
+// and so is anyone seen on the call who already has a line. Never a recruitment meeting or a reviewer's.
+const asha = t.users.find((u) => u._id === "u:asha")!;
+const n1 = await get(
+  await meeting({
+    title: "Weekly  sync",
+    attendees: [
+      { name: "Asha Rao", email: "ASHA@ecultify.com" },
+      { name: "Priya", email: "Priya@masalalane.com" },
+      { name: "Priya again", email: "priya@masalalane.com " },
+      { name: "Bad", email: "not-an-address" },
+      { name: "Karan" },
+    ],
+    seenNames: ["Asha", "Priya Nair", "Dev Kumar", "Karan"],
+    actionItems: [{ task: "Send the deck", ownerName: "Asha", dueDate: "2026-11-20" }],
+  })
+);
+const clear = { interview: false, emails: new Set<string>() };
+const r = notesRecipients(n1, asha, clear);
+assert.equal(r.refused, "");
+assert.deepEqual(r.to, [{ name: "Priya", email: "priya@masalalane.com" }]);
+assert.deepEqual(r.noEmail, ["Bad", "Karan", "Dev Kumar"]);
+assert.match(notesRecipients({ ...n1, recruitJobSourceId: 10 }, asha, clear).refused, /recruitment/);
+assert.match(notesRecipients({ ...n1, recruitCandidateId: "c:das" }, asha, clear).refused, /recruitment/);
+assert.deepEqual(notesRecipients({ ...n1, recruitCandidateId: "c:das" }, asha, clear).to, []);
+assert.ok(notesRecipients(n1, { ...asha, isReviewer: true }, clear).refused);
+// A job applicant is never sent them: listed as one, not ticked, and not again under "no email address".
+const withPriya = notesRecipients(n1, asha, { interview: false, emails: new Set(["priya@masalalane.com"]) });
+assert.deepEqual(withPriya.to, []);
+assert.deepEqual(withPriya.applicants, ["Priya"]);
+assert.deepEqual(withPriya.noEmail, ["Bad", "Karan", "Dev Kumar"]);
+// In an interview's Meet room, filed or not: nothing goes.
+assert.match(notesRecipients(n1, asha, { interview: true, emails: new Set() }).refused, /recruitment/);
+// Who counts as an applicant: an address they applied with (any case), or one under a candidate's Contact.
+await db.patch("c:mehta", { fields: { name: "Rohan Mehta", job: "10", contact: "98200 11111 / Rohan.Mehta@Outlook.com" } });
+const n2 = await get(
+  await meeting({
+    attendees: [
+      { name: "Rohan Das", email: "Rohan.Das@gmail.com" },
+      { name: "Rohan M", email: "rohan.mehta@outlook.com" },
+      { name: "Priya", email: "priya@masalalane.com" },
+    ],
+  })
+);
+const found = await applicantsIn(ctx, n2);
+assert.equal(found.interview, false);
+assert.deepEqual([...found.emails].sort(), ["rohan.das@gmail.com", "rohan.mehta@outlook.com"]);
+assert.deepEqual(notesRecipients(n2, asha, found).to, [{ name: "Priya", email: "priya@masalalane.com" }]);
+assert.deepEqual(notesRecipients(n2, asha, found).applicants, ["Rohan Das", "Rohan M"]);
+assert.equal((await applicantsIn(ctx, { ...n2, meetingUrl: "https://meet.google.com/zzz-zzzz-zzz" })).interview, true);
+const mail = notesEmail(n1, "Asha Rao");
+assert.equal(mail.subject, "Notes: Weekly sync, 13 Nov 2026");
+assert.match(mail.body, /^Asha Rao has shared the notes from "Weekly  sync" on 13 Nov 2026\.\n\nSummary\n- Budget fixed/);
+assert.match(mail.body, /Send the deck \(Asha, due 2026-11-20\)/);
 
 console.log("echo filing: all checks passed");

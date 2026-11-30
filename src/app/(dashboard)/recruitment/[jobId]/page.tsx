@@ -28,6 +28,7 @@ import { EmailPreview } from "@/components/recruitment/TemplateEditor";
 import { valuesFor } from "@/lib/templateHtml";
 import { positionCode } from "@/convex/lib/hirePipeline";
 import { MoveApplicants } from "@/components/recruitment/MoveApplicants";
+import { ALL_TIME, DateRange, inRange, type Range } from "@/components/recruitment/DateRange";
 import { ArrowLeft, ArrowLeftRight, Check, Mail, Pause, RotateCcw, SlidersHorizontal, Trash2, UserSearch, X } from "lucide-react";
 
 type Chip = PositionStatus | "all";
@@ -60,6 +61,8 @@ export default function RecruitmentJobPage() {
   const teamView = searchParams.get("team") ?? "";
   const [chip, setChip] = useState<Chip>(isPositionStatus(asked) ? asked : highlight ? "all" : "new");
   const [filter, setFilter] = useState<Narrow>(NO_NARROW);
+  // When they applied. Legacy imports have no date: they show only under All time.
+  const [range, setRange] = useState<Range>(ALL_TIME);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [panel, setPanel] = useState<{ id: Id<"recruitCandidates">; order: Id<"recruitCandidates">[] } | null>(null);
   const [mailOpen, setMailOpen] = useState(false);
@@ -69,7 +72,7 @@ export default function RecruitmentJobPage() {
   const [moving, setMoving] = useState(false);
 
   // Bulk delete, mail and move act on every pick, so drop the ones a new filter hides.
-  useEffect(() => setSelected(new Set()), [chip, filter, jobSourceId, teamView]);
+  useEffect(() => setSelected(new Set()), [chip, filter, range, jobSourceId, teamView]);
   // A role has its own page. An older link that names it on its position's page lands there.
   const roleAsked = searchParams.get("role") ?? "";
   const rolePage = jobs?.find((j) => j.parentSourceId === jobSourceId && j.name.trim().toLowerCase() === roleAsked.trim().toLowerCase())?.sourceId;
@@ -96,12 +99,12 @@ export default function RecruitmentJobPage() {
     () =>
       narrow((candidates ?? []) as Applicant[], filter).filter(
         // Only shortlisted people are one team's. Everyone before that is common to all of them.
-        (a) => !only || positionStatus(a.stage) !== "shortlisted" || (places.get(a._id)?.team || "none") === only
+        (a) => inRange(a.createdAt, range) && (!only || positionStatus(a.stage) !== "shortlisted" || (places.get(a._id)?.team || "none") === only)
       ),
-    [candidates, filter, only, places]
+    [candidates, filter, range, only, places]
   );
   // Whoever was just decided on, or moved away, stays on this list, marked, until it is changed.
-  const changed = useChanged(`${jobSourceId} ${chip} ${JSON.stringify(filter)} ${teamView}`);
+  const changed = useChanged(`${jobSourceId} ${chip} ${JSON.stringify(filter)} ${JSON.stringify(range)} ${teamView}`);
   const rows = useMemo(
     () => changed.keep(narrowed, (c) => chip === "all" || positionStatus(c.stage) === chip),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -126,7 +129,7 @@ export default function RecruitmentJobPage() {
 
   const openRounds = (hr?.book.rounds ?? []).filter((r) => !String(r.fields.hiringStatus ?? "").startsWith("Closed"));
   const count = (c: Chip) => (c === "all" ? narrowed.length : narrowed.filter((x) => positionStatus(x.stage) === c).length);
-  const filtersOn = Object.values(filter).some(Boolean);
+  const filtersOn = Object.values(filter).some(Boolean) || !!range.from || !!range.to;
   const picked = templates?.find((t) => t._id === templateId);
   const firstPicked = rows.find((r) => picks.has(r._id) && r.email);
   const undated = candidates.filter((c) => c.createdAt == null).length;
@@ -328,10 +331,14 @@ export default function RecruitmentJobPage() {
           />
         )}
         <NarrowTray pay={hr?.pay !== false} value={filter} onChange={setFilter} />
+        <DateRange value={range} onChange={setRange} />
         {filtersOn && (
           <button
             type="button"
-            onClick={() => setFilter(NO_NARROW)}
+            onClick={() => {
+              setFilter(NO_NARROW);
+              setRange(ALL_TIME);
+            }}
             className="text-[12px] font-medium text-[var(--text-muted)] underline underline-offset-2 hover:text-[var(--text-primary)]"
           >
             Clear

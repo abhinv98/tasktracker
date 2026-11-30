@@ -12,6 +12,7 @@ import { SearchField } from "@/components/ui/Tray";
 import { CandidatePanel } from "@/components/recruitment/CandidatePanel";
 import { useLast } from "@/components/recruitment/ApplicantsTable";
 import { Rounds } from "@/components/recruitment/OpenRound";
+import { ALL_TIME, DateRange, type Range } from "@/components/recruitment/DateRange";
 import { useHrData } from "@/components/recruitment/hrShared";
 import { POSITION_STATUSES, positionStatus } from "@/lib/recruitStages";
 
@@ -29,7 +30,10 @@ const COUNTS = [
  */
 export default function PositionsPage() {
   const router = useRouter();
-  const jobs = useQuery(api.recruitment.listJobs);
+  // The numbers count who applied in these days. Legacy imports have no date: they count only under All time.
+  const [range, setRange] = useState<Range>(ALL_TIME);
+  // The last counts stay up while the next ones load.
+  const jobs = useLast(useQuery(api.recruitment.listJobsApplied, { ...(range.from ? { from: range.from } : {}), ...(range.to ? { to: range.to } : {}) }));
   const data = useHrData();
   const setJobOpen = useMutation(api.recruitment.setJobOpen);
   const { toast } = useToast();
@@ -61,6 +65,34 @@ export default function PositionsPage() {
   const sum = (key: (typeof COUNTS)[number][0]) => jobs.reduce((n, j) => n + j[key], 0);
   /** A role has its own page and its own people, like any position. */
   const entry = (j: Job, more = "") => `/recruitment/${j.sourceId}${more ? `?${more}` : ""}`;
+
+  /** Taking applications on the website or not, without going inside. */
+  const websiteSwitch = (j: Job) => {
+    const closed = j.status === "closed";
+    return (
+      <td className="px-4 py-2 text-right" onClick={(e) => e.stopPropagation()}>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={!closed}
+          aria-label={`${j.name}: take applications on the website`}
+          onClick={() =>
+            setJobOpen({ jobId: j._id, open: closed }).catch((err) =>
+              toast("error", err instanceof Error ? err.message : "Could not change it")
+            )
+          }
+          className={`inline-flex h-6 items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-medium transition-colors ${
+            closed
+              ? "border-[var(--border)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
+              : "border-[var(--accent-employee)] bg-[var(--accent-employee-dim)] text-[var(--accent-employee-text)]"
+          }`}
+        >
+          <span className={`h-1.5 w-1.5 rounded-full ${closed ? "bg-[var(--text-disabled)]" : "bg-[var(--accent-employee)]"}`} aria-hidden />
+          {closed ? "Closed" : "Open"}
+        </button>
+      </td>
+    );
+  };
 
   const cells = (j: Job) =>
     COUNTS.map(([key, label, status]) => (
@@ -107,8 +139,9 @@ export default function PositionsPage() {
         ))}
       </StatStrip>
 
-      <div className="mb-4 flex">
+      <div className="mb-4 flex flex-wrap items-center gap-2">
         <SearchField value={q} onChange={setQ} placeholder="A position, or anyone's name, email or phone" label="Search positions and people" className="sm:!max-w-md" />
+        <DateRange value={range} onChange={setRange} />
       </div>
 
       {needle.length >= 2 && people && people.length > 0 && (
@@ -161,7 +194,6 @@ export default function PositionsPage() {
             <tbody>
               {positions.map((job) => {
                 const subs = roles.filter((s) => s.parentSourceId === job.sourceId && (hit(s) || hit(job)));
-                const closed = job.status === "closed";
                 return (
                   <Fragment key={job._id}>
                     <tr
@@ -190,29 +222,7 @@ export default function PositionsPage() {
                           <Rounds data={data} job={job} />
                         </td>
                       )}
-                      {full && (
-                        <td className="px-4 py-2 text-right" onClick={(e) => e.stopPropagation()}>
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={!closed}
-                            aria-label={`${job.name}: take applications on the website`}
-                            onClick={() =>
-                              setJobOpen({ jobId: job._id, open: closed }).catch((err) =>
-                                toast("error", err instanceof Error ? err.message : "Could not change it")
-                              )
-                            }
-                            className={`inline-flex h-6 items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-medium transition-colors ${
-                              closed
-                                ? "border-[var(--border)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
-                                : "border-[var(--accent-employee)] bg-[var(--accent-employee-dim)] text-[var(--accent-employee-text)]"
-                            }`}
-                          >
-                            <span className={`h-1.5 w-1.5 rounded-full ${closed ? "bg-[var(--text-disabled)]" : "bg-[var(--accent-employee)]"}`} aria-hidden />
-                            {closed ? "Closed" : "Open"}
-                          </button>
-                        </td>
-                      )}
+                      {full && websiteSwitch(job)}
                     </tr>
                     {/* Its roles, always in sight: each has its own people. */}
                     {subs.map((s) => (
@@ -233,7 +243,7 @@ export default function PositionsPage() {
                               <Rounds data={data} job={s} />
                             </td>
                           )}
-                          {full && <td />}
+                          {full && websiteSwitch(s)}
                         </tr>
                       ))}
                   </Fragment>

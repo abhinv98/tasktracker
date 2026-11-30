@@ -487,7 +487,7 @@ export default function BriefPage() {
   const briefId = params.id as Id<"briefs">;
   const returnTo = safeReturnPath(searchParams.get("returnTo"));
   const backHref = returnTo ?? "/briefs";
-  const backLabel = returnTo?.includes("/brands/") ? "Brand" : "Briefs";
+  const backLabel = returnTo?.includes("/brands/") ? "Brand" : returnTo?.startsWith("/recruitment") ? "Recruitment" : "Briefs";
   const goBack = useSmartBack(backHref);
   // Deep link from Team Load / task navigation: open the calendar on the month
   // that actually holds the task, not the first sheet ever created.

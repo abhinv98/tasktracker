@@ -17,6 +17,7 @@ import { ATTENTION, derived, health, isLive, type Row } from "@/lib/hrHealth";
 import { parseCtcLpa, parseYears } from "@/lib/recruitParse";
 import { CandidateWorkspace } from "./CandidateWorkspace";
 import { CopyLink } from "./CopyLink";
+import { ALL_TIME, DateRange, inRange, type Range } from "./DateRange";
 import { OpenRoundModal, noLink } from "./OpenRound";
 import { NO_ROUND, RoundsRail } from "./RoundsRail";
 import { FieldGrid, toValues } from "./hrFields";
@@ -57,6 +58,9 @@ export function TrackerView({ tracker }: { tracker: TrackerKey }) {
     Object.fromEntries(fields.filter((f) => params.get(f.key) && !params.get("new")).map((f) => [f.key, params.get(f.key) as string]))
   );
   const [mine, setMine] = useState(false);
+  // Interviews: by the day they are on. Undated ones show only under All time.
+  const dated = tracker === "interviews";
+  const [range, setRange] = useState<Range>(ALL_TIME);
   const board = "board" in meta ? meta.board : undefined;
   const [view, setView] = useState<"table" | "board">(board && params.get("view") === "board" ? "board" : "table");
   const [editing, setEditing] = useState<Editing | null>(null);
@@ -169,6 +173,7 @@ export function TrackerView({ tracker }: { tracker: TrackerKey }) {
   const narrowed = rows.filter(
     ({ row }) =>
       (!mine || isMine(row, data)) &&
+      (!dated || inRange(String(row.fields.date ?? ""), range)) &&
       filterFields.every((f) => !chosen[f.key] || filedAt(f, row) === chosen[f.key]) &&
       (!needle ||
         `${row.code} ${columns.map((f) => show(f, row, data)).join(" ")}`.toLowerCase().includes(needle))
@@ -192,7 +197,7 @@ export function TrackerView({ tracker }: { tracker: TrackerKey }) {
         .map(({ r }) => r)
     : keyed;
   // Hiring: the round is picked at the side, and stays when the filters are cleared.
-  const filtersOn = !!needle || mine || chip !== "all" || Object.entries(chosen).some(([key, value]) => value && !(hiring && key === "reqId"));
+  const filtersOn = !!needle || mine || chip !== "all" || !!range.from || !!range.to || Object.entries(chosen).some(([key, value]) => value && !(hiring && key === "reqId"));
 
   // A new row starts inside what the list is narrowed to (the round being looked
   // at), but not with a status someone happened to be filtering by.
@@ -357,12 +362,23 @@ export function TrackerView({ tracker }: { tracker: TrackerKey }) {
             Mine
           </button>
         )}
+        {dated && <DateRange value={range} onChange={setRange} />}
+        {/* Candidates: anyone who ever applied, whatever their position or round. */}
+        {hiring && data.full && needle.length >= 2 && (
+          <Link
+            href={`/recruitment/candidates?q=${encodeURIComponent(search.trim())}`}
+            className="text-[12px] font-medium text-[var(--accent-admin-text)] underline underline-offset-2"
+          >
+            Search all applicants
+          </Link>
+        )}
         {filtersOn && (
           <button
             onClick={() => {
               setSearch("");
               setChip("all");
               setMine(false);
+              setRange(ALL_TIME);
               setPicked(hiring && chosen.reqId ? { reqId: chosen.reqId } : {});
             }}
             className="text-[12px] font-medium text-[var(--text-muted)] underline underline-offset-2 hover:text-[var(--text-primary)]"

@@ -2,10 +2,12 @@
 
 import { useAction, useMutation, useQuery } from "convex/react";
 import { useRef, useState } from "react";
+import Link from "next/link";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
-import { Button, PageHeader, Panel, PanelEmpty, Select, useToast } from "@/components/ui";
-import { ArrowLeft } from "lucide-react";
+import { Button, Modal, PageHeader, Panel, PanelEmpty, Select, useToast } from "@/components/ui";
+import { ActionItemActions } from "@/components/EchoActionItems";
+import { ArrowLeft, Mail } from "lucide-react";
 
 export const meetingWhen = (ms: number) =>
   new Date(ms).toLocaleString("en-IN", {
@@ -55,6 +57,7 @@ export function MeetingDetail({
   const { toast } = useToast();
   const audio = useRef<HTMLAudioElement>(null);
   const [recording, setRecording] = useState<string | null>(null);
+  const [mailing, setMailing] = useState(false);
   const people = m ? [...m.attendees.map((a) => a.name), ...m.seenNames] : [];
 
   /** Loads the recording (the link is made on demand and expires) and plays it from `seconds`. */
@@ -90,7 +93,32 @@ export function MeetingDetail({
         <p className="text-[13px] text-[var(--text-secondary)]">This meeting is not available.</p>
       ) : (
         <>
-          <PageHeader title={m.title} subtitle={`${when(m.startedAt)} · ${length(m.durationMs)}`} />
+          <PageHeader
+            title={m.title}
+            subtitle={`${when(m.startedAt)} · ${length(m.durationMs)}${
+              m.notesEmailed
+                ? ` · Notes emailed on ${new Date(m.notesEmailed.at).toLocaleDateString("en-IN", { day: "numeric", month: "short" })} to ${m.notesEmailed.count} ${m.notesEmailed.count === 1 ? "person" : "people"}`
+                : ""
+            }`}
+            actions={
+              // Never offered for an interview or hiring call: the server refuses those too.
+              m.notes && !m.notes.refused && (
+                <Button variant="secondary" onClick={() => setMailing(true)}>
+                  <Mail className="h-4 w-4" aria-hidden /> Email notes
+                </Button>
+              )
+            }
+          />
+          {mailing && m.notes && (
+            <EmailNotes
+              meetingId={meetingId}
+              to={m.notes.to}
+              noEmail={m.notes.noEmail}
+              applicants={m.notes.applicants}
+              sentBefore={m.notesEmailed}
+              onClose={() => setMailing(false)}
+            />
+          )}
           {/* The notes on the left; who, where it is filed, and the recording
               with its transcript beside them, so a line can be played while
               reading the summary. Below xl the rail stacks under the notes. */}
@@ -116,15 +144,35 @@ export function MeetingDetail({
                   <PanelEmpty>None found.</PanelEmpty>
                 ) : (
                   <ul className="divide-y divide-[var(--border-subtle)]">
-                    {m.actionItems.map((a, i) => (
-                      <li key={i} className="px-4 py-3">
-                        <p className="text-[13px] font-medium text-[var(--text-primary)]">{a.task}</p>
-                        <p className="text-[12px] text-[var(--text-muted)] mt-0.5">
-                          {a.ownerName ?? "No owner yet"}
-                          {(a.dueDate || a.dueText) && ` · due ${a.dueDate ?? a.dueText}`}
-                        </p>
-                      </li>
-                    ))}
+                    {m.actionItems.map((a, i) => {
+                      // Given to me: answer it here, or see the task it became.
+                      const mine = m.myItems.find((x) => x.task === a.task);
+                      return (
+                        <li key={i} className="px-4 py-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                          <div className="min-w-0">
+                            <p className="text-[13px] font-medium text-[var(--text-primary)]">{a.task}</p>
+                            <p className="text-[12px] text-[var(--text-muted)] mt-0.5">
+                              {a.ownerName ?? "No owner yet"}
+                              {(a.dueDate || a.dueText) && ` · due ${a.dueDate ?? a.dueText}`}
+                            </p>
+                            {mine?.made && (
+                              <p className="text-[12px] text-[var(--text-secondary)] mt-0.5">
+                                Task:{" "}
+                                <Link
+                                  href={`/brief/${mine.made.briefId}?task=${mine.made._id}`}
+                                  className="font-medium text-[var(--text-primary)] hover:underline"
+                                >
+                                  {mine.made.title}
+                                </Link>
+                              </p>
+                            )}
+                          </div>
+                          {mine?.status === "suggested" && (
+                            <ActionItemActions item={{ _id: mine._id, task: mine.task, dueDate: mine.dueDate, brandId: m.brandId }} />
+                          )}
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
               </Panel>
@@ -345,5 +393,108 @@ export function MeetingDetail({
         </>
       )}
     </div>
+  );
+}
+
+/** The owner's confirm step before the notes go out: everyone in the meeting
+ *  with an address, ticked, and who will not get them: job applicants, and
+ *  anyone without an address. */
+function EmailNotes({
+  meetingId,
+  to,
+  noEmail,
+  applicants,
+  sentBefore,
+  onClose,
+}: {
+  meetingId: Id<"echoMeetings">;
+  to: { name: string; email: string }[];
+  noEmail: string[];
+  applicants: string[];
+  sentBefore?: { at: number; count: number };
+  onClose: () => void;
+}) {
+  const emailNotes = useAction(api.echo.emailNotes);
+  const { toast } = useToast();
+  const [ticked, setTicked] = useState(() => new Set(to.map((p) => p.email)));
+  const [sending, setSending] = useState(false);
+
+  async function send() {
+    setSending(true);
+    try {
+      const { sent, reason } = await emailNotes({ meetingId, emails: [...ticked] });
+      if (sent > 0) toast("success", `Sent to ${sent} ${sent === 1 ? "person" : "people"}${reason ? `. Some did not go: ${reason}` : ""}`);
+      else toast("error", reason || "The notes were not sent");
+      if (sent > 0) onClose();
+    } catch (err) {
+      toast("error", err instanceof Error ? err.message : "The notes were not sent");
+    } finally {
+      setSending(false);
+    }
+  }
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title="Email the notes"
+      footer={
+        <>
+          <Button variant="ghost" type="button" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button onClick={send} disabled={ticked.size === 0} loading={sending}>
+            {sentBefore ? "Send again" : "Send"}
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3 text-[13px]">
+        {sentBefore && (
+          <p className="text-[var(--warning)]">
+            These notes were already emailed on {meetingWhen(sentBefore.at)} to {sentBefore.count}{" "}
+            {sentBefore.count === 1 ? "person" : "people"}. Send them again?
+          </p>
+        )}
+        <p className="text-[var(--text-secondary)]">
+          Each person gets their own email with the summary, action items, decisions and open questions. Replies come to you.
+        </p>
+        {to.length === 0 && applicants.length === 0 && (
+          <p className="text-[var(--text-muted)]">Nobody in this meeting has an email address on the invite.</p>
+        )}
+        <ul className="flex flex-col gap-1.5">
+          {to.map((p) => (
+            <li key={p.email}>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={ticked.has(p.email)}
+                  onChange={(e) => {
+                    const next = new Set(ticked);
+                    if (e.target.checked) next.add(p.email);
+                    else next.delete(p.email);
+                    setTicked(next);
+                  }}
+                />
+                <span className="text-[var(--text-primary)]">{p.name}</span>
+                <span className="text-[var(--text-muted)]">{p.email}</span>
+              </label>
+            </li>
+          ))}
+          {applicants.map((name) => (
+            <li key={`applicant ${name}`} className="flex items-center gap-2 text-[var(--text-muted)]">
+              <input type="checkbox" disabled checked={false} readOnly />
+              {name} · a job applicant
+            </li>
+          ))}
+          {noEmail.map((name) => (
+            <li key={name} className="flex items-center gap-2 text-[var(--text-muted)]">
+              <input type="checkbox" disabled checked={false} readOnly />
+              {name} · no email address
+            </li>
+          ))}
+        </ul>
+      </div>
+    </Modal>
   );
 }

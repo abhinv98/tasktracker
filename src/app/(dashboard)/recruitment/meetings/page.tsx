@@ -2,6 +2,7 @@
 
 import { useQuery } from "convex/react";
 import { useState } from "react";
+import Link from "next/link";
 import { AudioLines } from "lucide-react";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
@@ -9,8 +10,9 @@ import { Badge, Card, EmptyState, PageHeader, SkeletonList, SkeletonPageHeader }
 import { MeetingDetail, meetingLength, meetingWhen } from "@/components/meetings/MeetingDetail";
 
 /**
- * Interviews and hiring calls that their recorder chose to put into
- * Recruitment, under a position. Nothing lands here by itself.
+ * Interviews and hiring calls filed under a position: by their recorder, or by
+ * themselves when the Meet link is a booked interview's. Each says which
+ * candidate it was with, when that is certain (lib/echoFiling.ts linkCandidate).
  */
 export default function RecruitmentMeetingsPage() {
   const meetings = useQuery(api.echo.listRecruit, {});
@@ -22,7 +24,7 @@ export default function RecruitmentMeetingsPage() {
     <div className="p-4 sm:p-8">
       <PageHeader
         title="Meetings"
-        subtitle="Interviews and hiring calls recorded by Echo and filed under a position. To add one, open it in your own Meetings and pick the position under Recruitment folder."
+        subtitle="Interviews and hiring calls recorded by Echo and filed under a position. A booked interview's recording comes here by itself. To add another, open it in your own Meetings and pick the position under Recruitment folder."
       />
       {meetings === undefined ? (
         <>
@@ -48,6 +50,15 @@ export default function RecruitmentMeetingsPage() {
               {m.firstLine && <p className="mt-1 text-[13px] text-[var(--text-secondary)]">{m.firstLine}</p>}
               <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-[var(--text-muted)]">
                 <Badge variant="employee">{m.jobName}</Badge>
+                {m.candidate && (
+                  <Link
+                    href={`/recruitment/t/pipeline?open=${m.candidate.id}`}
+                    onClick={(e) => e.stopPropagation()}
+                    className="font-medium text-[var(--accent-admin-text)] hover:underline underline-offset-2"
+                  >
+                    Candidate: {m.candidate.name || "unnamed"}
+                  </Link>
+                )}
                 <span>Recorded by {m.recordedBy}</span>
                 <span>
                   · {m.actionItems} action item{m.actionItems === 1 ? "" : "s"}

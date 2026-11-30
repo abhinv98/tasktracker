@@ -1,17 +1,29 @@
 "use client";
 
 import { useQuery } from "convex/react";
-import { useState } from "react";
+import { Suspense, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
 import { Card, EmptyState, PageHeader } from "@/components/ui";
 import { MeetingDetail, meetingLength as length, meetingWhen as when } from "@/components/meetings/MeetingDetail";
 import { AudioLines } from "lucide-react";
 
-/** My meetings, as recorded and written up by Echo (see EchoCard on the profile page). */
+// useSearchParams needs a Suspense boundary on statically prerendered pages.
 export default function MeetingsPage() {
+  return (
+    <Suspense>
+      <Meetings />
+    </Suspense>
+  );
+}
+
+/** My meetings, as recorded and written up by Echo (see EchoCard on the profile page).
+ *  `?id=` opens one: a task made from an action item links back to its meeting. */
+function Meetings() {
   const meetings = useQuery(api.echo.listMine, {});
-  const [openId, setOpenId] = useState<Id<"echoMeetings"> | null>(null);
+  const asked = useSearchParams().get("id");
+  const [openId, setOpenId] = useState<Id<"echoMeetings"> | null>((asked as Id<"echoMeetings"> | null) || null);
 
   if (openId) return <MeetingDetail meetingId={openId} onBack={() => setOpenId(null)} />;
 

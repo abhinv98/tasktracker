@@ -176,6 +176,8 @@ export const TRACKERS = {
       f("mode", "Mode", "select", { options: ["In Person", "Google Meet", "Phone", "Other"] }),
       f("date", "Interview date", "date", col),
       f("time", "Time", "time", col),
+      // The full https://meet.google.com/... address. Set by booking (convex/booking.ts); others read it as it is.
+      f("meetLink", "Meet link", "link"),
       f("status", "Interview status", "select", {
         options: ["Planned", "Completed", "Rescheduled", "No Show", "Cancelled"],
         initial: "Planned",

@@ -38,6 +38,8 @@ export const RECRUIT_SECTIONS: Section[] = [
     tabs: [
       { label: "Templates", href: "/recruitment/templates" },
       { label: "Email activity", href: "/recruitment/activity" },
+      { label: "JD bank", href: "/recruitment/bank/jd" },
+      { label: "Assignment bank", href: "/recruitment/bank/assignments" },
     ],
   },
   {
@@ -47,7 +49,6 @@ export const RECRUIT_SECTIONS: Section[] = [
     tabs: [
       { label: "HR tasks", href: "/recruitment/t/projects" },
       { label: "Daily log", href: "/recruitment/t/log" },
-      { label: "Interns", href: "/recruitment/t/interns" },
       { label: "Campus connect", href: "/recruitment/t/campus" },
       { label: "Access", href: "/recruitment/access" },
     ],

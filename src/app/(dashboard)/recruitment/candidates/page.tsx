@@ -11,6 +11,7 @@ import { FilterTray, SearchField, StatChips } from "@/components/ui/Tray";
 import { ApplicantsTable, useChanged, NarrowTray, placesOf, useLast, useMoveApplicants, type Applicant } from "@/components/recruitment/ApplicantsTable";
 import { CandidatePanel } from "@/components/recruitment/CandidatePanel";
 import { MoveApplicants } from "@/components/recruitment/MoveApplicants";
+import { ALL_TIME, DateRange, inRange, type Range } from "@/components/recruitment/DateRange";
 import { useHrData } from "@/components/recruitment/hrShared";
 import { NO_NARROW, narrow, type Narrow } from "@/lib/applicantSearch";
 import { POSITION_STATUSES, isPositionStatus, positionStatus, type PositionStatus } from "@/lib/recruitStages";
@@ -34,7 +35,11 @@ export default function AllApplicantsPage() {
 function AllApplicants() {
   const params = useSearchParams();
   const asked = params.get("status");
-  const jobs = useQuery(api.recruitment.listJobs);
+  // When they applied, counted and listed by the server. Legacy imports have no date: they show only under All time.
+  const [range, setRange] = useState<Range>(ALL_TIME);
+  const days = { ...(range.from ? { from: range.from } : {}), ...(range.to ? { to: range.to } : {}) };
+  // The last counts stay up while the next ones load.
+  const jobs = useLast(useQuery(api.recruitment.listJobsApplied, days));
   const hr = useHrData();
   const move = useMoveApplicants();
   const [chip, setChip] = useState<Chip>(isPositionStatus(asked) ? asked : params.get("q") ? "all" : "new");
@@ -50,22 +55,22 @@ function AllApplicants() {
   const searching = search.length >= 2;
   const newest = useQuery(
     api.recruitment.recentApplicants,
-    searching ? "skip" : { limit: NEWEST, ...(chip === "all" ? {} : { status: chip }), ...(job ? { jobSourceId: Number(job) } : {}) }
+    searching ? "skip" : { limit: NEWEST, ...(chip === "all" ? {} : { status: chip }), ...(job ? { jobSourceId: Number(job) } : {}), ...days }
   );
-  const found = useQuery(api.recruitment.searchCandidates, searching ? { search, limit: 300 } : "skip");
-  const list = useLast((searching ? found : newest) as Applicant[] | undefined, searching ? "search" : `${chip} ${job}`);
+  const found = useQuery(api.recruitment.searchCandidates, searching ? { search, limit: 300, ...days } : "skip");
+  const list = useLast((searching ? found : newest) as Applicant[] | undefined, searching ? "search" : `${chip} ${job} ${range.from} ${range.to}`);
 
   const places = useMemo(() => placesOf(hr), [hr]);
   /** The position someone is for: the role they named, where they named one (the server works it out). */
   const at = (a: Applicant) => String((a as Applicant & { positionId?: number }).positionId ?? a.jobSourceId);
   // Whoever was just decided on, or moved, stays on this list, marked, until it is changed.
-  const changed = useChanged(`${chip} ${job} ${JSON.stringify(filter)}`);
+  const changed = useChanged(`${chip} ${job} ${JSON.stringify(filter)} ${range.from} ${range.to}`);
   const rows = useMemo(
     () =>
       // Matched here too: while the next answer loads, the last one is narrowed to what is typed now.
-      changed.keep(narrow(list ?? [], searching ? filter : { ...filter, search: "" }), (a) => (!job || at(a) === job) && (chip === "all" || positionStatus(a.stage) === chip)),
+      changed.keep(narrow(list ?? [], searching ? filter : { ...filter, search: "" }), (a) => (!job || at(a) === job) && (chip === "all" || positionStatus(a.stage) === chip) && inRange(a.createdAt, range)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [list, filter, job, chip, searching, changed.map, changed.live]
+    [list, filter, job, chip, range, searching, changed.map, changed.live]
   );
   const picks = useMemo(() => new Set(rows.filter((r) => selected.has(r._id)).map((r) => r._id as string)), [rows, selected]);
 
@@ -80,7 +85,7 @@ function AllApplicants() {
 
   const total = (key: "fresh" | "shortlisted" | "onHold" | "rejected" | "total") =>
     jobs.filter((j) => !job || String(j.sourceId) === job).reduce((n, j) => n + j[key], 0);
-  const matching = narrow(list ?? [], filter).filter((a) => !job || at(a) === job);
+  const matching = narrow(list ?? [], filter).filter((a) => (!job || at(a) === job) && inRange(a.createdAt, range));
   const found_ = (c: Chip) => (list ? matching.filter((a) => c === "all" || positionStatus(a.stage) === c).length : undefined);
   const ids = [...picks] as Id<"recruitCandidates">[];
   const reset = (fn: () => void) => {
@@ -143,6 +148,7 @@ function AllApplicants() {
           onChange={(v) => reset(() => setJob(v))}
         />
         <NarrowTray pay={hr?.pay !== false} value={filter} onChange={(n) => reset(() => setFilter(n))} />
+        <DateRange value={range} onChange={(r) => reset(() => setRange(r))} />
         <span className="ml-auto text-[12px] tabular-nums text-[var(--text-muted)]">
           {list === undefined
             ? "Looking…"

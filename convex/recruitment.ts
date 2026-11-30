@@ -13,9 +13,10 @@ import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { mayRecruitFor, myCandidate, recruitAccess, type RecruitAccess } from "./lib/guards";
 import { ARCHIVED, addToCandidates, followApplication, rowsOf, settleTeams, standing, today, withTeam } from "./lib/candidates";
 import { livePositions, loadPipelines } from "./lib/pipelines";
-import { matches } from "./lib/applicantMatch";
+import { appliedIn, matches } from "./lib/applicantMatch";
 import { webAddress } from "./lib/links";
-import { mailProblem, stopsEverySend } from "./lib/mail";
+import { mailProblem, stopsEverySend, textToHtml } from "./lib/mail";
+import { candidateContact } from "./recruitBank";
 
 // ── RECRUITMENT ────────────────────────────────────────────────
 // Imported from the cultform JobData MySQL app. Rows join on `sourceId`
@@ -118,59 +119,64 @@ function safeLink(value: string | undefined, label: string, strict = true): stri
  * with a role under it as text: this gives the role itself where they named one,
  * so a role counts, lists and filters like any position.
  */
-function positionOfApplicant(live: readonly Doc<"recruitJobs">[]) {
+export function positionOfApplicant(live: readonly Doc<"recruitJobs">[]) {
   const roles = new Map(live.filter((j) => j.parentSourceId != null).map((j) => [`${j.parentSourceId} ${j.name.trim().toLowerCase()}`, j.sourceId]));
   return (c: { jobSourceId: number; position?: string }) => roles.get(`${c.jobSourceId} ${(c.position ?? "").trim().toLowerCase()}`) ?? c.jobSourceId;
 }
 
-export const listJobs = query({
-  args: {},
-  handler: async (ctx) => {
-    const access = await recruitAccess(ctx);
-    if (!access) return [];
-    const live = livePositions(await ctx.db.query("recruitJobs").collect());
-    const jobs = live.filter((j) => mayRecruitFor(access, j.sourceId));
-    const candidates = await ctx.db.query("recruitCandidates").collect();
-    const at = positionOfApplicant(live);
+/** Who applied between two days ("YYYY-MM-DD"), for a list's date filter. Neither: everyone. */
+const appliedArgs = { from: v.optional(v.string()), to: v.optional(v.string()) };
 
-    const none = () => ({ total: 0, fresh: 0, shortlisted: 0, onHold: 0, rejected: 0, lastApplied: 0 });
-    const counts = new Map<number, ReturnType<typeof none>>();
-    for (const c of candidates) {
-      // Each person once, under what they are for: a role's people are the role's, not its position's as well.
-      const acc = counts.get(at(c)) ?? none();
-      const st = c.stage ?? "applied";
-      acc.total++;
-      // MUST match positionStatus in src/lib/recruitStages.ts, which the position page filters by.
-      if (st === "applied") acc.fresh++;
-      else if (st === "on_hold") acc.onHold++;
-      else if (st === "rejected") acc.rejected++;
-      else acc.shortlisted++;
-      acc.lastApplied = Math.max(acc.lastApplied, c.createdAt ?? 0);
-      counts.set(at(c), acc);
-    }
+export const listJobs = query({ args: {}, handler: (ctx) => positionsWithCounts(ctx) });
 
-    const withCounts = jobs.map((j) => ({
-      ...j,
-      ...(counts.get(j.sourceId) ?? none()),
-      // For tabs opened before the four counts above replaced these.
-      inPlay: (counts.get(j.sourceId)?.fresh ?? 0) + (counts.get(j.sourceId)?.shortlisted ?? 0),
-      moving: counts.get(j.sourceId)?.shortlisted ?? 0,
-      parentName:
-        j.parentSourceId != null
-          ? jobs.find((p) => p.sourceId === j.parentSourceId)?.name ?? null
-          : null,
-    }));
+/** The same, counting only who applied in these days: a list's date filter. */
+export const listJobsApplied = query({ args: appliedArgs, handler: (ctx, { from, to }) => positionsWithCounts(ctx, from, to) });
 
-    // Sub-positions sort directly under their parent so the grouping reads.
-    withCounts.sort((a, b) => {
-      const ak = a.parentSourceId ?? a.sourceId;
-      const bk = b.parentSourceId ?? b.sourceId;
-      if (ak !== bk) return ak - bk;
-      return (a.parentSourceId ?? 0) - (b.parentSourceId ?? 0);
-    });
-    return withCounts;
-  },
-});
+async function positionsWithCounts(ctx: QueryCtx, from?: string, to?: string) {
+  const access = await recruitAccess(ctx);
+  if (!access) return [];
+  const live = livePositions(await ctx.db.query("recruitJobs").collect());
+  const jobs = live.filter((j) => mayRecruitFor(access, j.sourceId));
+  const candidates = (await ctx.db.query("recruitCandidates").collect()).filter((c) => appliedIn(c.createdAt, from, to));
+  const at = positionOfApplicant(live);
+
+  const none = () => ({ total: 0, fresh: 0, shortlisted: 0, onHold: 0, rejected: 0, lastApplied: 0 });
+  const counts = new Map<number, ReturnType<typeof none>>();
+  for (const c of candidates) {
+    // Each person once, under what they are for: a role's people are the role's, not its position's as well.
+    const acc = counts.get(at(c)) ?? none();
+    const st = c.stage ?? "applied";
+    acc.total++;
+    // MUST match positionStatus in src/lib/recruitStages.ts, which the position page filters by.
+    if (st === "applied") acc.fresh++;
+    else if (st === "on_hold") acc.onHold++;
+    else if (st === "rejected") acc.rejected++;
+    else acc.shortlisted++;
+    acc.lastApplied = Math.max(acc.lastApplied, c.createdAt ?? 0);
+    counts.set(at(c), acc);
+  }
+
+  const withCounts = jobs.map((j) => ({
+    ...j,
+    ...(counts.get(j.sourceId) ?? none()),
+    // For tabs opened before the four counts above replaced these.
+    inPlay: (counts.get(j.sourceId)?.fresh ?? 0) + (counts.get(j.sourceId)?.shortlisted ?? 0),
+    moving: counts.get(j.sourceId)?.shortlisted ?? 0,
+    parentName:
+      j.parentSourceId != null
+        ? jobs.find((p) => p.sourceId === j.parentSourceId)?.name ?? null
+        : null,
+  }));
+
+  // Sub-positions sort directly under their parent so the grouping reads.
+  withCounts.sort((a, b) => {
+    const ak = a.parentSourceId ?? a.sourceId;
+    const bk = b.parentSourceId ?? b.sourceId;
+    if (ak !== bk) return ak - bk;
+    return (a.parentSourceId ?? 0) - (b.parentSourceId ?? 0);
+  });
+  return withCounts;
+}
 
 /** Headline numbers for the overview. */
 export const getStats = query({
@@ -250,8 +256,9 @@ export const recentApplicants = query({
     /** One of the Positions statuses (src/lib/recruitStages.ts), or all of them. */
     status: v.optional(v.union(v.literal("new"), v.literal("shortlisted"), v.literal("on_hold"), v.literal("rejected"))),
     jobSourceId: v.optional(v.number()),
+    ...appliedArgs,
   },
-  handler: async (ctx, { limit, status, jobSourceId }) => {
+  handler: async (ctx, { limit, status, jobSourceId, from, to }) => {
     const access = await recruitAccess(ctx);
     if (!access) return [];
     // Who was left in a removed position is found by searching, not listed as new.
@@ -266,7 +273,8 @@ export const recentApplicants = query({
           mayRecruitFor(access, r.jobSourceId) &&
           jobs.has(r.jobSourceId) &&
           (jobSourceId === undefined || at(r) === jobSourceId) &&
-          (!status || statusOf(r.stage ?? "applied") === status)
+          (!status || statusOf(r.stage ?? "applied") === status) &&
+          appliedIn(r.createdAt, from, to)
       )
       .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
       .slice(0, Math.min(limit ?? 10, 300))
@@ -293,8 +301,8 @@ export const applicantsById = query({
 
 /** Global candidate search across every job. */
 export const searchCandidates = query({
-  args: { search: v.string(), limit: v.optional(v.number()) },
-  handler: async (ctx, { search, limit }) => {
+  args: { search: v.string(), limit: v.optional(v.number()), ...appliedArgs },
+  handler: async (ctx, { search, limit, from, to }) => {
     const access = await recruitAccess(ctx);
     if (!access) return [];
     const s = search.trim();
@@ -303,7 +311,7 @@ export const searchCandidates = query({
     const at = positionOfApplicant(livePositions(jobs));
     const rows = await ctx.db.query("recruitCandidates").collect();
     return rows
-      .filter((r) => mayRecruitFor(access, r.jobSourceId) && matches(r, s))
+      .filter((r) => mayRecruitFor(access, r.jobSourceId) && matches(r, s) && appliedIn(r.createdAt, from, to))
       .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
       .slice(0, limit ?? 20)
       .map((r) => ({
@@ -890,7 +898,9 @@ const escapeHtml = (s: string) =>
 
 /** `html` is for the email body, where a value must not be able to add markup
  *  of its own, whichever way the candidate got into the system. */
-function fillPlaceholders(text: string, c: Doc<"recruitCandidates">, jobName: string, html = false) {
+type Fillable = Pick<Doc<"recruitCandidates">, "name" | "email" | "number" | "position" | "currentCtc" | "expectedCtc" | "resume" | "portfolioLink">;
+
+function fillPlaceholders(text: string, c: Fillable, jobName: string, html = false) {
   const map: Record<string, string> = {
     name: c.name,
     email: c.email,
@@ -909,6 +919,13 @@ function fillPlaceholders(text: string, c: Doc<"recruitCandidates">, jobName: st
   });
 }
 
+/** The filled-in text can end up anywhere the template's author points it (an image address, say). */
+function requirePayFor(access: RecruitAccess, template: Doc<"recruitTemplates">) {
+  if (!access.pay && /\{\{\s*(currentctc|expectedctc)\s*\}\}/i.test(`${template.subject} ${template.body}`)) {
+    throw new Error("This template includes the candidate's CTC, which you do not see. Ask HR to send it.");
+  }
+}
+
 export const _loadSendContext = internalQuery({
   args: {
     candidateIds: v.array(v.id("recruitCandidates")),
@@ -921,10 +938,7 @@ export const _loadSendContext = internalQuery({
     const template = await ctx.db.get(templateId);
     if (!template) throw new Error("Template not found");
     requireJob(access, template.jobSourceId);
-    // The filled-in text can end up anywhere the template's author points it (an image address, say).
-    if (!access.pay && /\{\{\s*(currentctc|expectedctc)\s*\}\}/i.test(`${template.subject} ${template.body}`)) {
-      throw new Error("This template includes the candidate's CTC, which you do not see. Ask HR to send it.");
-    }
+    requirePayFor(access, template);
     await requireCandidates(ctx, access, candidateIds);
     // The send is counted against this campaign, so it must be one of theirs too.
     if (campaignSourceId !== undefined) {
@@ -1044,6 +1058,103 @@ export const sendTemplateEmail = action({
       }
     }
     return { sent: recipients.length - unsent.size, unsent: [...unsent], reason };
+  },
+});
+
+/* ── One email to one candidate (the candidate panel) ──────── */
+
+const SUBJECT_MAX = 200;
+const MESSAGE_MAX = 20_000;
+
+/** A template filled in for one candidate, for HR to edit before emailCandidate sends it. */
+export const templateForCandidate = query({
+  args: { candidateId: v.id("hrRecords"), templateId: v.id("recruitTemplates") },
+  handler: async (ctx, { candidateId, templateId }) => {
+    const access = await requireRecruiter(ctx);
+    const row = await myCandidate(ctx, candidateId, access);
+    if (!row) throw new ConvexError("Candidate not found");
+    const template = await ctx.db.get(templateId);
+    if (!template) throw new ConvexError("That template was deleted");
+    requireJob(access, template.jobSourceId);
+    requirePayFor(access, template);
+    const c = await candidateContact(ctx, row);
+    // Added by hand, with no application: only what their row says.
+    const values: Fillable = c.applicant ?? {
+      name: c.name, email: c.email, number: "", position: "", currentCtc: "", expectedCtc: "",
+      resume: String(row.fields.resume ?? ""), portfolioLink: "",
+    };
+    return {
+      subject: fillPlaceholders(template.subject, values, c.jobName),
+      body: fillPlaceholders(template.body, values, c.jobName, true),
+    };
+  },
+});
+
+/** Who emailCandidate writes to. Auth carries over from it. */
+export const _candidateMailContext = internalQuery({
+  args: { candidateId: v.id("hrRecords"), templateId: v.optional(v.id("recruitTemplates")) },
+  handler: async (ctx, { candidateId, templateId }) => {
+    const access = await requireRecruiter(ctx);
+    const row = await myCandidate(ctx, candidateId, access);
+    if (!row) throw new ConvexError("Candidate not found");
+    const template = templateId ? await ctx.db.get(templateId) : null;
+    if (template) requireJob(access, template.jobSourceId);
+    const c = await candidateContact(ctx, row);
+    return { name: c.name, email: c.email, jobSourceId: c.jobSourceId, jobName: c.jobName, templateName: template?.name ?? "Written by hand" };
+  },
+});
+
+/**
+ * One email from HR to one candidate, whatever their stage or status. The
+ * message is plain text as HR typed it (a template is filled in and turned into
+ * text first, templateForCandidate), so nothing in it can add markup.
+ */
+export const emailCandidate = action({
+  args: {
+    candidateId: v.id("hrRecords"),
+    templateId: v.optional(v.id("recruitTemplates")),
+    subject: v.string(),
+    message: v.string(),
+  },
+  handler: async (ctx, { candidateId, templateId, ...args }): Promise<{ sent: boolean; reason: string }> => {
+    const subject = args.subject.replace(/\s+/g, " ").trim();
+    const message = args.message.trim();
+    if (!subject || !message) throw new ConvexError("Write a subject and a message");
+    if (subject.length > SUBJECT_MAX) throw new ConvexError(`Keep the subject under ${SUBJECT_MAX} characters`);
+    if (message.length > MESSAGE_MAX) throw new ConvexError(`Keep the message under ${MESSAGE_MAX.toLocaleString("en-IN")} characters`);
+    const c = await ctx.runQuery(internal.recruitment._candidateMailContext, { candidateId, templateId });
+    if (!c.email) return { sent: false, reason: "They have no email address. Add one under Contact / email in All details." };
+    const token = process.env.ZEPTO_API_TOKEN;
+    if (!token) return { sent: false, reason: "Email is not set up" };
+    const fromEmail = process.env.ZEPTO_FROM_EMAIL ?? "hr@ecultify.com";
+    let errText = "";
+    try {
+      const res = await fetch("https://api.zeptomail.com/v1.1/email", {
+        method: "POST",
+        headers: { Authorization: token, "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({
+          from: { address: fromEmail, name: process.env.ZEPTO_FROM_NAME ?? "HR Team" },
+          to: [{ email_address: { address: c.email, name: c.name } }],
+          subject,
+          htmlbody: textToHtml(message),
+        }),
+      });
+      if (!res.ok) errText = `HTTP ${res.status} | ${(await res.text()).slice(0, 300)}`;
+    } catch (e) {
+      errText = e instanceof Error ? e.message || "Send failed" : String(e);
+    }
+    await ctx.runMutation(internal.recruitment._logSend, {
+      jobSourceId: c.jobSourceId,
+      jobName: c.jobName,
+      contactEmail: c.email,
+      contactName: c.name,
+      templateName: c.templateName,
+      smtpFrom: fromEmail,
+      status: errText ? "failed" : "sent",
+      error: errText,
+      campaignSourceId: null,
+    });
+    return { sent: !errText, reason: errText ? mailProblem(errText) || "The email did not go through" : "" };
   },
 });
 

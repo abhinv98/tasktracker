@@ -1,5 +1,8 @@
 import { getAuthUserId } from "./lib/internalAuth";
-import { canViewTask, recruitmentBriefView } from "./lib/guards";
+import { canViewTask, mayRecruitFor, recruitAccess, recruitmentBriefView } from "./lib/guards";
+import { matches } from "./lib/applicantMatch";
+import { livePositions } from "./lib/pipelines";
+import { positionOfApplicant } from "./recruitment";
 import { query } from "./_generated/server";
 import { v } from "convex/values";
 
@@ -7,8 +10,8 @@ export const globalSearch = query({
   args: { query: v.string() },
   handler: async (ctx, { query: q }) => {
     const userId = await getAuthUserId(ctx);
-    if (!userId) return { briefs: [], tasks: [], brands: [], teams: [], users: [] };
-    if (!q.trim()) return { briefs: [], tasks: [], brands: [], teams: [], users: [] };
+    if (!userId) return { briefs: [], tasks: [], brands: [], teams: [], users: [], people: [] };
+    if (!q.trim()) return { briefs: [], tasks: [], brands: [], teams: [], users: [], people: [] };
 
     const term = q.toLowerCase();
     const user = await ctx.db.get(userId);
@@ -87,6 +90,28 @@ export const globalSearch = query({
             }))
         : [];
 
-    return { briefs: matchedBriefs, tasks: matchedTasks, brands, teams, users };
+    // Applicants and candidates: only for someone with recruitment access, only in the positions they may see.
+    const people: { _id: string; name: string; sub: string; href: string; type: "person" }[] = [];
+    const access = q.trim().length >= 2 ? await recruitAccess(ctx) : null;
+    if (access) {
+      const jobs = livePositions(await ctx.db.query("recruitJobs").collect());
+      const at = positionOfApplicant(jobs);
+      for (const a of await ctx.db.query("recruitCandidates").order("desc").collect()) {
+        if (people.length === 5) break;
+        const job = jobs.find((j) => j.sourceId === a.jobSourceId);
+        if (!job || !mayRecruitFor(access, a.jobSourceId) || !matches(a, q.trim())) continue;
+        people.push({ _id: a._id, name: a.name, sub: a.position || job.name, href: `/recruitment/${at(a)}?highlight=${a._id}`, type: "person" });
+      }
+      // Candidates added by hand have no application to be found by. Candidates is HR's.
+      const byHand = access.full ? await ctx.db.query("hrRecords").withIndex("by_tracker", (r) => r.eq("tracker", "pipeline")).collect() : [];
+      for (const r of byHand) {
+        if (people.length === 8) break;
+        const name = String(r.fields.name ?? "");
+        if (r.fields.applicantId || !`${name} ${String(r.fields.contact ?? "")}`.toLowerCase().includes(term)) continue;
+        people.push({ _id: r._id, name, sub: "Candidate", href: `/recruitment/t/pipeline?open=${r._id}`, type: "person" });
+      }
+    }
+
+    return { briefs: matchedBriefs, tasks: matchedTasks, brands, teams, users, people };
   },
 });

@@ -2,11 +2,12 @@ import { v } from "convex/values";
 import { action, internalMutation, internalQuery, mutation, query, type QueryCtx } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { fileMeeting } from "./lib/echoFiling";
+import { applicantsIn, fileMeeting, istDayName, linkCandidate, notesEmail, notesRecipients } from "./lib/echoFiling";
 import { joinLinkOf, type CalendarEvent } from "../src/lib/echo";
 import { hmac, sameText, seal, signEchoKey, unseal } from "./lib/echoKey";
-import { calendarEvents, googleToken } from "./lib/google";
-import { mayRecruitFor, recruitAccess, requireEchoUser } from "./lib/guards";
+import { CALENDAR_SCOPE, calendarEvents, canWriteCalendar, googleToken } from "./lib/google";
+import { canViewBrief, mayRecruitFor, myCandidate, recruitAccess, requireEchoUser, requireInternalUser } from "./lib/guards";
+import { mailProblem, stopsEverySend, textToHtml } from "./lib/mail";
 import { livePositions } from "./lib/pipelines";
 
 // Echo is the meeting note-taker (a Chrome extension plus its own server). The
@@ -142,7 +143,12 @@ export const ingest = internalMutation({
       if (!user || user.role === "client" || user.isReviewer === true) continue;
       await ctx.db.insert("echoMeetingViewers", { meetingId, userId });
     }
-    if (!reviewerOwned) await fileMeeting(ctx, meetingId);
+    if (!reviewerOwned) {
+      await fileMeeting(ctx, meetingId);
+      // A booked interview's Meet code files a new recording by itself; a re-run
+      // never puts back one its recorder took out of Recruitment.
+      await linkCandidate(ctx, meetingId, !existing);
+    }
     return meetingId;
   },
 });
@@ -219,9 +225,27 @@ export const get = query({
         name: (await ctx.db.get(row.userId))?.name ?? "A teammate",
       }))
     );
+    // Its action items that were given to me: still to answer, or the task each became.
+    const myItems = await Promise.all(
+      (await ctx.db.query("echoActionItems").withIndex("by_meeting", (q) => q.eq("meetingId", meetingId)).collect())
+        .filter((row) => row.assigneeId === me._id && row.status !== "dismissed")
+        .map(async (row) => {
+          const task = row.taskId ? await ctx.db.get(row.taskId) : null;
+          return {
+            _id: row._id,
+            task: row.task,
+            dueDate: row.dueDate,
+            status: row.status,
+            made: task ? { _id: task._id, briefId: task.briefId, title: task.title } : null,
+          };
+        })
+    );
     return {
       ...meeting,
       mine,
+      myItems,
+      /** Who the owner may email the notes to (lib/echoFiling.ts notesRecipients). */
+      notes: mine ? notesRecipients(meeting, me, await applicantsIn(ctx, meeting)) : null,
       /** Reading it only because it is filed under a recruitment position, not from being in the call. */
       viaRecruitment: !mine && !viewerRows.some((row) => row.userId === me._id),
       /** Brand folders are staff-only; an outside reviewer never sees them. */
@@ -273,6 +297,7 @@ export const setRecruitFolder = mutation({
       }
     }
     await ctx.db.patch(meetingId, { recruitJobSourceId: jobSourceId ?? undefined, updatedAt: Date.now() });
+    await linkCandidate(ctx, meetingId);
   },
 });
 
@@ -292,6 +317,7 @@ export const listRecruit = query({
         // ponytail: the latest 50 per position, whole rows read. Page it if a role piles up interviews.
         .take(50);
       for (const m of rows) {
+        const candidate = m.recruitCandidateId ? await ctx.db.get(m.recruitCandidateId) : null;
         out.push({
           _id: m._id,
           title: m.title,
@@ -302,6 +328,7 @@ export const listRecruit = query({
           people: [...m.attendees.map((a) => a.name), ...m.seenNames],
           jobName: job.name,
           recordedBy: (await ctx.db.get(m.ownerId))?.name ?? "A teammate",
+          candidate: candidate?.tracker === "pipeline" ? { id: candidate._id, name: String(candidate.fields.name ?? "") } : null,
         });
       }
     }
@@ -368,6 +395,7 @@ export const myActionItems = query({
           _id: row._id,
           task: row.task,
           dueDate: row.dueDate,
+          meetingId: row.meetingId,
           meetingTitle: meeting?.title ?? "A meeting",
           meetingAt: meeting?.startedAt,
           brandId: meeting?.brandId,
@@ -388,6 +416,183 @@ export const resolveActionItem = mutation({
     const item = await ctx.db.get(itemId);
     if (!item || item.assigneeId !== me._id) throw new Error("Not authorized");
     await ctx.db.patch(itemId, { status });
+  },
+});
+
+const CLOSED_BRIEF = new Set(["completed", "archived", "rejected", "on_hold"]);
+
+/** What the accept / delegate form offers for one of my action items: who can
+ *  take it, and where it can go. A recruitment meeting's goes to its position's
+ *  recruitment brief by itself when I work on that position; any other goes into a brief I may add tasks to
+ *  (tasks.createTask: admins, or the brief's manager), the meeting's brand first. */
+export const taskOptions = query({
+  args: { itemId: v.id("echoActionItems") },
+  handler: async (ctx, { itemId }) => {
+    const me = await requireInternalUser(ctx);
+    const item = await ctx.db.get(itemId);
+    const meeting = item && item.assigneeId === me._id ? await ctx.db.get(item.meetingId) : null;
+    if (!meeting) return null;
+    const people = (await ctx.db.query("users").collect())
+      .filter((u) => u.role !== "client" && u.isReviewer !== true)
+      .map((u) => ({ _id: u._id, name: u.name?.trim() || u.email || "Unknown" }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    // Through recruitment only for someone who works on its position (as actionItemToTask); anyone else, the brief path.
+    const access = await recruitAccess(ctx);
+    const job = meeting.recruitJobSourceId;
+    if (job !== undefined && access && mayRecruitFor(access, job)) {
+      const row = meeting.recruitCandidateId ? await myCandidate(ctx, meeting.recruitCandidateId, access) : null;
+      return { people, recruit: true, candidate: row ? String(row.fields.name ?? "") || "the candidate" : null, briefs: [] };
+    }
+    // ponytail: an admin's list reads every brief; index by status if briefs pile up.
+    const pool =
+      me.role === "admin"
+        ? await ctx.db.query("briefs").collect()
+        : await ctx.db.query("briefs").withIndex("by_manager", (q) => q.eq("assignedManagerId", me._id)).collect();
+    const brands = new Map((await ctx.db.query("brands").collect()).map((b) => [b._id, b.name]));
+    const briefs = [];
+    for (const b of pool) {
+      if (b.briefType === "recruitment" || b.briefType === "single_task" || CLOSED_BRIEF.has(b.status)) continue;
+      if (!(await canViewBrief(ctx, me, b._id))) continue;
+      briefs.push({ _id: b._id, title: b.title, brand: b.brandId ? (brands.get(b.brandId) ?? "") : "", ours: !!meeting.brandId && b.brandId === meeting.brandId });
+    }
+    briefs.sort((a, b) => Number(b.ours) - Number(a.ours) || a.brand.localeCompare(b.brand) || a.title.localeCompare(b.title));
+    return { people, recruit: false, candidate: null, briefs };
+  },
+});
+
+/**
+ * One of my action items becomes a task, for me or for whoever I give it to.
+ * A recruitment meeting's, for someone who works on its position, goes through recruitTasks.assign, about its candidate
+ * when it is linked to one, and can also become that candidate's next action
+ * (through hrOps.save, so only someone who may edit them can). Any other goes
+ * into the brief picked, through tasks.createTask and its own access rule.
+ * Checked and marked in this one transaction, so it never makes two tasks.
+ */
+export const actionItemToTask = mutation({
+  args: {
+    itemId: v.id("echoActionItems"),
+    assigneeId: v.id("users"),
+    /** "2026-11-30", a day in India. */
+    due: v.optional(v.string()),
+    briefId: v.optional(v.id("briefs")),
+    setNextAction: v.optional(v.boolean()),
+  },
+  handler: async (ctx, { itemId, assigneeId, due, briefId, setNextAction }): Promise<Id<"tasks">> => {
+    const me = await requireInternalUser(ctx);
+    const item = await ctx.db.get(itemId);
+    if (!item || item.assigneeId !== me._id) throw new Error("Not authorized");
+    if (item.taskId) return item.taskId;
+    if (item.status !== "suggested") throw new Error("This action item was already answered");
+    const meeting = await ctx.db.get(item.meetingId);
+    if (!meeting) throw new Error("Meeting not found");
+    if (due && !/^\d{4}-\d{2}-\d{2}$/.test(due)) throw new Error("Pick a proper date");
+    // A brief's task is due at 6 pm India time, as the self-task form sets it, so it is not overdue all day;
+    // a recruitment task at the start of its day, as the AssignTask form sends it and the Overview counts it late.
+    const dueAt = (time: string) => (due ? Date.parse(`${due}T${time}+05:30`) : undefined);
+    const title = item.task.trim().slice(0, 200);
+    const note = `From the meeting "${meeting.title}" on ${istDayName(meeting.startedAt)}: ${process.env.SITE_URL ?? ""}/meetings?id=${meeting._id}`;
+    let taskId: Id<"tasks">;
+    // Through recruitment only for someone who works on its position (as taskOptions); anyone else, the brief path.
+    const access = await recruitAccess(ctx);
+    const job = meeting.recruitJobSourceId;
+    if (job !== undefined && access && mayRecruitFor(access, job)) {
+      const candidateId = meeting.recruitCandidateId;
+      const deadline = dueAt("00:00:00");
+      taskId = await ctx.runMutation(api.recruitTasks.assign, {
+        title,
+        assigneeId,
+        note,
+        ...(candidateId ? { candidateId } : {}),
+        ...(deadline !== undefined ? { deadline } : {}),
+      });
+      if (setNextAction && candidateId) {
+        // A blank date clears the old one: it belonged to the old next action.
+        await ctx.runMutation(api.hrOps.save, {
+          tracker: "pipeline",
+          id: candidateId,
+          fields: { nextAction: title, nextDue: due ?? "" },
+        });
+      }
+    } else {
+      const brief = briefId ? await ctx.db.get(briefId) : null;
+      if (!brief || brief.briefType === "recruitment") throw new Error("Pick a brief for the task");
+      const deadline = dueAt("18:00:00");
+      taskId = await ctx.runMutation(api.tasks.createTask, {
+        briefId: brief._id,
+        title,
+        assigneeId,
+        description: note,
+        ...(deadline !== undefined ? { deadline } : {}),
+      });
+    }
+    await ctx.db.patch(itemId, { status: "accepted", taskId });
+    return taskId;
+  },
+});
+
+/* ---------- Emailing the notes to the people in the meeting ---------- */
+
+/** What emailNotes sends, and to whom. Only the owner, never a recruitment meeting or one in an interview's Meet room, and never to a job applicant. */
+export const _notesMail = internalQuery({
+  args: { meetingId: v.id("echoMeetings") },
+  handler: async (ctx, { meetingId }) => {
+    const me = await requireEchoUser(ctx);
+    const meeting = await ctx.db.get(meetingId);
+    if (!meeting || meeting.ownerId !== me._id) throw new Error("Only the person who recorded it can email the notes");
+    const { to, refused } = notesRecipients(meeting, me, await applicantsIn(ctx, meeting));
+    if (refused) throw new Error(refused);
+    const name = me.name?.trim() || me.email || "A colleague";
+    return { to, ownerName: name, ownerEmail: me.email, ...notesEmail(meeting, name) };
+  },
+});
+
+export const _notesSent = internalMutation({
+  args: { meetingId: v.id("echoMeetings"), count: v.number() },
+  handler: async (ctx, { meetingId, count }) => {
+    await ctx.db.patch(meetingId, { notesEmailed: { at: Date.now(), count } });
+  },
+});
+
+/**
+ * The owner emails a meeting's notes to the people in it they ticked. Only
+ * addresses on the meeting's own attendee list are used: the client says which
+ * of them, the server looks them up. One email per person, so nobody sees
+ * anyone else's address. Replies go to the owner.
+ */
+export const emailNotes = action({
+  args: { meetingId: v.id("echoMeetings"), emails: v.array(v.string()) },
+  handler: async (ctx, { meetingId, emails }): Promise<{ sent: number; reason: string }> => {
+    const mail = await ctx.runQuery(internal.echo._notesMail, { meetingId });
+    const picked = new Set(emails.map((e) => e.trim().toLowerCase()));
+    const to = mail.to.filter((p) => picked.has(p.email));
+    if (to.length === 0) return { sent: 0, reason: "Tick at least one person with an email address." };
+    const token = process.env.ZEPTO_API_TOKEN;
+    if (!token) return { sent: 0, reason: "Email is not set up" };
+    let sent = 0;
+    let error = "";
+    for (const p of to) {
+      try {
+        const res = await fetch("https://api.zeptomail.com/v1.1/email", {
+          method: "POST",
+          headers: { Authorization: token, "Content-Type": "application/json", Accept: "application/json" },
+          body: JSON.stringify({
+            from: { address: process.env.MEET_FROM_EMAIL ?? "meet.bot@ecultify.com", name: "Ecultify Meetings" },
+            to: [{ email_address: { address: p.email, name: p.name } }],
+            ...(mail.ownerEmail ? { reply_to: [{ address: mail.ownerEmail, name: mail.ownerName }] } : {}),
+            subject: mail.subject,
+            htmlbody: textToHtml(mail.body),
+          }),
+        });
+        if (res.ok) sent++;
+        else error = `HTTP ${res.status} | ${(await res.text()).slice(0, 300)}`;
+      } catch (e) {
+        error = e instanceof Error ? e.message || "Send failed" : String(e);
+      }
+      if (error && stopsEverySend(error)) break;
+    }
+    if (error) console.error("meeting notes email failed", error);
+    if (sent > 0) await ctx.runMutation(internal.echo._notesSent, { meetingId, count: sent });
+    return { sent, reason: error ? mailProblem(error) || "Some of the emails did not go through." : "" };
   },
 });
 
@@ -474,11 +679,12 @@ export const calendarStatus = query({
       .query("echoCalendars")
       .withIndex("by_user", (q) => q.eq("userId", me._id))
       .first();
-    return { available: googleReady(), email: row?.googleEmail ?? null };
+    // `write`: connected since the connect asked for events, so interview booking can make them.
+    return { available: googleReady(), email: row?.googleEmail ?? null, write: canWriteCalendar(row?.scope) };
   },
 });
 
-/** Where to send the browser so the signed-in person can let Echo read their calendar. */
+/** Where to send the browser so the signed-in person can connect their calendar (read, and make interview events). */
 export const googleAuthUrl = action({
   args: {},
   handler: async (ctx): Promise<string> => {
@@ -493,7 +699,7 @@ export const googleAuthUrl = action({
       client_id: process.env.GOOGLE_CLIENT_ID!,
       redirect_uri: GOOGLE_REDIRECT(),
       response_type: "code",
-      scope: "openid email https://www.googleapis.com/auth/calendar.events.readonly",
+      scope: `openid email ${CALENDAR_SCOPE}`,
       access_type: "offline",
       prompt: "consent",
       state,
@@ -518,7 +724,7 @@ export const finishGoogleConnect = action({
     const tokens = await googleToken({ code, grant_type: "authorization_code", redirect_uri: GOOGLE_REDIRECT() });
     if (!tokens.refresh_token || !tokens.id_token) throw new Error("Google did not grant calendar access");
     // Signing in is not the same as granting the calendar: Google shows that as its own tick box.
-    if (!(tokens.scope ?? "").split(" ").includes("https://www.googleapis.com/auth/calendar.events.readonly")) {
+    if (!canWriteCalendar(tokens.scope)) {
       throw new Error(
         "Google signed you in, but the calendar box was not ticked. Connect again and tick the box that lets Echo see your calendar events."
       );
@@ -532,14 +738,15 @@ export const finishGoogleConnect = action({
       userId: me._id,
       googleEmail,
       refreshTokenEnc: await seal(tokens.refresh_token, secret),
+      scope: tokens.scope ?? "",
     });
     return googleEmail;
   },
 });
 
 export const saveCalendar = internalMutation({
-  args: { userId: v.string(), googleEmail: v.string(), refreshTokenEnc: v.string() },
-  handler: async (ctx, { userId: rawUser, googleEmail, refreshTokenEnc }) => {
+  args: { userId: v.string(), googleEmail: v.string(), refreshTokenEnc: v.string(), scope: v.optional(v.string()) },
+  handler: async (ctx, { userId: rawUser, googleEmail, refreshTokenEnc, scope }) => {
     const userId = ctx.db.normalizeId("users", rawUser);
     const user = userId ? await ctx.db.get(userId) : null;
     if (!userId || !user || user.role === "client") throw new Error("Unknown user");
@@ -548,7 +755,7 @@ export const saveCalendar = internalMutation({
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .collect();
     for (const row of old) await ctx.db.delete(row._id);
-    await ctx.db.insert("echoCalendars", { userId, googleEmail, refreshTokenEnc, connectedAt: Date.now() });
+    await ctx.db.insert("echoCalendars", { userId, googleEmail, refreshTokenEnc, scope, connectedAt: Date.now() });
   },
 });
 

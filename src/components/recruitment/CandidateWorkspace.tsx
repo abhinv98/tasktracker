@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { useMutation, useQuery } from "convex/react";
+import { useAction, useConvex, useMutation, useQuery } from "convex/react";
 import { ArrowLeftRight, ArrowRight, Check, ExternalLink, Plus, Trash2, X } from "lucide-react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
@@ -17,8 +17,11 @@ import { health, type Row } from "@/lib/hrHealth";
 import { formatLpa, formatYears, parseCtcLpa, parseYears } from "@/lib/recruitParse";
 import { VERDICTS, type Verdict } from "@/lib/recruitStages";
 import { taskStatusMeta } from "@/lib/status";
+import { plainText } from "@/lib/templateHtml";
 import { AssignTask } from "./AssignTask";
+import { BankAssignment } from "./RecruitBank";
 import { FieldGrid, InlineAdd, toValues, useQuickSave } from "./hrFields";
+import { BookInterview } from "./InterviewBooking";
 import { JoinTeam } from "./JoinTeam";
 import { MoveApplicants } from "./MoveApplicants";
 import { HealthBadge, addDays, boardValue, fieldsOf, fmtDate, moveFields, show, type HrData } from "./hrShared";
@@ -44,7 +47,7 @@ const HINT: Partial<Record<Step["kind"], string>> = {
   offer: "Agree the offer and send it. Once they accept, move them to joining.",
   joining: "Get them onto their team in the task tracker.",
 };
-type Adding = TrackerKey | "tasks" | null;
+type Adding = TrackerKey | "tasks" | "email" | null;
 /** An interview that did not happen does not count as the step's interview. */
 const OFF = ["Cancelled", "No Show", "Rescheduled"];
 
@@ -347,6 +350,12 @@ export function CandidateWorkspace({ row, data, onClose }: { row: Row; data: HrD
                     </Button>
                   )}
                   <span className="ml-auto flex items-center gap-1">
+                    {/* Whatever their stage or status, accepted or rejected. */}
+                    {adding !== "email" && (
+                      <Button type="button" variant="ghost" onClick={() => setAdding("email")}>
+                        Email
+                      </Button>
+                    )}
                     {/* Also for someone closed: held can still be rejected, without bringing them back first. */}
                     {stage !== "On Hold" && (
                       <Button type="button" variant="ghost" onClick={() => moveTo("On Hold")}>
@@ -389,6 +398,7 @@ export function CandidateWorkspace({ row, data, onClose }: { row: Row; data: HrD
                 <div className="mt-3 border-t border-[var(--border-subtle)] pt-3">
                   <h4 className="mb-2 text-[13px] font-semibold text-[var(--text-primary)]">{ADDING[adding]}</h4>
                   {adding === "interviews" && (
+                    <BookInterview candidateId={row._id} round={interviewStep?.name} interviewer={interviewStep?.owner} people={data.people} full={data.full} onDone={() => setAdding(null)}>
                     <InlineAdd
                       tracker="interviews"
                       keys={["round", "interviewer", "date", "time", "mode"]}
@@ -398,6 +408,17 @@ export function CandidateWorkspace({ row, data, onClose }: { row: Row; data: HrD
                       submitLabel="Schedule and tell the interviewer"
                       onSaved={(v) => plan(v.round || "Interview", v.date ?? "", v.interviewer ?? "")}
                       onDone={() => setAdding(null)}
+                    />
+                    </BookInterview>
+                  )}
+                  {adding === "assignments" && (
+                    <BankAssignment
+                      candidateId={row._id}
+                      reviewer={assignmentStep?.owner}
+                      onSent={(due) => {
+                        plan("Assignment due back", due, assignmentStep?.owner ?? "");
+                        setAdding(null);
+                      }}
                     />
                   )}
                   {adding === "assignments" && (
@@ -428,6 +449,7 @@ export function CandidateWorkspace({ row, data, onClose }: { row: Row; data: HrD
                     />
                   )}
                   {adding === "tasks" && <AssignTask data={data} candidateId={row._id} onDone={() => setAdding(null)} />}
+                  {adding === "email" && <EmailCandidate candidateId={row._id} onDone={() => setAdding(null)} />}
                 </div>
               )}
             </div>
@@ -683,7 +705,79 @@ const ACTION: Partial<Record<Step["kind"], { label: string; again: string; track
   assignment: { label: "Send the assignment", again: "Another assignment", tracker: "assignments" },
   offer: { label: "Start an offer", again: "Start an offer", tracker: "offers" },
 };
-const ADDING: Record<string, string> = { interviews: "Schedule an interview", assignments: "Send an assignment", offers: "Start an offer", tasks: "Assign a task" };
+const ADDING: Record<string, string> = { interviews: "Schedule an interview", assignments: "Send an assignment", offers: "Start an offer", tasks: "Assign a task", email: "Email them" };
+
+/** One email to them from the HR address: a template filled in for them, or written fresh. Plain text either way. */
+function EmailCandidate({ candidateId, onDone }: { candidateId: string; onDone: () => void }) {
+  const templates = useQuery(api.recruitment.listTemplates, {});
+  const convex = useConvex();
+  const send = useAction(api.recruitment.emailCandidate);
+  const { toast } = useToast();
+  const [templateId, setTemplateId] = useState("");
+  const [subject, setSubject] = useState("");
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const id = candidateId as Id<"hrRecords">;
+
+  async function pick(value: string) {
+    setTemplateId(value);
+    if (!value) return;
+    try {
+      const t = await convex.query(api.recruitment.templateForCandidate, { candidateId: id, templateId: value as Id<"recruitTemplates"> });
+      setSubject(t.subject);
+      setMessage(plainText(t.body));
+    } catch (err) {
+      setTemplateId("");
+      toast("error", err instanceof Error ? err.message : "Could not open that template");
+    }
+  }
+
+  return (
+    <form
+      className="space-y-2"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        if (busy) return;
+        setBusy(true);
+        try {
+          const r = await send({ candidateId: id, subject, message, ...(templateId ? { templateId: templateId as Id<"recruitTemplates"> } : {}) });
+          toast(r.sent ? "success" : "error", r.sent ? "Email sent" : `Not sent. ${r.reason}`);
+          if (r.sent) onDone();
+        } catch (err) {
+          toast("error", err instanceof Error ? err.message : "Could not send it");
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <select value={templateId} onChange={(e) => void pick(e.target.value)} aria-label="Template" className={`${fieldClass} min-w-0 flex-1`}>
+          <option value="">No template, write it fresh</option>
+          {[...(templates ?? [])]
+            .sort((a, b) => a.name.localeCompare(b.name))
+            .map((t) => (
+              <option key={t._id} value={t._id}>
+                {t.name} ({t.jobName})
+              </option>
+            ))}
+        </select>
+        <Link href="/recruitment/templates" className="text-[12px] font-medium text-[var(--accent-admin-text)] hover:underline">
+          Manage templates
+        </Link>
+      </div>
+      <input value={subject} maxLength={200} required aria-label="Subject" placeholder="Subject" onChange={(e) => setSubject(e.target.value)} className={`${fieldClass} w-full`} />
+      <textarea value={message} rows={8} maxLength={20000} required aria-label="Message" placeholder="Message" onChange={(e) => setMessage(e.target.value)} className={`${fieldBaseClass} w-full py-2`} />
+      <div className="flex justify-end gap-2">
+        <Button type="button" variant="secondary" onClick={onDone}>
+          Cancel
+        </Button>
+        <Button type="submit" loading={busy} disabled={!subject.trim() || !message.trim()}>
+          Send
+        </Button>
+      </div>
+    </form>
+  );
+}
 
 /** What people on the team have to do about this candidate. Each is an ordinary task in its owner's list. */
 function CandidateTasks({ row, data }: { row: Row; data: HrData }) {

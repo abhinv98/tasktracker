@@ -156,8 +156,8 @@ export function EchoCard({ email }: { email?: string }) {
             <h3 className="font-medium text-[14px] text-[var(--text-primary)]">Google Calendar</h3>
             <p className="text-[13px] text-[var(--text-secondary)] mt-0.5">
               {calendar.email
-                ? `Connected as ${calendar.email}. Echo only reads your invites, to fill in who was in each meeting.`
-                : "Connect it so Echo knows who was invited to each meeting, with their emails. Read-only."}
+                ? `Connected as ${calendar.email}. Echo reads your invites, to fill in who was in each meeting, and adds the interviews candidates book with you.`
+                : "Connect it so Echo knows who was invited to each meeting, with their emails, and can add the interviews candidates book with you."}
             </p>
           </div>
           {calendar.email ? (

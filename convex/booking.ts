@@ -1,0 +1,639 @@
+import { v } from "convex/values";
+import { action, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type QueryCtx } from "./_generated/server";
+import { internal } from "./_generated/api";
+import type { Doc, Id } from "./_generated/dataModel";
+import { getAuthUserId } from "./lib/internalAuth";
+import { myCandidate, recruitAccess } from "./lib/guards";
+import { calendarCall, calendarEvents, canWriteCalendar } from "./lib/google";
+import { unseal } from "./lib/echoKey";
+import { standing, today } from "./lib/candidates";
+import { cleanFields, type Fields } from "./lib/hrTrackers";
+import { addInterview, tellInterviewer } from "./hrOps";
+import {
+  DAY,
+  HORIZON_DAYS,
+  busyOf,
+  changeRefused,
+  cleanSlots,
+  clockIst,
+  freeSlots,
+  fromIst,
+  icsAttachment,
+  icsInvite,
+  istDate,
+  istTime,
+  whenIst,
+  type GoogleEvent,
+  type Span,
+} from "./lib/slots";
+
+// ── INTERVIEW BOOKING ──────────────────────────────────────────
+// Instead of Calendly. Each interviewer sets weekly free times (interviewSlots).
+// HR picks a candidate's interviewer and round; the candidate gets a link
+// (SITE_URL/book/<token>), picks a free slot, and that makes the interview row,
+// a Google Calendar event with a Meet link on the interviewer's calendar, and
+// four emails to the candidate: the invitation, the confirmation, and reminders
+// a day and 30 minutes before. The page is public: the token is the only key,
+// and everything it sends is checked again here.
+
+const text = (fields: Fields, key: string) => (typeof fields[key] === "string" ? (fields[key] as string) : "");
+const firstName = (name: string | undefined) => (name ?? "").trim().split(/\s+/)[0] || "our team";
+const TOKEN = /^[A-Za-z0-9_-]{24}$/;
+/** An interview in one of these is over: its link stops working. */
+const OVER = ["Completed", "Cancelled", "No Show"];
+
+const FOOTER =
+  "This is an automated, system-generated email. Please do not reply to it. If you want any clarification or want to talk more, write to hr@ecultify.com.";
+/** What every candidate is told before the interview. ponytail: one text for all; make it a setting when HR wants to edit it. */
+export const INSTRUCTIONS = [
+  "Before the interview:",
+  "1. Join from a laptop with a working camera and microphone.",
+  "2. Sit somewhere quiet, with a steady internet connection.",
+  "3. Keep your resume, and your portfolio if you have one, open to share.",
+  "4. Join 5 minutes early. If you cannot make it, open your booking link and pick another time.",
+].join("\n");
+
+/* ── Slots: when someone takes interviews ───────────────────── */
+
+/** Whose slots the caller may see and set: their own, and anyone's for HR and super admins. Null when not allowed. */
+async function slotsTarget(ctx: QueryCtx, raw: string | undefined) {
+  const meId = await getAuthUserId(ctx);
+  const me = meId ? await ctx.db.get(meId) : null;
+  if (!me) return null;
+  const hr = me.isHR === true || me.isSuperAdmin === true;
+  if (!raw || raw === me._id) return { me, hr, user: me };
+  const id = hr ? ctx.db.normalizeId("users", raw) : null;
+  const user = id ? await ctx.db.get(id) : null;
+  if (!user || user.role === "client" || user.isReviewer === true) return null;
+  return { me, hr, user };
+}
+
+const calendarOf = (ctx: QueryCtx, userId: Id<"users">) =>
+  ctx.db.query("echoCalendars").withIndex("by_user", (q) => q.eq("userId", userId)).first();
+const slotsOf = (ctx: QueryCtx, userId: Id<"users">) =>
+  ctx.db.query("interviewSlots").withIndex("by_user", (q) => q.eq("userId", userId)).first();
+
+export const slots = query({
+  args: { userId: v.optional(v.string()) },
+  handler: async (ctx, { userId }) => {
+    const t = await slotsTarget(ctx, userId);
+    if (!t) return null;
+    const [row, calendar] = await Promise.all([slotsOf(ctx, t.user._id), calendarOf(ctx, t.user._id)]);
+    const people = t.hr
+      ? (await ctx.db.query("users").collect())
+          .filter((u) => u.role !== "client" && u.isReviewer !== true)
+          .map((u) => ({ _id: u._id, name: u.name ?? u.email ?? "Unnamed" }))
+          .sort((a, b) => a.name.localeCompare(b.name))
+      : null;
+    return {
+      userId: t.user._id,
+      name: t.user.name ?? t.user.email ?? "Unnamed",
+      self: t.user._id === t.me._id,
+      windows: row?.windows ?? [],
+      minutes: row?.minutes ?? 30,
+      calendar: !calendar ? ("none" as const) : canWriteCalendar(calendar.scope) ? ("write" as const) : ("read" as const),
+      people,
+    };
+  },
+});
+
+export const saveSlots = mutation({
+  args: {
+    userId: v.optional(v.string()),
+    windows: v.array(v.object({ day: v.number(), start: v.string(), end: v.string() })),
+    minutes: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const t = await slotsTarget(ctx, args.userId);
+    if (!t) throw new Error("Not authorized");
+    const clean = cleanSlots(args.windows, args.minutes);
+    // Booking makes the event on their calendar: no free times without it.
+    if (clean.windows.length && !canWriteCalendar((await calendarOf(ctx, t.user._id))?.scope)) {
+      throw new Error(
+        t.user._id === t.me._id
+          ? "Connect Google Calendar first, so bookings go on your calendar"
+          : `${firstName(t.user.name)} has to connect Google Calendar from their profile first`
+      );
+    }
+    const row = await slotsOf(ctx, t.user._id);
+    if (row) await ctx.db.patch(row._id, { ...clean, updatedAt: Date.now() });
+    else await ctx.db.insert("interviewSlots", { userId: t.user._id, ...clean, updatedAt: Date.now() });
+  },
+});
+
+/** Whether a link to book them would offer anything: free times set, and a calendar bookings can go on. */
+async function bookable(ctx: QueryCtx, userId: Id<"users">) {
+  const row = await slotsOf(ctx, userId);
+  return !!row?.windows.length && canWriteCalendar((await calendarOf(ctx, userId))?.scope);
+}
+
+/** The interviewers a booking link can be sent for, for whoever schedules interviews. */
+export const bookableInterviewers = query({
+  args: {},
+  handler: async (ctx) => {
+    if (!(await recruitAccess(ctx))) return [];
+    const out: Id<"users">[] = [];
+    for (const row of await ctx.db.query("interviewSlots").collect()) {
+      if (await bookable(ctx, row.userId)) out.push(row.userId);
+    }
+    return out;
+  },
+});
+
+/* ── Inviting a candidate ───────────────────────────────────── */
+
+/** The candidate's email: from their application, else what HR typed under Contact. */
+async function emailOf(ctx: QueryCtx, candidate: Doc<"hrRecords">) {
+  const applicantId = ctx.db.normalizeId("recruitCandidates", text(candidate.fields, "applicantId"));
+  const applied = applicantId ? (await ctx.db.get(applicantId))?.email?.trim() : "";
+  if (applied) return applied;
+  const typed = text(candidate.fields, "contact").match(/[^\s<>,;]+@[^\s<>,;]+\.[a-z]{2,}/i);
+  return typed?.[0] ?? "";
+}
+
+/** The position a candidate is for, by name, and its website id (for the email log). */
+async function positionOf(ctx: QueryCtx, candidate: Doc<"hrRecords">) {
+  const roundId = ctx.db.normalizeId("hrRecords", text(candidate.fields, "reqId"));
+  const round = roundId ? await ctx.db.get(roundId) : null;
+  const job = Number(round ? text(round.fields, "job") : text(candidate.fields, "job")) || undefined;
+  const jobRow = job
+    ? await ctx.db
+        .query("recruitJobs")
+        .withIndex("by_source", (q) => q.eq("sourceId", job))
+        .first()
+    : null;
+  const name = (round && text(round.fields, "role")) || jobRow?.name || text(candidate.fields, "roleOriginal") || "the role";
+  return { name, jobSourceId: jobRow ? job : undefined, jobName: jobRow?.name ?? name };
+}
+
+/**
+ * HR (or whoever hires for the position) sends a candidate a link to book an
+ * interview with this interviewer. The token is made here, in an action, so it
+ * comes from real randomness: 144 bits from crypto.getRandomValues.
+ */
+export const invite = action({
+  args: { candidateId: v.id("hrRecords"), interviewerId: v.id("users"), round: v.string() },
+  handler: async (ctx, args): Promise<{ email: string }> => {
+    const bytes = crypto.getRandomValues(new Uint8Array(18));
+    const token = btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_");
+    // Auth carries over to the mutation, which does every check.
+    return await ctx.runMutation(internal.booking._invite, { ...args, token });
+  },
+});
+
+export const _invite = internalMutation({
+  args: { candidateId: v.id("hrRecords"), interviewerId: v.id("users"), round: v.string(), token: v.string() },
+  handler: async (ctx, { candidateId, interviewerId, round: rawRound, token }): Promise<{ email: string }> => {
+    const access = await recruitAccess(ctx);
+    if (!access) throw new Error("Recruitment is HR only");
+    if (!process.env.SITE_URL) throw new Error("Booking links are not set up on the server yet");
+    const candidate = await myCandidate(ctx, candidateId, access);
+    if (!candidate || standing(candidate.fields) !== "Active") throw new Error("Candidate not found, or no longer in the running");
+    const interviewer = await ctx.db.get(interviewerId);
+    if (!interviewer || interviewer.role === "client" || interviewer.isReviewer === true) throw new Error("Interviewer: pick a team member");
+    if (!(await bookable(ctx, interviewerId))) {
+      throw new Error(`${firstName(interviewer.name)} has not set interview slots yet. Pick a date and time instead.`);
+    }
+    if (!(await emailOf(ctx, candidate))) throw new Error("This candidate has no email address. Add it under Contact / email first.");
+    // Checked now as the interview row will be, so booking cannot fail on it later.
+    const round = text(cleanFields("interviews", { candidateId, interviewer: interviewerId, round: rawRound }), "round");
+    const now = Date.now();
+    const theirs = await ctx.db
+      .query("bookingInvites")
+      .withIndex("by_candidate", (q) => q.eq("candidateId", candidateId))
+      .collect();
+    // Booked already for this round: the candidate changes it from the link they have.
+    for (const i of theirs.filter((i) => i.round === round && i.interviewId)) {
+      const row = await ctx.db.get(i.interviewId!);
+      if (row && !OVER.includes(text(row.fields, "status")) && !row.fields.feedbackReceived && i.start) {
+        throw new Error(`Already booked for ${whenIst(i.start)}. They can change the time from the link they have.`);
+      }
+    }
+    // Sent before and not booked: the same link again, with this interviewer and a fresh 14 days.
+    const open = theirs.find((i) => i.round === round && !i.interviewId);
+    const fresh = { interviewerId, createdBy: access.user._id, createdAt: now, expiresAt: now + HORIZON_DAYS * DAY };
+    let inviteId: Id<"bookingInvites">;
+    if (open) {
+      inviteId = open._id;
+      await ctx.db.patch(open._id, fresh);
+    } else {
+      if (!TOKEN.test(token)) throw new Error("Could not make the link");
+      inviteId = await ctx.db.insert("bookingInvites", { token, candidateId, round, ...fresh });
+    }
+    await ctx.scheduler.runAfter(0, internal.booking.sendEmail, { inviteId, kind: "invite" });
+    return { email: await emailOf(ctx, candidate) };
+  },
+});
+
+/* ── The public page ────────────────────────────────────────── */
+
+/** Planned interviews of this interviewer in the tracker, as busy times. Booked ones are as long as their slot, others 45 minutes. */
+async function trackerBusy(ctx: QueryCtx, interviewerId: Id<"users">, except?: Id<"hrRecords">): Promise<Span[]> {
+  // ponytail: reads every booking of theirs and every interview row; index interviews by interviewer past a few thousand.
+  const lengths = new Map<string, number>();
+  for (const i of await ctx.db.query("bookingInvites").withIndex("by_interviewer", (q) => q.eq("interviewerId", interviewerId)).collect()) {
+    if (i.interviewId) lengths.set(i.interviewId, i.minutes ?? 45);
+  }
+  const since = istDate(Date.now() - DAY);
+  return (await ctx.db.query("hrRecords").withIndex("by_tracker", (q) => q.eq("tracker", "interviews")).collect())
+    .filter(
+      (r) =>
+        r._id !== except &&
+        r.fields.interviewer === interviewerId &&
+        text(r.fields, "status") === "Planned" &&
+        /^\d\d:\d\d$/.test(text(r.fields, "time")) &&
+        text(r.fields, "date") >= since
+    )
+    .map((r) => {
+      const start = fromIst(text(r.fields, "date"), text(r.fields, "time"));
+      return { start, end: start + (lengths.get(r._id) ?? 45) * 60_000 };
+    });
+}
+
+/** Everything about a link, or why it no longer works. Shared by the page and the booking itself. */
+async function stateOf(ctx: QueryCtx, token: string) {
+  if (!TOKEN.test(token)) return null;
+  const invite = await ctx.db
+    .query("bookingInvites")
+    .withIndex("by_token", (q) => q.eq("token", token))
+    .unique();
+  if (!invite || invite.expiresAt < Date.now()) return null;
+  const candidate = await ctx.db.get(invite.candidateId);
+  if (!candidate || standing(candidate.fields) !== "Active") return null;
+  const row = invite.interviewId ? await ctx.db.get(invite.interviewId) : null;
+  // Booked, and the interview has since happened, been called off or deleted.
+  if (invite.interviewId && (!row || OVER.includes(text(row.fields, "status")) || row.fields.feedbackReceived)) return null;
+  const [slots, calendar, interviewer] = await Promise.all([
+    slotsOf(ctx, invite.interviewerId),
+    calendarOf(ctx, invite.interviewerId),
+    ctx.db.get(invite.interviewerId),
+  ]);
+  // The booked time is what the row says now: HR may have moved it by hand.
+  const booked =
+    row && text(row.fields, "status") === "Planned" && /^\d\d:\d\d$/.test(text(row.fields, "time"))
+      ? fromIst(text(row.fields, "date"), text(row.fields, "time"))
+      : null;
+  return {
+    invite,
+    row,
+    booked,
+    windows: slots?.windows ?? [],
+    minutes: slots?.minutes ?? 30,
+    sealed: calendar?.refreshTokenEnc ?? null,
+    interviewer: firstName(interviewer?.name),
+    position: (await positionOf(ctx, candidate)).name,
+    busy: await trackerBusy(ctx, invite.interviewerId, row?._id),
+  };
+}
+
+export const _state = internalQuery({
+  args: { token: v.string() },
+  handler: async (ctx, { token }) => {
+    const s = await stateOf(ctx, token);
+    // Said before the calendar is read, so the page shows it; _book checks it again.
+    const refused = s?.row ? changeRefused(s.invite.changes, s.invite.changedAt, Date.now()) : "";
+    return s && { windows: s.windows, minutes: s.minutes, sealed: s.sealed, busy: s.busy, booked: s.booked, interviewer: s.interviewer, position: s.position, refused };
+  },
+});
+
+/** Busy times on the interviewer's Google Calendar from now to the horizon, or null when it cannot be read. */
+async function googleBusy(sealed: string | null, now: number): Promise<Span[] | null> {
+  const secret = process.env.ECHO_LINK_SECRET;
+  if (!sealed || !secret) return null;
+  const refresh = await unseal(sealed, secret).catch(() => null);
+  if (!refresh) return null;
+  // ponytail: one page of up to 2500 events covers 14 days of anyone's calendar.
+  const got = await calendarEvents<GoogleEvent>(refresh, { timeMin: now, timeMax: now + (HORIZON_DAYS + 1) * DAY }, { maxResults: "2500" });
+  return got.status === "ok" ? got.items.map(busyOf).filter((s): s is Span => !!s) : null;
+}
+
+type Page =
+  | { state: "closed" }
+  | { state: "open"; position: string; interviewer: string; minutes: number; booked: number | null; slots: number[]; problem: boolean };
+
+/** What the booking page shows. Only this: no emails, no ids, nothing about anyone else. */
+export const open = action({
+  args: { token: v.string() },
+  handler: async (ctx, { token }): Promise<Page> => {
+    const s = await ctx.runQuery(internal.booking._state, { token });
+    if (!s) return { state: "closed" };
+    const now = Date.now();
+    const google = await googleBusy(s.sealed, now);
+    return {
+      state: "open",
+      position: s.position,
+      interviewer: s.interviewer,
+      minutes: s.minutes,
+      booked: s.booked,
+      // Not checked against their calendar, nothing is offered.
+      slots: google ? freeSlots({ windows: s.windows, minutes: s.minutes, busy: [...s.busy, ...google], now }) : [],
+      problem: !google,
+    };
+  },
+});
+
+const CLOSED = "This link no longer works. Write to hr@ecultify.com if you need help.";
+const TAKEN = "That time is no longer free. Please pick another.";
+
+/** The candidate picks a slot. Checked against their calendar here, and against everything else again in the mutation. */
+export const book = action({
+  args: { token: v.string(), start: v.number() },
+  handler: async (ctx, { token, start }): Promise<{ ok: boolean; reason?: string }> => {
+    const s = await ctx.runQuery(internal.booking._state, { token });
+    if (!s) return { ok: false, reason: CLOSED };
+    if (start === s.booked) return { ok: true };
+    if (s.refused) return { ok: false, reason: s.refused };
+    const now = Date.now();
+    const google = await googleBusy(s.sealed, now);
+    if (!google) return { ok: false, reason: "We could not check the interviewer's calendar just now. Please try again in a few minutes." };
+    if (!freeSlots({ windows: s.windows, minutes: s.minutes, busy: [...s.busy, ...google], now }).includes(start)) return { ok: false, reason: TAKEN };
+    return await ctx.runMutation(internal.booking._book, { token, start });
+  },
+});
+
+export const _book = internalMutation({
+  args: { token: v.string(), start: v.number() },
+  handler: async (ctx, { token, start }): Promise<{ ok: boolean; reason?: string }> => {
+    const s = await stateOf(ctx, token);
+    if (!s) return { ok: false, reason: CLOSED };
+    if (start === s.booked) return { ok: true };
+    const now = Date.now();
+    const { invite, row } = s;
+    // A change of a booked time: each one tells the interviewer, moves their event and sends emails, so a few, spaced out.
+    const refused = row ? changeRefused(invite.changes, invite.changedAt, now) : "";
+    if (refused) return { ok: false, reason: refused };
+    // Again, inside the one transaction: the windows, the notice, and nobody else booked into it meanwhile.
+    if (!freeSlots({ windows: s.windows, minutes: s.minutes, busy: s.busy, now }).includes(start)) return { ok: false, reason: TAKEN };
+    const at = { date: istDate(start), time: istTime(start) };
+    let interviewId: Id<"hrRecords">;
+    if (row) {
+      const after = {
+        ...row.fields,
+        ...at,
+        status: "Planned",
+        mode: "Google Meet",
+        feedbackDue: istDate(start + DAY),
+        lastUpdate: today(),
+      };
+      await ctx.db.patch(row._id, { fields: after, updatedAt: now });
+      await tellInterviewer(ctx, row._id, row.fields, after, invite.createdBy, false);
+      interviewId = row._id;
+    } else {
+      // The same row HR's own Schedule makes: the interviewer is told in the app and sees it on their dashboard.
+      interviewId = await addInterview(
+        ctx,
+        { candidateId: invite.candidateId, round: invite.round || null, interviewer: invite.interviewerId, mode: "Google Meet", ...at },
+        invite.createdBy,
+        false
+      );
+    }
+    const seq = (invite.changes ?? 0) + (row ? 1 : 0);
+    await ctx.db.patch(invite._id, {
+      interviewId,
+      start,
+      minutes: s.minutes,
+      // The link keeps working up to the interview, for the reminders and for changing it.
+      expiresAt: Math.max(invite.expiresAt, start),
+      ...(row ? { changes: seq, changedAt: now } : {}),
+    });
+    // The calendar event and Meet link, then the interviewer's invite and the candidate's confirmation.
+    await ctx.scheduler.runAfter(0, internal.booking.afterBooking, { inviteId: invite._id, start, changed: !!row });
+    // Each reminder checks this booking (time and change count, so A to B to A sends one set) still stands before it goes.
+    if (start - DAY > now) await ctx.scheduler.runAt(start - DAY, internal.booking.sendEmail, { inviteId: invite._id, kind: "day", start, seq });
+    await ctx.scheduler.runAt(start - 30 * 60_000, internal.booking.sendEmail, { inviteId: invite._id, kind: "soon", start, seq });
+    return { ok: true };
+  },
+});
+
+/* ── After booking: Google Calendar and the emails ──────────── */
+
+export const _context = internalQuery({
+  args: { inviteId: v.id("bookingInvites") },
+  handler: async (ctx, { inviteId }) => {
+    const invite = await ctx.db.get(inviteId);
+    const candidate = invite ? await ctx.db.get(invite.candidateId) : null;
+    if (!invite || !candidate) return null;
+    const row = invite.interviewId ? await ctx.db.get(invite.interviewId) : null;
+    const [interviewer, calendar, slots, position] = await Promise.all([
+      ctx.db.get(invite.interviewerId),
+      calendarOf(ctx, invite.interviewerId),
+      slotsOf(ctx, invite.interviewerId),
+      positionOf(ctx, candidate),
+    ]);
+    return {
+      invite,
+      interviewId: row?._id ?? null,
+      // Still on, at the time it was booked for.
+      standing:
+        !!row &&
+        invite.start !== undefined &&
+        text(row.fields, "status") === "Planned" &&
+        text(row.fields, "date") === istDate(invite.start) &&
+        text(row.fields, "time") === istTime(invite.start),
+      // Only a real Meet address goes into emails and the .ics, whatever was typed on the row.
+      meetLink: row ? isMeet(text(row.fields, "meetLink")) : "",
+      to: { email: await emailOf(ctx, candidate), name: text(candidate.fields, "name") || "there" },
+      interviewer: firstName(interviewer?.name),
+      sealed: calendar && canWriteCalendar(calendar.scope) ? calendar.refreshTokenEnc : null,
+      minutes: invite.minutes ?? slots?.minutes ?? 30,
+      position,
+      link: `${process.env.SITE_URL}/book/${invite.token}`,
+    };
+  },
+});
+
+type Context = NonNullable<Awaited<ReturnType<typeof contextOf>>>;
+const contextOf = (ctx: ActionCtx, inviteId: Id<"bookingInvites">) => ctx.runQuery(internal.booking._context, { inviteId });
+
+type GoogleMade = { id?: string; hangoutLink?: string; conferenceData?: { entryPoints?: { entryPointType?: string; uri?: string }[] } };
+const isMeet = (url: string | undefined) => (url && /^https:\/\/meet\.google\.com\/[a-z0-9-]+$/i.test(url) ? url : "");
+
+export const afterBooking = internalAction({
+  args: { inviteId: v.id("bookingInvites"), start: v.number(), changed: v.boolean() },
+  handler: async (ctx, { inviteId, start, changed }): Promise<void> => {
+    const c = await contextOf(ctx, inviteId);
+    // Moved again since: that booking's own run does this.
+    if (!c || c.invite.start !== start || !c.standing || !c.interviewId) return;
+    let { meetLink } = c;
+    let eventId = c.invite.eventId;
+    let problem = "";
+    const secret = process.env.ECHO_LINK_SECRET;
+    const refresh = c.sealed && secret ? await unseal(c.sealed, secret).catch(() => null) : null;
+    if (!refresh) problem = "the interviewer's Google Calendar is not connected for booking";
+    else {
+      const when = (ms: number) => ({ dateTime: `${istDate(ms)}T${istTime(ms)}:00+05:30`, timeZone: "Asia/Kolkata" });
+      const times = { start: when(start), end: when(start + c.minutes * 60_000) };
+      // sendUpdates=none: the candidate's invite is our own email, with its .ics.
+      const got = eventId
+        ? await calendarCall<GoogleMade>(refresh, `events/${encodeURIComponent(eventId)}?conferenceDataVersion=1&sendUpdates=none`, { method: "PATCH", body: times })
+        : await calendarCall<GoogleMade>(refresh, "events?conferenceDataVersion=1&sendUpdates=none", {
+            method: "POST",
+            body: {
+              ...times,
+              summary: `Interview: ${c.to.name} for ${c.position.name}`,
+              description: [c.invite.round, "Booked by the candidate from the Ecultify booking page."].filter(Boolean).join("\n"),
+              attendees: [{ email: c.to.email, displayName: c.to.name }],
+              conferenceData: { createRequest: { requestId: `${inviteId}-${start}`, conferenceSolutionKey: { type: "hangoutsMeet" } } },
+            },
+          });
+      if (got.status === "ok") {
+        eventId = got.data.id ?? eventId;
+        meetLink = isMeet(got.data.hangoutLink) || isMeet(got.data.conferenceData?.entryPoints?.find((p) => p.entryPointType === "video")?.uri) || meetLink;
+        if (!meetLink) problem = "Google made the calendar event but gave no Meet link";
+      } else {
+        problem = got.status === "reconnect" ? "the interviewer has to reconnect Google Calendar" : "Google Calendar did not answer";
+      }
+    }
+    await ctx.runMutation(internal.booking._afterGoogle, { inviteId, start, eventId, meetLink, problem });
+    // The interviewer's invite (their Zoho calendar), now with the Meet link.
+    await ctx.scheduler.runAfter(0, internal.hrOps.sendInterviewInvite, { id: c.interviewId });
+    await send(ctx, { ...c, meetLink }, changed ? "changed" : "booked", start);
+  },
+});
+
+/** The booking stands as it was made: the Meet link goes on the row, and a Google problem is written there for HR. */
+export const _afterGoogle = internalMutation({
+  args: { inviteId: v.id("bookingInvites"), start: v.number(), eventId: v.optional(v.string()), meetLink: v.string(), problem: v.string() },
+  handler: async (ctx, { inviteId, start, eventId, meetLink, problem }) => {
+    const invite = await ctx.db.get(inviteId);
+    if (!invite || invite.start !== start || !invite.interviewId) return;
+    if (eventId) await ctx.db.patch(inviteId, { eventId });
+    const row = await ctx.db.get(invite.interviewId);
+    if (!row) return;
+    const notes = text(row.fields, "notes");
+    const said = problem ? `Booking: no Meet link was made (${problem}). Add one under Meet link and tell the candidate.` : "";
+    await ctx.db.patch(row._id, {
+      fields: {
+        ...row.fields,
+        ...(meetLink ? { meetLink } : {}),
+        ...(said ? { notes: (notes ? `${notes}\n${said}` : said).slice(-5000) } : {}),
+      },
+      updatedAt: Date.now(),
+    });
+  },
+});
+
+type Kind = "invite" | "booked" | "changed" | "day" | "soon";
+
+/** The invitation, and the two reminders: each re-checks before it goes. */
+export const sendEmail = internalAction({
+  args: {
+    inviteId: v.id("bookingInvites"),
+    kind: v.union(v.literal("invite"), v.literal("day"), v.literal("soon")),
+    start: v.optional(v.number()),
+    /** A reminder's booking: the invite's change count when it was made. */
+    seq: v.optional(v.number()),
+  },
+  handler: async (ctx, { inviteId, kind, start, seq }): Promise<void> => {
+    const c = await contextOf(ctx, inviteId);
+    if (!c) return;
+    // Invited, and booked before this went: the confirmation says it all.
+    if (kind === "invite" ? !!c.invite.interviewId : !(c.standing && c.invite.start === start && (c.invite.changes ?? 0) === (seq ?? 0))) return;
+    await send(ctx, c, kind, start ?? 0);
+  },
+});
+
+const TEMPLATE: Record<Kind, string> = {
+  invite: "Interview: invitation to book",
+  booked: "Interview: booking confirmed",
+  changed: "Interview: time changed",
+  day: "Interview: reminder a day before",
+  soon: "Interview: reminder 30 minutes before",
+};
+
+/** One email to the candidate through ZeptoMail, logged where Email activity reads it. */
+async function send(ctx: ActionCtx, c: Context, kind: Kind, start: number) {
+  const token = process.env.ZEPTO_API_TOKEN;
+  // The two reminders come from the recruitment address; the invitation and the booking itself from the meetings one.
+  const from =
+    kind === "day" || kind === "soon"
+      ? (process.env.RECRUIT_FROM_EMAIL ?? "recruitment@ecultify.com")
+      : (process.env.MEET_FROM_EMAIL ?? "meet.bot@ecultify.com");
+  if (!c.to.email) return;
+  const position = c.position.name;
+  const round = c.invite.round ? ` (${c.invite.round})` : "";
+  const when = `${whenIst(start)} (India time)`;
+  const join = c.meetLink ? `Join on Google Meet: ${c.meetLink}` : "The Google Meet link will be sent to you before the interview.";
+  const [subject, ...lines] = {
+    invite: [
+      `Book your interview for ${position}`,
+      `Thank you for applying for ${position} at Ecultify. We would like to invite you to an interview${round} with ${c.interviewer}.`,
+      `Please pick a time that suits you here:\n${c.link}`,
+      `The interview is on Google Meet and takes about ${c.minutes} minutes. The link works for 14 days, and you can open it again to change the time.`,
+    ],
+    booked: [
+      `Interview booked: ${whenIst(start)}`,
+      `Your interview for ${position}${round} with ${c.interviewer} is booked for ${when}. It takes about ${c.minutes} minutes.`,
+      join,
+      INSTRUCTIONS,
+      `To change the time, open your booking link:\n${c.link}`,
+      "The attached invite adds it to your calendar.",
+    ],
+    changed: [
+      `Interview time changed: ${whenIst(start)}`,
+      `Your interview for ${position}${round} with ${c.interviewer} is now on ${when}. It takes about ${c.minutes} minutes.`,
+      join,
+      INSTRUCTIONS,
+      `To change the time again, open your booking link:\n${c.link}`,
+      "The attached invite updates it in your calendar.",
+    ],
+    day: [
+      `Reminder: your interview is tomorrow at ${clockIst(start)}`,
+      `This is a reminder of your interview for ${position}${round} with ${c.interviewer} on ${when}.`,
+      join,
+      INSTRUCTIONS,
+      `If you cannot make it, pick another time here:\n${c.link}`,
+    ],
+    soon: [
+      "Your interview starts in 30 minutes",
+      `Your interview for ${position}${round} with ${c.interviewer} starts at ${when}.`,
+      join,
+    ],
+  }[kind];
+  const body = [`Hi ${firstName(c.to.name)},`, ...lines, "Regards,\nEcultify Recruitment", FOOTER].join("\n\n");
+  const ics =
+    kind === "booked" || kind === "changed"
+      ? icsInvite({
+          uid: `booking-${c.invite._id}@tasktracker.ecultify.com`,
+          sequence: Math.floor(Date.now() / 1000),
+          when: { start, minutes: c.minutes },
+          title: `Interview with Ecultify: ${position}`,
+          details: [join, INSTRUCTIONS, `Change the time: ${c.link}`].join("\n\n"),
+          location: c.meetLink || undefined,
+          organizer: { name: "Ecultify Recruitment", email: from },
+          attendee: { name: c.to.name, email: c.to.email },
+        })
+      : null;
+  let error = token ? "" : "ZEPTO_API_TOKEN is not configured";
+  if (token) {
+    try {
+      const res = await fetch("https://api.zeptomail.com/v1.1/email", {
+        method: "POST",
+        headers: { Authorization: token, "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({
+          from: { address: from, name: "Ecultify Recruitment" },
+          to: [{ email_address: { address: c.to.email, name: c.to.name } }],
+          subject,
+          textbody: body,
+          ...(ics ? { attachments: [icsAttachment(ics)] } : {}),
+        }),
+      });
+      if (!res.ok) error = `HTTP ${res.status} | ${(await res.text()).slice(0, 300)}`;
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    }
+  }
+  if (error) console.error("booking email failed", kind, error);
+  // Email activity lists sends by position; one with none is not logged.
+  if (c.position.jobSourceId === undefined) return;
+  await ctx.runMutation(internal.recruitment._logSend, {
+    jobSourceId: c.position.jobSourceId,
+    jobName: c.position.jobName,
+    contactEmail: c.to.email,
+    contactName: c.to.name,
+    templateName: TEMPLATE[kind],
+    smtpFrom: from,
+    status: error ? "failed" : "sent",
+    error,
+  });
+}

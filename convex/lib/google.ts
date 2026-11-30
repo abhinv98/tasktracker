@@ -20,33 +20,46 @@ export async function googleToken(params: Record<string, string>) {
   };
 }
 
+/** What the connect asks for: reading and writing events (interview booking makes them). */
+export const CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar.events";
+/** Whether a connection's granted scopes let us make events. Rows saved before the scope was kept have none: read only. */
+export const canWriteCalendar = (scope: string | undefined) => (scope ?? "").split(" ").includes(CALENDAR_SCOPE);
+
+type Answer<T> = { status: "ok"; data: T } | { status: "reconnect" } | { status: "failed" };
+
 /**
- * Events on a person's primary calendar between two moments, using their
+ * One call to the Calendar API on a person's primary calendar, using their
  * stored (already unsealed) refresh token. Three outcomes, because callers
- * must tell them apart: the events; `reconnect` when Google no longer accepts
- * the token (access withdrawn there); `failed` for anything passing.
+ * must tell them apart: Google's answer; `reconnect` when Google no longer
+ * accepts the token or it does not cover this (access withdrawn there, a box
+ * left unticked); `failed` for anything passing.
  */
+export async function calendarCall<T>(refreshToken: string, path: string, init: { method?: string; body?: unknown } = {}): Promise<Answer<T>> {
+  const token = await googleToken({ refresh_token: refreshToken, grant_type: "refresh_token" }).catch(() => null);
+  if (!token) return { status: "failed" };
+  if (!token.access_token) return { status: token.error === "invalid_grant" ? "reconnect" : "failed" };
+  const res = await fetch(`https://www.googleapis.com/calendar/v3/calendars/primary/${path}`, {
+    method: init.method ?? "GET",
+    headers: { Authorization: `Bearer ${token.access_token}`, ...(init.body ? { "Content-Type": "application/json" } : {}) },
+    ...(init.body ? { body: JSON.stringify(init.body) } : {}),
+  }).catch(() => null);
+  if (res?.status === 401 || res?.status === 403) return { status: "reconnect" };
+  if (!res?.ok) return { status: "failed" };
+  return { status: "ok", data: (await res.json()) as T };
+}
+
+/** Events on a person's primary calendar between two moments (see calendarCall for the outcomes). */
 export async function calendarEvents<E>(
   refreshToken: string,
   range: { timeMin: number; timeMax: number },
   extra: Record<string, string> = {}
 ): Promise<{ status: "ok"; items: E[] } | { status: "reconnect" } | { status: "failed" }> {
-  const token = await googleToken({ refresh_token: refreshToken, grant_type: "refresh_token" }).catch(() => null);
-  if (!token) return { status: "failed" };
-  if (!token.access_token) return { status: token.error === "invalid_grant" ? "reconnect" : "failed" };
   const params = new URLSearchParams({
     timeMin: new Date(range.timeMin).toISOString(),
     timeMax: new Date(range.timeMax).toISOString(),
     singleEvents: "true",
     ...extra,
   });
-  const res = await fetch(`https://www.googleapis.com/calendar/v3/calendars/primary/events?${params}`, {
-    headers: { Authorization: `Bearer ${token.access_token}` },
-  }).catch(() => null);
-  // 401/403: the stored access does not cover calendar events (the calendar box was left
-  // unticked on Google's screen, or access was withdrawn). Connecting again is the only fix.
-  if (res?.status === 401 || res?.status === 403) return { status: "reconnect" };
-  if (!res?.ok) return { status: "failed" };
-  const { items = [] } = (await res.json()) as { items?: E[] };
-  return { status: "ok", items };
+  const got = await calendarCall<{ items?: E[] }>(refreshToken, `events?${params}`);
+  return got.status === "ok" ? { status: "ok", items: got.data.items ?? [] } : got;
 }

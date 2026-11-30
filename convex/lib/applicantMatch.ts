@@ -10,3 +10,12 @@ export function matches(a: { name: string; email: string; number: string; positi
   const typed = search.replace(/[\s+()-]/g, "");
   return /^\d{3,}$/.test(typed) && a.number.replace(/\D/g, "").includes(typed);
 }
+
+/** Applied between two days ("YYYY-MM-DD", India time, either side open). Undated legacy imports only with no days at all.
+ *  MUST match inRange in src/components/recruitment/DateRange.tsx, which the lists filter by. */
+export function appliedIn(createdAt: number | null | undefined, from = "", to = ""): boolean {
+  if (!from && !to) return true;
+  if (createdAt == null) return false;
+  const day = new Date(createdAt + 330 * 60_000).toISOString().slice(0, 10);
+  return (!from || day >= from) && (!to || day <= to);
+}

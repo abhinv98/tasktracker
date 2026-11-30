@@ -153,6 +153,25 @@ export function subjectFromEditor(html: string): string {
 export const subjectPreview = (subject: string, values: FieldValues) =>
   subject.replace(FIELD, (full, key: string) => valueOf(values, key) ?? full);
 
+/** A filled-in body as plain text, to edit in a plain message box: a line per
+ *  paragraph, "- " per list item, and a link's address after its words. */
+export function plainText(html: string): string {
+  const walk = (node: Node): string => {
+    if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? "";
+    if (!(node instanceof Element)) return "";
+    if (node.tagName === "BR") return "\n";
+    const inner = [...node.childNodes].map(walk).join("");
+    if (node.tagName === "P") return `${inner}\n`;
+    if (node.tagName === "LI") return `- ${inner}\n`;
+    if (node.tagName !== "A") return inner;
+    const href = (node.getAttribute("href") ?? "").replace(/^mailto:/, "");
+    return href && !inner.includes(href) ? `${inner} (${href})` : inner;
+  };
+  return walk(new DOMParser().parseFromString(clean(html, escape), "text/html").body)
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 /** The first words of a body, as plain text, for a list. Fields show as [their name]. */
 export function excerpt(html: string): string {
   const doc = new DOMParser().parseFromString(clean(html, escape).replace(/<(br|\/p|\/li)[^>]*>/g, " $&"), "text/html");
