@@ -3,7 +3,7 @@
 import { useAction, useMutation, useQuery } from "convex/react";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { CalendarPlus, Check, ChevronLeft, ChevronRight, Copy, Plus, Video, X } from "lucide-react";
+import { CalendarPlus, Check, ChevronLeft, ChevronRight, Copy, Plus, Trash2, Users, Video, X } from "lucide-react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { Button, PageHeader, useToast } from "@/components/ui";
@@ -172,7 +172,7 @@ export default function CalendarPage() {
 
       {next && (
         <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-[var(--border)] bg-white px-4 py-3">
-          <span className="h-9 w-1 shrink-0 rounded-full" style={{ background: next.color }} aria-hidden />
+          <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: next.color }} aria-hidden />
           <div className="min-w-0 flex-1">
             <p className="text-[12px] font-medium text-[var(--text-muted)]">Up next · {until(next.start, next.minutes, now)}</p>
             <p className="truncate text-[15px] font-semibold text-[var(--text-primary)]">{next.title}</p>
@@ -213,7 +213,7 @@ export default function CalendarPage() {
                   {todays.map((it) => (
                     <li key={it.key}>
                       <Entry it={it} onOpen={setOpen} className="flex min-h-11 w-full items-center gap-3 px-3 py-2 text-left hover:bg-[var(--bg-hover)]">
-                        <span className="h-8 w-1 shrink-0 rounded-full" style={{ background: it.color }} />
+                        <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: it.color }} />
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-[13px] font-medium text-[var(--text-primary)]">{it.title}</span>
                           <span className="block truncate text-[12px] text-[var(--text-muted)]">
@@ -287,9 +287,12 @@ export default function CalendarPage() {
                       it={it}
                       onOpen={setOpen}
                       className="absolute inset-x-1 overflow-hidden rounded-md border border-black/5 bg-white px-2 py-1 text-left shadow-sm hover:shadow focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-admin)]"
-                      style={{ top, height: Math.max(26, (it.minutes / 60) * HOUR - 2), borderLeft: `3px solid ${it.color}` }}
+                      style={{ top, height: Math.max(26, (it.minutes / 60) * HOUR - 2) }}
                     >
-                      <span className="block truncate text-[12px] font-medium leading-4 text-[var(--text-primary)]">{it.title}</span>
+                      <span className="flex items-center gap-1.5 text-[12px] font-medium leading-4 text-[var(--text-primary)]">
+                        <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: it.color }} aria-hidden />
+                        <span className="truncate">{it.title}</span>
+                      </span>
                       {it.minutes >= 45 && (
                         <span className="block truncate text-[11px] leading-4 text-[var(--text-muted)]">
                           {clock(it.start)} · {it.sub}
@@ -515,7 +518,9 @@ function MeetingForm({ draft: first, onClose, onSaved }: { draft: Draft; onClose
 
 function MeetingCard({ m, onClose, onEdit }: { m: Meeting; onClose: () => void; onEdit: () => void }) {
   const cancel = useMutation(api.meet.cancel);
+  const remove = useMutation(api.meet.remove);
   const { toast } = useToast();
+  const came = m.came.team.length + m.came.guests.length;
   const [copied, setCopied] = useState(false);
   const link = typeof window === "undefined" ? "" : `${window.location.origin}/meet/${m.code}`;
   const people = [...m.guests.map((g) => (g.email ? `${g.name} (${g.email})` : g.name))];
@@ -528,6 +533,18 @@ function MeetingCard({ m, onClose, onEdit }: { m: Meeting; onClose: () => void; 
       size="md"
       footer={
         <>
+          {m.mine && m.status !== "live" && (
+            <Button
+              variant="secondary"
+              onClick={async () => {
+                if (!window.confirm(m.status === "ended" ? "Delete this meeting from the calendar? Its notes stay under Meetings." : "Delete this meeting? Its link will stop working.")) return;
+                await remove({ code: m.code }).then(onClose, (e) => toast("error", errorText(e, "Could not delete it")));
+              }}
+            >
+              <Trash2 size={14} />
+              Delete
+            </Button>
+          )}
           {m.mine && m.status === "planned" && (
             <>
               <Button
@@ -567,7 +584,21 @@ function MeetingCard({ m, onClose, onEdit }: { m: Meeting; onClose: () => void; 
           <span>{m.mine ? "You are the host" : `Hosted by ${m.host}`}</span>
           <span>{m.lobby ? "Guests wait in the lobby" : "Guests come straight in"}</span>
         </p>
-        {people.length > 0 && <p className="text-[var(--text-secondary)]">Guests: {people.join(", ")}</p>}
+        {m.status === "planned" ? (
+          (m.invited.length > 0 || people.length > 0) && <p className="text-[var(--text-secondary)]">Invited: {[...m.invited, ...people].join(", ")}</p>
+        ) : (
+          <div className="rounded-lg border border-[var(--border-subtle)] px-3 py-2.5">
+            <p className="flex items-center gap-2 font-medium text-[var(--text-primary)]">
+              <Users size={14} aria-hidden />
+              {came === 0 ? "Nobody has come in yet" : `${came} ${came === 1 ? "person" : "people"} ${m.status === "live" ? "in the meeting so far" : "were in the meeting"}`}
+            </p>
+            {came > 0 && (
+              <p className="mt-1 text-[var(--text-secondary)]">
+                {[...m.came.team, ...m.came.guests.map((g) => `${g} (guest)`)].join(", ")}
+              </p>
+            )}
+          </div>
+        )}
 
         {m.status === "ended" ? (
           m.notes === "ready" && m.echoMeetingId ? (

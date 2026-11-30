@@ -126,6 +126,25 @@ export const cancel = mutation({
   },
 });
 
+/** Take a meeting off the calendar for good, with everything of its own. Its notes, once written, stay under Meetings. */
+export const remove = mutation({
+  args: { code: v.string() },
+  handler: async (ctx, { code }) => {
+    const me = await requireStaff(ctx);
+    const room = await roomBy(ctx, code);
+    if (!room || !runs(room, me)) throw new Error("Only its host can delete a meeting");
+    if (room.status === "live") throw new Error("It is on right now. End it first.");
+    for (const table of ["meetKnocks", "meetPoints"] as const) {
+      for (const row of await ctx.db.query(table).withIndex("by_room", (q) => q.eq("roomId", room._id)).collect()) await ctx.db.delete(row._id);
+    }
+    for (const p of await ctx.db.query("meetAudio").withIndex("by_room", (q) => q.eq("roomId", room._id)).collect()) {
+      await ctx.storage.delete(p.storageId);
+      await ctx.db.delete(p._id);
+    }
+    await ctx.db.delete(room._id);
+  },
+});
+
 /** My meetings between two moments, for the calendar: the ones I host or am invited to. */
 export const list = query({
   args: { from: v.number(), to: v.number() },
@@ -141,7 +160,17 @@ export const list = query({
       if (r.status === "cancelled" || (r.hostId !== me._id && !r.staffIds.includes(me._id))) continue;
       const brand = r.brandId ? await ctx.db.get(r.brandId) : null;
       const host = await ctx.db.get(r.hostId);
+      // Who came: the team members who walked in, and the guests who were let in.
+      const cameIn = (await Promise.all((r.joined ?? []).map((id) => ctx.db.get(id)))).map((u) => u?.name ?? "A teammate");
+      const letIn = (
+        await ctx.db
+          .query("meetKnocks")
+          .withIndex("by_room", (q) => q.eq("roomId", r._id).eq("status", "admitted"))
+          .collect()
+      ).map((k) => k.name);
       out.push({
+        came: { team: cameIn, guests: letIn },
+        invited: (await Promise.all(r.staffIds.map((id) => ctx.db.get(id)))).map((u) => u?.name ?? "A teammate"),
         code: r.code,
         title: r.title,
         startsAt: r.startsAt,
@@ -350,7 +379,7 @@ export const _seat = internalQuery({
     const r = await roomBy(ctx, code);
     if (!r || over(r)) return null;
     const me = await staffOf(ctx);
-    if (me) return { roomId: r._id, planned: r.status === "planned", identity: `u_${me._id}`, name: me.name ?? me.email ?? "Team", admin: runs(r, me) };
+    if (me) return { roomId: r._id, userId: me._id, identity: `u_${me._id}`, name: me.name ?? me.email ?? "Team", admin: runs(r, me) };
     const k = key
       ? await ctx.db
           .query("meetKnocks")
@@ -358,15 +387,21 @@ export const _seat = internalQuery({
           .unique()
       : null;
     if (!k || k.roomId !== r._id || k.status !== "admitted") return null;
-    return { roomId: r._id, planned: false, identity: `g_${k._id}`, name: k.name, admin: false };
+    return { roomId: r._id, userId: null, identity: `g_${k._id}`, name: k.name, admin: false };
   },
 });
 
-export const _live = internalMutation({
-  args: { roomId: v.id("meetRooms") },
-  handler: async (ctx, { roomId }) => {
+/** A team member walks in: they are noted as having come, and the first of them starts the meeting. */
+export const _joined = internalMutation({
+  args: { roomId: v.id("meetRooms"), userId: v.id("users") },
+  handler: async (ctx, { roomId, userId }) => {
     const r = await ctx.db.get(roomId);
-    if (r?.status === "planned") await ctx.db.patch(roomId, { status: "live", startedAt: Date.now() });
+    if (!r || over(r)) return;
+    const joined = r.joined ?? [];
+    await ctx.db.patch(roomId, {
+      ...(joined.includes(userId) ? {} : { joined: [...joined, userId] }),
+      ...(r.status === "planned" ? { status: "live" as const, startedAt: Date.now() } : {}),
+    });
   },
 });
 
@@ -381,7 +416,7 @@ export const seat = action({
     const s = await ctx.runQuery(internal.meet._seat, args);
     if (!s) return null;
     // The meeting starts when the first of the team walks in.
-    if (s.planned) await ctx.runMutation(internal.meet._live, { roomId: s.roomId });
+    if (s.userId) await ctx.runMutation(internal.meet._joined, { roomId: s.roomId, userId: s.userId });
     return { url, token: await seatToken({ apiKey, secret, room: args.code, identity: s.identity, name: s.name, admin: s.admin, now: Date.now() }) };
   },
 });
@@ -537,19 +572,36 @@ export const retryNotes = mutation({
 
 const NO_KEY = "No GEMINI_API_KEY is set on this backend, so the notes cannot be written yet.";
 
-/** One call to the model. Text out. */
-async function gemini(parts: unknown[], json = false): Promise<string> {
+// Which Gemini does what, chosen by trying both on Hindi and English mixed in one sentence with this
+// key (30 Nov 2026): 3.1 Pro kept the words, the names and the times right, so it writes the transcript;
+// 3.8 Flash is quick and wrote the same notes from a transcript, so it writes those.
+const TRANSCRIBER = () => process.env.GEMINI_MODEL ?? "gemini-3.1-pro-preview";
+const WRITER = () => process.env.GEMINI_NOTES_MODEL ?? "gemini-3.8-flash";
+/** The key in use is a Vertex AI one; an AI Studio key would want https://generativelanguage.googleapis.com/v1beta/models here. */
+const GEMINI_BASE = () => (process.env.GEMINI_BASE ?? "https://aiplatform.googleapis.com/v1/publishers/google/models").replace(/\/$/, "");
+
+/** One call to a model, text out. An empty or refused answer is asked for once more, from the other model. */
+async function gemini(parts: unknown[], model: string, json = false): Promise<string> {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error(NO_KEY);
-  const model = process.env.GEMINI_MODEL ?? "gemini-3.8-flash";
-  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-    method: "POST",
-    headers: { "x-goog-api-key": key, "Content-Type": "application/json" },
-    body: JSON.stringify({ contents: [{ parts }], ...(json ? { generationConfig: { responseMimeType: "application/json" } } : {}) }),
-  });
-  if (!res.ok) throw new Error(`The model answered ${res.status}: ${(await res.text()).slice(0, 200)}`);
-  const data = (await res.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
-  return (data.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? "").join("");
+  let problem = "";
+  for (const m of [model, model === WRITER() ? TRANSCRIBER() : WRITER()]) {
+    const res = await fetch(`${GEMINI_BASE()}/${m}:generateContent`, {
+      method: "POST",
+      headers: { "x-goog-api-key": key, "Content-Type": "application/json" },
+      body: JSON.stringify({ contents: [{ role: "user", parts }], ...(json ? { generationConfig: { responseMimeType: "application/json" } } : {}) }),
+    }).catch(() => null);
+    if (!res?.ok) {
+      problem = `The model answered ${res?.status ?? "nothing"}: ${res ? (await res.text()).slice(0, 160) : "no connection"}`;
+      continue;
+    }
+    const data = (await res.json()) as { candidates?: { finishReason?: string; content?: { parts?: { text?: string }[] } }[] };
+    const first = data.candidates?.[0];
+    // No candidate at all is a refusal or a hiccup, not silence: silence comes back as an empty answer that finished.
+    if (first) return (first.content?.parts ?? []).map((p) => p.text ?? "").join("");
+    problem = "The model gave no answer.";
+  }
+  throw new Error(problem);
 }
 
 function base64(buf: ArrayBuffer) {
@@ -594,10 +646,13 @@ export const transcribe = internalAction({
     if (!got || got.piece.text !== undefined || !process.env.GEMINI_API_KEY) return;
     const blob = await ctx.storage.get(got.piece.storageId);
     if (!blob) return;
-    const text = await gemini([
-      { text: transcribePrompt({ names: got.names, speakers: got.piece.speakers, offsetMs: Math.max(0, got.piece.startedAt - got.start) }) },
-      { inlineData: { mimeType: "audio/wav", data: base64(await blob.arrayBuffer()) } },
-    ]);
+    const text = await gemini(
+      [
+        { text: transcribePrompt({ names: got.names, speakers: got.piece.speakers, offsetMs: Math.max(0, got.piece.startedAt - got.start) }) },
+        { inlineData: { mimeType: "audio/wav", data: base64(await blob.arrayBuffer()) } },
+      ],
+      TRANSCRIBER()
+    );
     await ctx.runMutation(internal.meet._pieceText, { pieceId, text: text.trim() });
   },
 });
@@ -638,7 +693,7 @@ export const writeNotes = internalAction({
         .map((p) => p.text ?? "")
         .filter(Boolean)
         .join("\n");
-      const notes = transcript.trim() ? readNotes(await gemini([{ text: `${NOTES_PROMPT}\n\nTRANSCRIPT\n${transcript}` }], true)) : readNotes("");
+      const notes = transcript.trim() ? readNotes(await gemini([{ text: `${NOTES_PROMPT}\n\nTRANSCRIPT\n${transcript}` }], WRITER(), true)) : readNotes("");
       await ctx.runMutation(internal.meet._file, { roomId, transcript, notes });
     } catch (e) {
       const error = (e instanceof Error ? e.message : "The notes could not be written").slice(0, 300);

@@ -1544,6 +1544,8 @@ export default defineSchema({
     notes: v.optional(v.union(v.literal("writing"), v.literal("ready"), v.literal("failed"))),
     notesError: v.optional(v.string()),
     echoMeetingId: v.optional(v.id("echoMeetings")),
+    /** The team members who actually came in. */
+    joined: v.optional(v.array(v.id("users"))),
     /** The host's choice when ending: guests who were let in may read the transcript and what Echo heard. */
     shareNotes: v.optional(v.boolean()),
     /** How many of the notes' action items the team typed (they come first). Those are the team's own and never shown to guests. */

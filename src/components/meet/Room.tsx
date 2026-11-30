@@ -143,7 +143,7 @@ export function Room({ code, info }: { code: string; info: Info }) {
 
       <footer className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 border-t border-[var(--m-line)] bg-[var(--m-surface)] px-3 py-2.5">
         <div className="hidden min-w-0 items-center gap-4 md:flex">
-          <Clock startsAt={info.startedAt ?? info.startsAt} minutes={info.minutes} />
+          <Clock startsAt={info.startedAt ?? info.startsAt} />
           {/* Our own word that the screen is being shared, with the way to stop it: the browser's strip takes the
               browser's theme and can be very hard to read. */}
           {sharing && (
@@ -308,7 +308,7 @@ function Header({ code, info }: { code: string; info: Info }) {
         </p>
       </div>
       <div className="md:hidden">
-        <Clock startsAt={info.startedAt ?? info.startsAt} minutes={info.minutes} />
+        <Clock startsAt={info.startedAt ?? info.startsAt} />
       </div>
       {info.me && info.echo ? (
         <button
@@ -347,21 +347,18 @@ function Header({ code, info }: { code: string; info: Info }) {
   );
 }
 
-/** How long the meeting has run, against how long it was meant to. It turns warm once it runs over. */
-function Clock({ startsAt, minutes }: { startsAt: number; minutes: number }) {
+/** How long the meeting has run. */
+function Clock({ startsAt }: { startsAt: number }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
   const s = Math.max(0, Math.floor((now - startsAt) / 1000));
-  const over = s > minutes * 60;
+  const h = Math.floor(s / 3600);
   return (
-    <p className={`whitespace-nowrap text-[13px] tabular-nums ${over ? "text-[var(--m-accent)]" : "text-[var(--m-text-2)]"}`} title={over ? "Past the planned time" : undefined}>
-      <span className="font-semibold text-[var(--m-text)]">
-        {Math.floor(s / 60)}:{String(s % 60).padStart(2, "0")}
-      </span>{" "}
-      of {minutes} min
+    <p className="whitespace-nowrap text-[14px] font-semibold tabular-nums text-[var(--m-text)]" aria-label="Time in the meeting">
+      {h > 0 ? `${h}:${String(Math.floor(s / 60) % 60).padStart(2, "0")}` : Math.floor(s / 60)}:{String(s % 60).padStart(2, "0")}
     </p>
   );
 }
