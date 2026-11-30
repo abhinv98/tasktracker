@@ -209,6 +209,12 @@ export const save = mutation({
     if (tracker === "rounds" && !full) fields.approvalStatus = existing?.fields.approvalStatus ?? "Pending";
     // What came back says it came back.
     if (tracker === "assignments" && fields.submission && !fields.receivedDate) fields.receivedDate = today();
+    // The same for an interview: a verdict or written feedback saved from here (HR filling it in for the
+    // interviewer) is the feedback, so it stops being asked for.
+    if (tracker === "interviews" && !fields.feedbackReceived && (fields.feedback || ["Proceed", "Hold", "Reject"].includes(String(fields.recommendation)))) {
+      fields.feedbackReceived = today();
+      if (fields.status === "Planned") fields.status = "Completed";
+    }
     const book = tracker === "pipeline" || tracker === "rounds" ? await loadPipelines(ctx) : null;
     if (book && tracker === "rounds" && fields.pipeline && fields.pipeline !== existing?.fields.pipeline) {
       const theirs = pipelinesFor(book, access, every.filter((r) => seen?.has(r._id)));
@@ -407,6 +413,23 @@ export const placeShortlisted = mutation({
     const placed = await placeInRound(ctx, access, round);
     await settleTeams(ctx);
     return { placed };
+  },
+});
+
+/** Interviews whose verdict or feedback was saved before `save` marked it received: mark them, dated when they
+ *  were last updated. Run by hand; a second run changes nothing. */
+export const backfillFeedbackReceived = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const rows = (await rowsOf(ctx, "interviews")).filter(
+      (r) => !r.fields.feedbackReceived && (r.fields.feedback || ["Proceed", "Hold", "Reject"].includes(text(r.fields, "recommendation")))
+    );
+    for (const r of rows) {
+      await ctx.db.patch(r._id, {
+        fields: { ...r.fields, feedbackReceived: text(r.fields, "lastUpdate") || today(), ...(r.fields.status === "Planned" ? { status: "Completed" } : {}) },
+      });
+    }
+    return rows.map((r) => r.code);
   },
 });
 
