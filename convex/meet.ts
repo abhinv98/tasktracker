@@ -4,7 +4,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getAuthUserId } from "./lib/internalAuth";
 import { fileMeeting } from "./lib/echoFiling";
-import { NOTES_PROMPT, ROOM_CODE, readNotes, roomCode, seatToken, serviceToken, transcribePrompt } from "./lib/meet";
+import { NOTES_PROMPT, ROOM_CODE, nameVoices, readNotes, roomCode, seatToken, serviceToken, transcribePrompt } from "./lib/meet";
 
 // ── OUR OWN MEETINGS ───────────────────────────────────────────
 // A meeting on our own video server (LiveKit) in place of Google Meet. Staff
@@ -123,6 +123,22 @@ export const cancel = mutation({
     if (!room || !runs(room, me)) throw new Error("Only its host can cancel a meeting");
     if (room.status !== "planned") throw new Error("It has already started");
     await ctx.db.patch(room._id, { status: "cancelled" });
+  },
+});
+
+/** My meetings that have ended and whose notes are not there yet (or failed), for the Meetings page: so a meeting never seems lost while Echo writes. */
+export const pending = query({
+  args: {},
+  handler: async (ctx) => {
+    const me = await staffOf(ctx);
+    if (!me) return [];
+    const rooms = await ctx.db
+      .query("meetRooms")
+      .withIndex("by_start", (q) => q.gte("startsAt", Date.now() - 2 * 86_400_000))
+      .collect();
+    return rooms
+      .filter((r) => r.status === "ended" && (r.notes === "writing" || r.notes === "failed") && (r.hostId === me._id || r.staffIds.includes(me._id) || (r.joined ?? []).includes(me._id)))
+      .map((r) => ({ code: r.code, title: r.title, notes: r.notes as "writing" | "failed", error: r.notesError ?? "", endedAt: r.endedAt ?? r.startsAt }));
   },
 });
 
@@ -497,7 +513,7 @@ export const addAudio = mutation({
     if (!r || r.status === "cancelled") throw new Error("Meeting not found");
     // ponytail: 200 pieces of 3 minutes is a 10 hour meeting; nothing real is longer.
     if (!Number.isInteger(seq) || seq < 0 || seq > 200) throw new Error("Bad piece");
-    const pieceId = await ctx.db.insert("meetAudio", { roomId: r._id, seq, storageId, startedAt, speakers: speakers.slice(0, 4000) });
+    const pieceId = await ctx.db.insert("meetAudio", { roomId: r._id, seq, storageId, startedAt, speakers: speakers.slice(0, 12000) });
     await ctx.scheduler.runAfter(0, internal.meet.transcribe, { pieceId });
   },
 });
@@ -646,14 +662,9 @@ export const transcribe = internalAction({
     if (!got || got.piece.text !== undefined || !process.env.GEMINI_API_KEY) return;
     const blob = await ctx.storage.get(got.piece.storageId);
     if (!blob) return;
-    const text = await gemini(
-      [
-        { text: transcribePrompt({ names: got.names, speakers: got.piece.speakers, offsetMs: Math.max(0, got.piece.startedAt - got.start) }) },
-        { inlineData: { mimeType: "audio/wav", data: base64(await blob.arrayBuffer()) } },
-      ],
-      TRANSCRIBER()
-    );
-    await ctx.runMutation(internal.meet._pieceText, { pieceId, text: text.trim() });
+    const text = await gemini([{ text: transcribePrompt({ names: got.names }) }, { inlineData: { mimeType: "audio/wav", data: base64(await blob.arrayBuffer()) } }], TRANSCRIBER());
+    // The model tells the voices apart; whose each is comes from who the recorder measured speaking when.
+    await ctx.runMutation(internal.meet._pieceText, { pieceId, text: nameVoices(text, got.piece.speakers, Math.max(0, got.piece.startedAt - got.start)) });
   },
 });
 
@@ -755,7 +766,7 @@ export const _file = internalMutation({
       seenNames: [...new Set(let_in.map((k) => k.name).filter((n) => !named.has(n.toLowerCase())))],
       ...notes,
       transcript,
-      sharedWith: r.staffIds,
+      sharedWith: [...new Set([...r.staffIds, ...(r.joined ?? [])])].filter((id) => id !== r.hostId),
     });
     // The brand was chosen when the meeting was made: that, not a guess from who came.
     if (r.brandId) await fileMeeting(ctx, meetingId, { brandId: r.brandId });

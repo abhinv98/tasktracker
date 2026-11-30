@@ -22,6 +22,8 @@ export default function MeetingsPage() {
  *  `?id=` opens one: a task made from an action item links back to its meeting. */
 function Meetings() {
   const meetings = useQuery(api.echo.listMine, {});
+  // Our own meetings that have ended and whose notes Echo is still writing: shown, so a meeting never seems lost.
+  const pending = useQuery(api.meet.pending, {});
   const asked = useSearchParams().get("id");
   const [openId, setOpenId] = useState<Id<"echoMeetings"> | null>((asked as Id<"echoMeetings"> | null) || null);
 
@@ -33,6 +35,27 @@ function Meetings() {
         title="Meetings"
         subtitle="Notes and action items from the meetings Echo recorded for you."
       />
+      {(pending ?? []).length > 0 && (
+        <ul className="mb-3 flex max-w-3xl flex-col gap-3">
+          {(pending ?? []).map((p) => (
+            <li key={p.code} className="rounded-lg border border-[var(--border)] bg-white px-4 py-3">
+              <p className="text-[15px] font-semibold text-[var(--text-primary)]">{p.title}</p>
+              {p.notes === "writing" ? (
+                <p role="status" className="mt-1 text-[13px] text-[var(--text-secondary)]">
+                  Echo is writing the notes. They show here by themselves in two or three minutes.
+                </p>
+              ) : (
+                <p className="mt-1 text-[13px] text-[var(--danger)]">
+                  The notes were not written. {p.error}{" "}
+                  <a href={`/meet/${p.code}`} className="font-medium underline underline-offset-2">
+                    Open the meeting to try again
+                  </a>
+                </p>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
       {meetings === undefined ? (
         <p className="text-[15px] text-[var(--text-secondary)]">Loading...</p>
       ) : meetings.length === 0 ? (

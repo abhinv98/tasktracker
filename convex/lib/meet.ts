@@ -44,17 +44,74 @@ export async function serviceToken(o: { apiKey: string; secret: string; room: st
 /** "[m:ss]" from the start of the meeting, the way Echo's transcripts mark a line. */
 export const stamp = (ms: number) => `[${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}]`;
 
-/** What the model is asked for one piece of the call's sound. */
-export function transcribePrompt(o: { names: string[]; speakers: string; offsetMs: number }) {
+/** What the model is asked for one piece of the call's sound. It tells the voices apart; who each voice is, nameVoices works out. */
+export function transcribePrompt(o: { names: string[] }) {
   return [
-    "Transcribe this piece of a work meeting word for word. People may mix Hindi and English in one sentence: write Hindi words in Latin letters as spoken, do not translate.",
-    `One line per turn of speech, in this exact form: [m:ss] Name: what they said. The time is minutes and seconds from the start of the MEETING. This piece begins at ${stamp(o.offsetMs)}, so its first line is at or after that.`,
-    o.names.length ? `The people in the meeting: ${o.names.join(", ")}.` : "",
-    o.speakers ? `Who the video system heard speaking in this piece, by time within the piece (use it to name the voices):\n${o.speakers}` : "",
-    "If you cannot tell who is speaking, write Speaker 1, Speaker 2. Leave out silence and noise. If nothing is said, answer with nothing at all.",
+    "Transcribe this recording of a work meeting word for word. People may mix Hindi and English in one sentence: write Hindi words in Latin letters as spoken, do not translate.",
+    "One line per turn of speech, in this exact form: [m:ss] S1: what they said. The time is minutes and seconds from the start of THIS recording.",
+    "Tell the voices apart and call them S1, S2, S3 and so on, the same label for the same voice all the way through. Never write a person's name as the label.",
+    o.names.length ? `For spelling names when they are said aloud, the people in the meeting are: ${o.names.join(", ")}.` : "",
+    "Leave out silence and noise. If nothing is said, answer with nothing at all.",
   ]
     .filter(Boolean)
     .join("\n\n");
+}
+
+type Turn = { start: number; end: number; name: string };
+
+/**
+ * Puts names on a transcript's voices. The model only says "S1, S2"; the recorder measured, microphone by
+ * microphone, who was actually speaking when (`turns`: "3.2-7.9 Asha Admin" a line, seconds into the piece).
+ * Each label goes to the person whose speaking time its lines overlap most, taken over the whole piece, so a
+ * few lines timed a little off cannot swap two people. A voice that matches nobody stays "Speaker N".
+ * Times come out counted from the start of the meeting.
+ */
+export function nameVoices(raw: string, turns: string, offsetMs: number): string {
+  const spoken: Turn[] = turns
+    .split("\n")
+    .map((l) => /^(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?) (.+)$/.exec(l.trim()))
+    .filter((m): m is RegExpExecArray => !!m)
+    .map((m) => ({ start: Number(m[1]), end: Number(m[2]), name: m[3] }));
+  const lines: { at: number; label: string; text: string }[] = [];
+  for (const l of raw.split("\n")) {
+    const m = /^\[(\d+):(\d\d)\]\s*([^:]{1,40}):\s*(.*)$/.exec(l.trim());
+    if (m) lines.push({ at: Number(m[1]) * 60 + Number(m[2]), label: m[3].trim(), text: m[4].trim() });
+    // A line the model wrapped belongs to the one before it.
+    else if (l.trim() && lines.length) lines[lines.length - 1].text += ` ${l.trim()}`;
+  }
+  const labels = [...new Set(lines.map((l) => l.label))];
+  const names = [...new Set(spoken.map((t) => t.name))];
+  // How long each voice's lines overlap each person's speaking, with a little slack either side for the model's timing.
+  const score = new Map<string, Map<string, number>>();
+  lines.forEach((l, i) => {
+    const length = Math.min(25, Math.max(1.5, l.text.split(/\s+/).length * 0.45));
+    const from = l.at - 2;
+    const to = Math.min(l.at + length, lines[i + 1]?.at ?? Infinity) + 2;
+    for (const t of spoken) {
+      const both = Math.min(to, t.end) - Math.max(from, t.start);
+      if (both <= 0) continue;
+      const row = score.get(l.label) ?? new Map<string, number>();
+      row.set(t.name, (row.get(t.name) ?? 0) + both);
+      score.set(l.label, row);
+    }
+  });
+  // The best pairs first: each voice gets one person and each person one voice.
+  const pairs = labels.flatMap((label) => names.map((name) => ({ label, name, s: score.get(label)?.get(name) ?? 0 }))).filter((p) => p.s > 0).sort((a, b) => b.s - a.s);
+  const who = new Map<string, string>();
+  const taken = new Set<string>();
+  for (const p of pairs) {
+    if (who.has(p.label) || taken.has(p.name)) continue;
+    who.set(p.label, p.name);
+    taken.add(p.name);
+  }
+  // With two people and two voices, a voice nobody claimed can only be the other person.
+  const loose = labels.filter((l) => !who.has(l));
+  const free = names.filter((n) => !taken.has(n));
+  if (loose.length === 1 && free.length === 1) who.set(loose[0], free[0]);
+  return lines
+    .filter((l) => l.text)
+    .map((l) => `${stamp(offsetMs + l.at * 1000)} ${who.get(l.label) ?? `Speaker ${/\d+/.exec(l.label)?.[0] ?? labels.indexOf(l.label) + 1}`}: ${l.text}`)
+    .join("\n");
 }
 
 export const NOTES_PROMPT = [

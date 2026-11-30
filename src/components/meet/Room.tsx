@@ -565,12 +565,13 @@ function wav(chunks: Int16Array[], samples: number) {
 }
 
 /**
- * Echo in the call: the host's browser mixes everyone's sound, and every three
- * minutes sends that piece up to be transcribed. It also notes who the video
- * server heard speaking, so the transcript can name the voices.
- * ponytail: one recorder, the host's. If the host's tab closes without "End for
- * all", up to the last three minutes are lost. A recorder on the server
- * (LiveKit Egress) is the upgrade when this leaves staging.
+ * Echo in the call: the host's browser records everyone's sound, and every three minutes sends that
+ * piece up to be transcribed. Each person's microphone is kept on a channel of its own just long
+ * enough to measure who is speaking when, to a tenth of a second; that is what puts the right name
+ * on each voice in the transcript (convex/lib/meet.ts nameVoices). The sound that is sent is all of
+ * them mixed.
+ * ponytail: one recorder, the host's. If the host's tab closes without "End for all", up to the
+ * last three minutes are lost. A recorder on the server (LiveKit Egress) is the upgrade.
  */
 function EchoRecorder({ code, flush }: { code: string; flush: React.MutableRefObject<(() => Promise<void>) | null> }) {
   const room = useRoomContext();
@@ -578,51 +579,80 @@ function EchoRecorder({ code, flush }: { code: string; flush: React.MutableRefOb
   const addAudio = useMutation(api.meet.addAudio);
 
   useEffect(() => {
+    // Seven people's microphones are told apart; the eighth channel takes everything else, unnamed.
+    const CHANNELS = 8;
+    const SHARED = CHANNELS - 1;
+    // Louder than this is speech (room noise and breath sit below it).
+    const SPEAKING = 0.012;
     const ac = new AudioContext();
     void ac.resume();
-    const mix = ac.createGain();
+    const merger = ac.createChannelMerger(CHANNELS);
+    const proc = ac.createScriptProcessor(4096, CHANNELS, 1);
+    proc.channelCount = CHANNELS;
+    proc.channelCountMode = "explicit";
+    proc.channelInterpretation = "discrete";
     // A processor only runs while it leads to the speakers; this leg is silent.
-    const proc = ac.createScriptProcessor(4096, 1, 1);
     const silent = ac.createGain();
     silent.gain.value = 0;
-    mix.connect(proc);
+    merger.connect(proc);
     proc.connect(silent);
     silent.connect(ac.destination);
 
-    const sources = new Map<string, MediaStreamAudioSourceNode>();
-    const add = (t?: Track) => {
+    const voices = new Map<string, { src: MediaStreamAudioSourceNode; channel: number }>();
+    const names: string[] = Array(SHARED).fill("");
+    const add = (t: Track | undefined, name: string) => {
       const id = t?.mediaStreamTrack?.id;
-      if (!t || t.kind !== Track.Kind.Audio || !id || sources.has(id)) return;
+      if (!t || t.kind !== Track.Kind.Audio || !id || voices.has(id)) return;
+      // A microphone gets a channel of its own while one is free. The sound of a shared screen is nobody's voice.
+      const free = t.source === Track.Source.Microphone && name ? names.findIndex((n) => !n) : -1;
+      const channel = free < 0 ? SHARED : free;
       const src = ac.createMediaStreamSource(new MediaStream([t.mediaStreamTrack]));
-      src.connect(mix);
-      sources.set(id, src);
+      src.connect(merger, 0, channel);
+      if (channel !== SHARED) names[channel] = name;
+      voices.set(id, { src, channel });
     };
     const drop = (t?: Track) => {
       const id = t?.mediaStreamTrack?.id;
-      if (!id) return;
-      sources.get(id)?.disconnect();
-      sources.delete(id);
+      const v = id ? voices.get(id) : undefined;
+      if (!id || !v) return;
+      v.src.disconnect();
+      voices.delete(id);
+      if (v.channel !== SHARED) names[v.channel] = "";
     };
-    room.localParticipant.audioTrackPublications.forEach((p) => add(p.track));
-    room.remoteParticipants.forEach((rp) => rp.audioTrackPublications.forEach((p) => add(p.track)));
+    const nameOf = (p: Participant) => p.name || p.identity;
+    room.localParticipant.audioTrackPublications.forEach((p) => add(p.track, nameOf(room.localParticipant)));
+    room.remoteParticipants.forEach((rp) => rp.audioTrackPublications.forEach((p) => add(p.track, nameOf(rp))));
 
     let chunks: Int16Array[] = [];
     let samples = 0;
     let started = Date.now();
     let seq = 0;
-    let speakers: string[] = [];
-    let last = "";
+    // Who spoke when in this piece, in seconds from its start.
+    let turns: { name: string; start: number; end: number }[] = [];
+    let turn: { name: string; start: number; end: number } | null = null;
+    let frames = 0;
     let carry = 0;
     const step = ac.sampleRate / RATE;
 
     const send = async () => {
       if (samples === 0) return;
-      const piece = { chunks, samples, started, speakers: speakers.join("\n"), seq: seq++ };
+      if (turn) turns.push(turn);
+      const piece = {
+        chunks,
+        samples,
+        started,
+        speakers: turns
+          .filter((t) => t.end - t.start >= 0.3)
+          .map((t) => `${t.start.toFixed(1)}-${t.end.toFixed(1)} ${t.name}`)
+          .join("\n"),
+        seq: seq++,
+      };
       chunks = [];
       samples = 0;
       started = Date.now();
-      speakers = [];
-      last = "";
+      turns = [];
+      turn = null;
+      frames = 0;
       const res = await fetch(await uploadUrl({ code }), { method: "POST", headers: { "Content-Type": "audio/wav" }, body: wav(piece.chunks, piece.samples) });
       const { storageId } = (await res.json()) as { storageId: Id<"_storage"> };
       await addAudio({ code, seq: piece.seq, storageId, startedAt: piece.started, speakers: piece.speakers });
@@ -630,42 +660,62 @@ function EchoRecorder({ code, flush }: { code: string; flush: React.MutableRefOb
     flush.current = send;
 
     proc.onaudioprocess = (e) => {
-      const f = e.inputBuffer.getChannelData(0);
+      const n = e.inputBuffer.length;
+      const mixed = new Float32Array(n);
+      const at = frames / ac.sampleRate;
+      let loudest = -1;
+      let level = SPEAKING;
+      for (let c = 0; c < CHANNELS; c++) {
+        const data = e.inputBuffer.getChannelData(c);
+        let energy = 0;
+        for (let i = 0; i < n; i++) {
+          mixed[i] += data[i];
+          energy += data[i] * data[i];
+        }
+        const rms = Math.sqrt(energy / n);
+        if (c !== SHARED && names[c] && rms > level) {
+          level = rms;
+          loudest = c;
+        }
+      }
+      frames += n;
+      if (loudest >= 0) {
+        const name = names[loudest];
+        // The same person going on, after no more than a breath, is the same turn.
+        if (turn && turn.name === name && at - turn.end < 0.7) turn.end = frames / ac.sampleRate;
+        else {
+          if (turn) turns.push(turn);
+          turn = { name, start: at, end: frames / ac.sampleRate };
+        }
+      }
       // Down to 16 kHz: each kept sample is the average of the ones it stands for.
-      const out = new Int16Array(Math.ceil((f.length - carry) / step));
-      let n = 0;
+      const out = new Int16Array(Math.ceil((n - carry) / step));
+      let kept = 0;
       let pos = carry;
-      for (; pos < f.length; pos += step) {
+      for (; pos < n; pos += step) {
         let sum = 0;
         let count = 0;
-        for (let i = Math.floor(pos); i < Math.min(f.length, Math.floor(pos + step)); i++) {
-          sum += f[i];
+        for (let i = Math.floor(pos); i < Math.min(n, Math.floor(pos + step)); i++) {
+          sum += mixed[i];
           count++;
         }
-        const s = Math.max(-1, Math.min(1, count ? sum / count : 0));
-        out[n++] = s < 0 ? s * 0x8000 : s * 0x7fff;
+        const v = Math.max(-1, Math.min(1, count ? sum / count : 0));
+        out[kept++] = v < 0 ? v * 0x8000 : v * 0x7fff;
       }
-      carry = pos - f.length;
-      chunks.push(out.subarray(0, n));
-      samples += n;
+      carry = pos - n;
+      chunks.push(out.subarray(0, kept));
+      samples += kept;
       if (samples >= PIECE_SAMPLES) void send().catch(() => {});
     };
 
-    const onSub = (t: Track) => add(t);
+    const onSub = (t: Track, _pub: unknown, who: Participant) => add(t, nameOf(who));
     const onUnsub = (t: Track) => drop(t);
-    const onLocal = (p: { track?: Track }) => add(p.track);
+    const onLocal = (p: { track?: Track }) => add(p.track, nameOf(room.localParticipant));
     const onLocalGone = (p: { track?: Track }) => drop(p.track);
-    const onSpeakers = (list: Participant[]) => {
-      const name = list[0]?.name || list[0]?.identity || "";
-      if (!name || name === last) return;
-      last = name;
-      const s = Math.floor((Date.now() - started) / 1000);
-      speakers.push(`${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")} ${name}`);
-    };
-    room.on(RoomEvent.TrackSubscribed, onSub).on(RoomEvent.TrackUnsubscribed, onUnsub).on(RoomEvent.LocalTrackPublished, onLocal).on(RoomEvent.LocalTrackUnpublished, onLocalGone).on(RoomEvent.ActiveSpeakersChanged, onSpeakers);
+    room.on(RoomEvent.TrackSubscribed, onSub).on(RoomEvent.TrackUnsubscribed, onUnsub).on(RoomEvent.LocalTrackPublished, onLocal).on(RoomEvent.LocalTrackUnpublished, onLocalGone);
 
     return () => {
-      room.off(RoomEvent.TrackSubscribed, onSub).off(RoomEvent.TrackUnsubscribed, onUnsub).off(RoomEvent.LocalTrackPublished, onLocal).off(RoomEvent.LocalTrackUnpublished, onLocalGone).off(RoomEvent.ActiveSpeakersChanged, onSpeakers);
+      room.off(RoomEvent.TrackSubscribed, onSub).off(RoomEvent.TrackUnsubscribed, onUnsub).off(RoomEvent.LocalTrackPublished, onLocal).off(RoomEvent.LocalTrackUnpublished, onLocalGone);
       proc.onaudioprocess = null;
       flush.current = null;
       // Echo turned off, or the host left: what was recorded so far still goes up.
