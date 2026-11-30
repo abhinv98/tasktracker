@@ -91,6 +91,7 @@ const ROUTE_ICONS: Record<string, LucideIcon> = {
   "/my-requests": Send,
   "/petty-cash": Wallet,
   "/meetings": AudioLines,
+  "/calendar": CalendarDays,
 };
 
 interface NavCategory {
@@ -126,6 +127,7 @@ const ADMIN_NAV: NavCategory[] = [
     items: [
       { href: "/discussions", label: "Discussions" },
       { href: "/messages", label: "Messages" },
+      { href: "/calendar", label: "Calendar" },
       { href: "/meetings", label: "Meetings" },
     ],
   },
@@ -195,6 +197,7 @@ const HR_NAV: NavCategory[] = [
     category: "Personal",
     items: [
       { href: "/notebook", label: "My Notebook" },
+      { href: "/calendar", label: "Calendar" },
       { href: "/meetings", label: "Meetings" },
     ],
   },
@@ -217,6 +220,7 @@ const EMPLOYEE_NAV: NavCategory[] = [
     items: [
       { href: "/discussions", label: "Discussions" },
       { href: "/messages", label: "Messages" },
+      { href: "/calendar", label: "Calendar" },
       { href: "/meetings", label: "Meetings" },
     ],
   },

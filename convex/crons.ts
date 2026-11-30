@@ -54,4 +54,7 @@ crons.interval(
   internal.calendarInvites.checkInvites
 );
 
+// Recorded sound from our own meetings that never became notes (convex/meet.ts).
+crons.daily("sweep meeting audio", { hourUTC: 21, minuteUTC: 30 }, internal.meet.sweepAudio, {});
+
 export default crons;

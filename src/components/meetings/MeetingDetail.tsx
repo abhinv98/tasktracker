@@ -368,6 +368,22 @@ export function MeetingDetail({
                 {!m.transcript.trim() ? (
                   <PanelEmpty>No speech was picked up.</PanelEmpty>
                 ) : (
+                <>
+                <div className="px-4 pt-3">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      // The transcript as a plain text file, named after the meeting.
+                      const url = URL.createObjectURL(new Blob([`${m.title}\n\n${m.transcript}\n`], { type: "text/plain;charset=utf-8" }));
+                      const link = Object.assign(document.createElement("a"), { href: url, download: `${m.title.replace(/[^\w\- ]+/g, "").trim() || "meeting"} transcript.txt` });
+                      link.click();
+                      URL.revokeObjectURL(url);
+                    }}
+                  >
+                    Download transcript
+                  </Button>
+                </div>
                 <div className="px-4 py-3 max-h-[60vh] overflow-y-auto flex flex-col text-[12px] leading-5 text-[var(--text-primary)]">
                   {m.transcript.split("\n").map((line, i) => {
                     const at = line.match(/^\[(\d+):(\d\d)\]/);
@@ -386,6 +402,7 @@ export function MeetingDetail({
                     );
                   })}
                 </div>
+                </>
                 )}
               </Panel>
             </aside>

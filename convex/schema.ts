@@ -1520,4 +1520,59 @@ export default defineSchema({
     .index("by_candidate", ["candidateId"])
     .index("by_interviewer", ["interviewerId"])
     .index("by_interview", ["interviewId"]),
+
+  // ─── OUR OWN MEETINGS (convex/meet.ts) ─────
+  /** A meeting held on our own video server. `code` is its link (/meet/<code>) and its room on the server. */
+  meetRooms: defineTable({
+    code: v.string(),
+    title: v.string(),
+    hostId: v.id("users"),
+    brandId: v.optional(v.id("brands")),
+    startsAt: v.number(),
+    minutes: v.number(),
+    /** Team members invited. Any signed-in staff member with the link walks in; these see it on their calendar. */
+    staffIds: v.array(v.id("users")),
+    /** Outside people invited, for the calendar and the notes. */
+    guests: v.array(v.object({ name: v.string(), email: v.optional(v.string()) })),
+    /** Outside people wait until someone on the team lets them in. */
+    lobby: v.boolean(),
+    status: v.union(v.literal("planned"), v.literal("live"), v.literal("ended"), v.literal("cancelled")),
+    startedAt: v.optional(v.number()),
+    endedAt: v.optional(v.number()),
+    /** Echo is taking notes: the host's browser is recording the call's sound. */
+    recording: v.optional(v.boolean()),
+    notes: v.optional(v.union(v.literal("writing"), v.literal("ready"), v.literal("failed"))),
+    notesError: v.optional(v.string()),
+    echoMeetingId: v.optional(v.id("echoMeetings")),
+  })
+    .index("by_code", ["code"])
+    .index("by_start", ["startsAt"]),
+  /** Someone from outside asking to come in. `key` is theirs alone and is what gets them a seat once let in. */
+  meetKnocks: defineTable({
+    roomId: v.id("meetRooms"),
+    key: v.string(),
+    name: v.string(),
+    status: v.union(v.literal("waiting"), v.literal("admitted"), v.literal("denied")),
+    at: v.number(),
+  })
+    .index("by_room", ["roomId", "status"])
+    .index("by_key", ["key"]),
+  /** The call's sound, a few minutes a piece, until the notes are written from it. */
+  meetAudio: defineTable({
+    roomId: v.id("meetRooms"),
+    seq: v.number(),
+    storageId: v.id("_storage"),
+    /** When this piece began, and who was speaking when ("0:12 Asha" a line), to name the voices. */
+    startedAt: v.number(),
+    speakers: v.string(),
+    text: v.optional(v.string()),
+  }).index("by_room", ["roomId", "seq"]),
+  /** An action point the team typed during the call. It goes into the notes with the ones Echo hears. */
+  meetPoints: defineTable({
+    roomId: v.id("meetRooms"),
+    text: v.string(),
+    ownerName: v.optional(v.string()),
+    byId: v.id("users"),
+    at: v.number(),
+  }).index("by_room", ["roomId"]),
 });

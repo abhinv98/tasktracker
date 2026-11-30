@@ -1,0 +1,134 @@
+/* The meeting screens. Dark, because a call is faces and shared screens watched
+   for an hour: the picture should be the brightest thing in view. The neutrals
+   are warm and the one accent is the app's own, so it still reads as Ecultify. */
+
+.meet {
+  --m-bg: #121110;
+  --m-surface: #1a1918;
+  --m-raised: #252321;
+  --m-hover: #2e2b28;
+  --m-line: rgba(255, 242, 226, 0.1);
+  --m-text: #f4f1ec;
+  --m-text-2: #bdb6ab;
+  --m-text-3: #958e83;
+  --m-accent: #e08a6b;
+  --m-accent-ink: #20110b;
+  --m-ok: #a9c486;
+  --m-ok-ink: #131a0b;
+  --m-danger: #e8604f;
+  --m-danger-soft: rgba(232, 96, 79, 0.16);
+
+  background: var(--m-bg);
+  color: var(--m-text);
+  color-scheme: dark;
+  font-family: var(--font-body);
+  accent-color: var(--m-accent);
+  caret-color: var(--m-accent);
+}
+.meet ::selection {
+  background: rgba(224, 138, 107, 0.35);
+  color: var(--m-text);
+}
+.meet *:focus-visible {
+  outline: 2px solid var(--m-accent);
+  outline-offset: 2px;
+}
+.meet * {
+  scrollbar-width: thin;
+  scrollbar-color: var(--m-hover) transparent;
+}
+
+/* The video library draws the tiles and the pre-join preview. Hand it our palette. */
+.meet[data-lk-theme="default"],
+.meet [data-lk-theme="default"] {
+  --lk-bg: var(--m-bg);
+  --lk-bg2: var(--m-surface);
+  --lk-bg3: var(--m-raised);
+  --lk-bg4: var(--m-hover);
+  --lk-bg5: var(--m-hover);
+  --lk-fg: var(--m-text);
+  --lk-fg2: var(--m-text-2);
+  --lk-fg3: var(--m-text-3);
+  --lk-border-color: var(--m-line);
+  --lk-accent-fg: var(--m-accent-ink);
+  --lk-accent-bg: var(--m-accent);
+  --lk-accent2: var(--m-accent);
+  --lk-accent3: var(--m-accent);
+  --lk-accent4: var(--m-accent);
+  --lk-danger: var(--m-danger);
+  --lk-control-fg: var(--m-text);
+  --lk-control-bg: var(--m-raised);
+  --lk-control-hover-bg: var(--m-hover);
+  --lk-control-active-bg: var(--m-hover);
+  --lk-control-active-hover-bg: var(--m-hover);
+  --lk-border-radius: 12px;
+  --lk-grid-gap: 10px;
+  --lk-control-bar-height: 0px;
+  background: var(--m-bg);
+  color: var(--m-text);
+  font-family: var(--font-body);
+}
+.meet .lk-participant-tile {
+  border-radius: 14px;
+  background: var(--m-raised);
+}
+.meet .lk-participant-metadata-item {
+  background: rgba(18, 17, 16, 0.72);
+  border-radius: 8px;
+  font-size: 13px;
+  padding: 3px 8px;
+}
+.meet .lk-grid-layout {
+  height: 100%;
+  padding: 10px;
+}
+.meet .lk-focus-layout {
+  height: 100%;
+  padding: 10px;
+}
+
+/* Pre-join: the library's form, laid out as one calm column. */
+.meet .lk-prejoin {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  gap: 12px;
+}
+.meet .lk-prejoin .lk-video-container {
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--m-raised);
+}
+.meet .lk-prejoin .lk-button-group-container {
+  gap: 8px;
+}
+.meet .lk-prejoin .lk-form-control {
+  height: 44px;
+  border-radius: 10px;
+  background: var(--m-surface);
+  border: 1px solid var(--m-line);
+  color: var(--m-text);
+  font-size: 15px;
+}
+.meet .lk-prejoin .lk-form-control::placeholder {
+  color: var(--m-text-3);
+}
+.meet .lk-prejoin .lk-join-button {
+  height: 46px;
+  border-radius: 10px;
+  background: var(--m-accent);
+  color: var(--m-accent-ink);
+  font-size: 15px;
+  font-weight: 600;
+}
+.meet .lk-prejoin .lk-join-button:disabled {
+  opacity: 0.45;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .meet * {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
