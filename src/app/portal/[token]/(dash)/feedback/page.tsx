@@ -27,7 +27,7 @@ export default function PortalFeedbackPage() {
 
   if (!session || log === undefined) {
     return (
-      <div className="max-w-7xl mx-auto px-6 md:px-10 py-8 space-y-4">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-6 sm:py-8 space-y-4">
         <div className="p-shimmer h-6 w-48" />
         <PortalSkeleton rows={4} />
       </div>
@@ -50,7 +50,7 @@ export default function PortalFeedbackPage() {
   }
 
   return (
-    <div className="max-w-7xl mx-auto px-6 md:px-10 py-8 space-y-5">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-6 sm:py-8 space-y-5">
       <PortalPageHeader
         title="Feedback log"
         description="A history of your feedback: comments, change requests and general notes to the team."
@@ -60,14 +60,15 @@ export default function PortalFeedbackPage() {
       <PortalCard>
         <div className="p-5">
           {justSubmitted && (
-            <p className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--p-success)] bg-[var(--p-surface-2)] rounded-[var(--p-radius-sm)] px-3 py-2 mb-3">
+            <p role="status" className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--p-success)] bg-[var(--p-surface-2)] rounded-[var(--p-radius-sm)] px-3 py-2 mb-3">
               <CheckCircle2 className="h-3.5 w-3.5" /> Feedback sent. The team has been notified.
             </p>
           )}
-          <div className="flex items-start gap-2">
+          <div className="flex flex-col sm:flex-row sm:items-start gap-2">
             <textarea
               value={content}
               onChange={(e) => setContent(e.target.value)}
+              aria-label="Share feedback with the Ecultify team"
               placeholder="Share feedback with the Ecultify team"
               rows={2}
               className="p-input flex-1 resize-none"

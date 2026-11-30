@@ -147,7 +147,7 @@ export default function PortalNewTaskPage() {
 
   if (!session || requests === undefined) {
     return (
-      <div className="max-w-7xl mx-auto px-6 md:px-10 py-8 space-y-4">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-6 sm:py-8 space-y-4">
         <div className="p-shimmer h-6 w-48" />
         <PortalSkeleton rows={4} />
       </div>
@@ -157,7 +157,7 @@ export default function PortalNewTaskPage() {
   const tasks = requests ?? [];
 
   return (
-    <div className="max-w-7xl mx-auto px-6 md:px-10 py-8 space-y-5">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-6 sm:py-8 space-y-5">
       <PortalPageHeader
         title="New task"
         description="Tell the team what you need. They review every request and confirm a timeline."
@@ -174,7 +174,8 @@ export default function PortalNewTaskPage() {
           <button
             key={t.key}
             onClick={() => setTab(t.key)}
-            className={`px-3.5 h-9 rounded-[var(--p-radius-sm)] text-[12.5px] font-semibold transition-colors ${
+            aria-pressed={tab === t.key}
+            className={`px-3.5 h-11 sm:h-9 rounded-[var(--p-radius-sm)] text-[12.5px] font-semibold transition-colors ${
               tab === t.key
                 ? "text-white"
                 : "text-[var(--p-text-2)] bg-[var(--p-surface)] border border-[var(--p-border)] hover:bg-[var(--p-surface-2)]"
@@ -203,7 +204,7 @@ export default function PortalNewTaskPage() {
               </PortalButton>
               <Link
                 href={`/portal/${token}/jsr`}
-                className="inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-[var(--p-radius-sm)] text-[12.5px] font-semibold text-white hover:opacity-90"
+                className="inline-flex items-center justify-center gap-1.5 h-11 sm:h-9 px-3.5 rounded-[var(--p-radius-sm)] text-[12.5px] font-semibold text-white hover:opacity-90"
                 style={{ backgroundColor: "var(--p-brand)" }}
               >
                 Track it under JSR
@@ -227,6 +228,7 @@ export default function PortalNewTaskPage() {
               <input
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
+                aria-label="What do you need"
                 placeholder="e.g. Instagram carousel for product launch"
                 className="p-input"
               />
@@ -238,6 +240,7 @@ export default function PortalNewTaskPage() {
               <textarea
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
+                aria-label="Details"
                 placeholder="Describe what you need: tone, key messages, dimensions, anything relevant"
                 rows={6}
                 className="p-input resize-none"
@@ -251,6 +254,7 @@ export default function PortalNewTaskPage() {
                 type="date"
                 value={deadline}
                 onChange={(e) => setDeadline(e.target.value)}
+                aria-label="Deadline"
                 className="p-input"
               />
               <p className="text-[11px] text-[var(--p-text-3)] mt-1">
@@ -314,7 +318,8 @@ export default function PortalNewTaskPage() {
                       </span>
                       <button
                         onClick={() => setRefs((prev) => prev.filter((_, i) => i !== idx))}
-                        className="p-1 rounded-[var(--p-radius-sm)] hover:bg-[var(--p-border)] text-[var(--p-text-3)]"
+                        aria-label={`Remove ${r.name || r.url}`}
+                        className="w-11 h-11 sm:w-7 sm:h-7 flex items-center justify-center rounded-[var(--p-radius-sm)] hover:bg-[var(--p-border)] text-[var(--p-text-3)]"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -333,6 +338,7 @@ export default function PortalNewTaskPage() {
                       addLink();
                     }
                   }}
+                  aria-label="Paste a link"
                   placeholder="Paste a link (Drive, YouTube, Figma)"
                   className="p-input flex-1"
                 />

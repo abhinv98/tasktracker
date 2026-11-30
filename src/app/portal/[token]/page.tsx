@@ -98,8 +98,8 @@ export default function PortalLoginPage() {
           </div>
           <h1 className="p-title mb-2">Portal unavailable</h1>
           <p className="p-body text-[var(--p-text-2)]">
-            This client portal link is no longer active. Contact your account manager for an
-            updated link.
+            This link has expired or is not right. Ask your account manager at Ecultify for a new
+            link.
           </p>
         </div>
       </div>
@@ -148,23 +148,26 @@ export default function PortalLoginPage() {
 
           <form onSubmit={handleSubmit} className="flex flex-col gap-4">
             <div>
-              <label className="p-overline block mb-1.5">Email</label>
-              <input name="email" type="email" placeholder="you@company.com" required className="p-input" />
+              <label htmlFor="portal-email" className="p-overline block mb-1.5">Email</label>
+              <input id="portal-email" autoComplete="email" name="email" type="email" placeholder="you@company.com" required className="p-input" />
             </div>
             <div>
-              <label className="p-overline block mb-1.5">Password</label>
+              <label htmlFor="portal-password" className="p-overline block mb-1.5">Password</label>
               <div className="relative">
                 <input
+                  id="portal-password"
+                  autoComplete="current-password"
                   name="password"
                   type={showPassword ? "text" : "password"}
                   placeholder="Your password"
                   required
-                  className="p-input pr-10"
+                  className="p-input pr-12"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--p-text-3)] hover:text-[var(--p-text)] p-1 rounded-[var(--p-radius-sm)]"
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  className="absolute right-0.5 top-1/2 -translate-y-1/2 w-11 h-11 sm:w-9 sm:h-9 flex items-center justify-center text-[var(--p-text-3)] hover:text-[var(--p-text)] rounded-[var(--p-radius-sm)]"
                 >
                   {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>
@@ -172,7 +175,11 @@ export default function PortalLoginPage() {
             </div>
             <input name="flow" type="hidden" value="signIn" />
 
-            {error && <p className="text-[12.5px] font-medium text-[var(--p-danger)]">{error}</p>}
+            {error && (
+              <p role="alert" className="text-[12.5px] font-medium text-[var(--p-danger)]">
+                {error}
+              </p>
+            )}
 
             <PortalButton type="submit" loading={isSubmitting} className="w-full">
               Sign in

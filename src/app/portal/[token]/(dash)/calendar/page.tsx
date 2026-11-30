@@ -62,7 +62,7 @@ export default function PortalCalendarPage() {
 
   if (!session || calendar === undefined) {
     return (
-      <div className="max-w-7xl mx-auto px-6 md:px-10 py-8 space-y-4">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-6 sm:py-8 space-y-4">
         <div className="p-shimmer h-6 w-56" />
         <PortalSkeleton rows={5} />
       </div>
@@ -83,7 +83,7 @@ export default function PortalCalendarPage() {
   );
 
   return (
-    <div className="max-w-7xl mx-auto px-6 md:px-10 py-8 space-y-4">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-6 sm:py-8 space-y-4">
       <PortalPageHeader
         title="Content calendar"
         description="What's planned and published for your channels, month by month."
@@ -91,7 +91,8 @@ export default function PortalCalendarPage() {
           <div className="flex items-center gap-1 bg-[var(--p-surface)] rounded-[var(--p-radius-sm)] border border-[var(--p-border)] p-0.5">
             <button
               onClick={() => setView("grid")}
-              className={`inline-flex items-center gap-1 px-2.5 h-7 rounded-[var(--p-radius-sm)] text-[12px] font-medium ${
+              aria-pressed={view === "grid"}
+              className={`inline-flex items-center gap-1 px-2.5 h-10 sm:h-7 rounded-[var(--p-radius-sm)] text-[12px] font-medium ${
                 view === "grid" ? "text-white" : "text-[var(--p-text-2)] hover:bg-[var(--p-surface-2)]"
               }`}
               style={view === "grid" ? { backgroundColor: bc } : {}}
@@ -100,7 +101,8 @@ export default function PortalCalendarPage() {
             </button>
             <button
               onClick={() => setView("list")}
-              className={`inline-flex items-center gap-1 px-2.5 h-7 rounded-[var(--p-radius-sm)] text-[12px] font-medium ${
+              aria-pressed={view === "list"}
+              className={`inline-flex items-center gap-1 px-2.5 h-10 sm:h-7 rounded-[var(--p-radius-sm)] text-[12px] font-medium ${
                 view === "list" ? "text-white" : "text-[var(--p-text-2)] hover:bg-[var(--p-surface-2)]"
               }`}
               style={view === "list" ? { backgroundColor: bc } : {}}
@@ -116,16 +118,18 @@ export default function PortalCalendarPage() {
         <div className="flex items-center gap-1 bg-[var(--p-surface)] rounded-[var(--p-radius-sm)] border border-[var(--p-border)] p-1">
           <button
             onClick={() => setSelectedMonth(shiftMonth(month, -1))}
-            className="p-1.5 rounded-[var(--p-radius-sm)] hover:bg-[var(--p-surface-2)] text-[var(--p-text-2)]"
+            aria-label="Previous month"
+            className="w-10 h-10 sm:w-7 sm:h-7 flex items-center justify-center rounded-[var(--p-radius-sm)] hover:bg-[var(--p-surface-2)] text-[var(--p-text-2)]"
           >
             <ChevronLeft className="h-4 w-4" />
           </button>
-          <span className="px-2 min-w-[140px] text-center text-[13px] font-semibold text-[var(--p-text)]">
+          <span aria-live="polite" className="px-2 min-w-[140px] text-center text-[13px] font-semibold text-[var(--p-text)]">
             {monthLabel(month)}
           </span>
           <button
             onClick={() => setSelectedMonth(shiftMonth(month, 1))}
-            className="p-1.5 rounded-[var(--p-radius-sm)] hover:bg-[var(--p-surface-2)] text-[var(--p-text-2)]"
+            aria-label="Next month"
+            className="w-10 h-10 sm:w-7 sm:h-7 flex items-center justify-center rounded-[var(--p-radius-sm)] hover:bg-[var(--p-surface-2)] text-[var(--p-text-2)]"
           >
             <ChevronRight className="h-4 w-4" />
           </button>

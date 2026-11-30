@@ -44,6 +44,13 @@ export const PORTAL_TABS: {
   { key: "feedback", label: "Feedback Log", icon: MessageSquareText },
 ];
 
+/** Visible label only; keys and routes stay unchanged. */
+export function portalTabLabel(key: PortalTabKey): string {
+  if (key === "pending-agency") return "With the Ecultify team";
+  if (key === "pending-client") return "Waiting for you";
+  return PORTAL_TABS.find((t) => t.key === key)?.label ?? "";
+}
+
 /** The tab segment of /portal/{token}/{segment}. */
 export function currentPortalTab(pathname: string): PortalTabKey | null {
   const seg = pathname.split("/")[3];
@@ -72,11 +79,10 @@ export function PortalSidebar({
   const bc = brand.color;
   const activeTab = currentPortalTab(pathname);
 
+  // What is waiting on the client sits right under the home tab.
   const tabs = PORTAL_TABS.filter((t) => t.key === "jsr" || !hiddenTabs.includes(t.key));
-
-  // Visible label only — keys and routes stay unchanged.
-  const tabLabel = (key: PortalTabKey, label: string) =>
-    key === "pending-agency" ? "With the Ecultify team" : label;
+  const first = (k: PortalTabKey) => (k === "jsr" ? 0 : k === "pending-client" ? 1 : 2);
+  const ordered = [...tabs].sort((a, b) => first(a.key) - first(b.key));
 
   const content = (
     <div className="flex flex-col h-full bg-[var(--p-surface)] border-r border-[var(--p-border)] overflow-hidden">
@@ -106,7 +112,8 @@ export function PortalSidebar({
           </div>
           <button
             onClick={onClose}
-            className="md:hidden p-1.5 rounded-[var(--p-radius-sm)] hover:bg-[var(--p-surface-2)] text-[var(--p-text-3)]"
+            aria-label="Close menu"
+            className="md:hidden w-11 h-11 flex items-center justify-center rounded-[var(--p-radius-sm)] hover:bg-[var(--p-surface-2)] text-[var(--p-text-2)]"
           >
             <X className="h-4 w-4" />
           </button>
@@ -114,8 +121,8 @@ export function PortalSidebar({
       </div>
 
       {/* Tabs */}
-      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-0.5">
-        {tabs.map((tab) => {
+      <nav aria-label="Portal" className="flex-1 overflow-y-auto px-3 py-4 space-y-0.5">
+        {ordered.map((tab) => {
           const active = activeTab === tab.key;
           const Icon = tab.icon;
           const badge = tab.key === "pending-client" && pendingCount > 0 ? pendingCount : null;
@@ -124,13 +131,14 @@ export function PortalSidebar({
               key={tab.key}
               href={`/portal/${token}/${tab.key}`}
               onClick={onClose}
-              className={`flex items-center gap-2.5 px-3 py-2.5 rounded-[var(--p-radius-sm)] text-[13px] font-medium min-w-0 ${
+              aria-current={active ? "page" : undefined}
+              className={`flex items-center gap-2.5 px-3 py-3 md:py-2.5 rounded-[var(--p-radius-sm)] text-[14px] md:text-[13px] font-medium min-w-0 ${
                 active ? "text-white" : "text-[var(--p-text-2)] hover:bg-[var(--p-surface-2)]"
               }`}
               style={active ? { backgroundColor: bc } : {}}
             >
               <Icon className="h-4 w-4 shrink-0" />
-              <span className="flex-1 min-w-0 truncate">{tabLabel(tab.key, tab.label)}</span>
+              <span className="flex-1 min-w-0 truncate">{portalTabLabel(tab.key)}</span>
               {badge !== null && (
                 <span
                   className={`text-[11px] font-bold px-1.5 py-0.5 rounded-full min-w-[18px] text-center ${
@@ -161,7 +169,8 @@ export function PortalSidebar({
           <button
             onClick={() => void signOut()}
             title="Sign out"
-            className="p-2 rounded-[var(--p-radius-sm)] hover:bg-[var(--p-surface-2)] text-[var(--p-text-3)] hover:text-[var(--p-text)]"
+            aria-label="Sign out"
+            className="w-11 h-11 md:w-9 md:h-9 flex items-center justify-center rounded-[var(--p-radius-sm)] hover:bg-[var(--p-surface-2)] text-[var(--p-text-3)] hover:text-[var(--p-text)]"
           >
             <LogOut className="h-4 w-4" />
           </button>

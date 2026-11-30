@@ -78,7 +78,7 @@ export default function PortalMessagesPage() {
 
   if (!session || messages === undefined) {
     return (
-      <div className="max-w-7xl mx-auto px-6 md:px-10 py-8 space-y-4">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-6 sm:py-8 space-y-4">
         <div className="p-shimmer h-6 w-40" />
         <PortalSkeleton rows={4} />
       </div>
@@ -105,7 +105,7 @@ export default function PortalMessagesPage() {
   }
 
   return (
-    <div className="max-w-7xl mx-auto px-6 md:px-10 py-8 flex flex-col" style={{ height: "calc(100vh - 48px)" }}>
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-6 sm:py-8 flex flex-col" style={{ height: "calc(100dvh - 48px)" }}>
       <h1 className="p-title mb-1">Messages</h1>
       <p className="p-secondary mb-4">
         A direct line to your Ecultify team. They see your messages right away.
@@ -190,15 +190,17 @@ export default function PortalMessagesPage() {
                 }
               }}
               rows={1}
+              aria-label={`Message the ${session.brand.name} team`}
               placeholder={`Message the ${session.brand.name} team`}
-              className="flex-1 resize-none text-[13.5px] text-[var(--p-text)] placeholder-[var(--p-text-3)] focus:outline-none bg-transparent leading-relaxed max-h-[120px]"
+              className="flex-1 resize-none text-[16px] sm:text-[13.5px] text-[var(--p-text)] placeholder-[var(--p-text-3)] focus:outline-none bg-transparent leading-relaxed max-h-[120px]"
             />
             <button
               onClick={() => void handleSend()}
               disabled={sending || !content.trim()}
-              className="shrink-0 w-8 h-8 rounded-[var(--p-radius-sm)] flex items-center justify-center text-white disabled:opacity-40 hover:opacity-90"
+              className="shrink-0 w-11 h-11 sm:w-8 sm:h-8 rounded-[var(--p-radius-sm)] flex items-center justify-center text-white disabled:opacity-40 hover:opacity-90"
               style={{ backgroundColor: bc }}
               title="Send (Enter)"
+              aria-label="Send message"
             >
               <Send className="h-4 w-4" />
             </button>

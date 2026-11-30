@@ -96,7 +96,7 @@ export function MonthChips({
 }) {
   if (months.length === 0) return null;
   const chipClass = (active: boolean) =>
-    `px-3 h-8 rounded-[var(--p-radius-sm)] text-[12px] font-medium border ${
+    `px-3 h-11 sm:h-8 rounded-[var(--p-radius-sm)] text-[12px] font-medium border ${
       active
         ? "text-white border-transparent"
         : "text-[var(--p-text-2)] border-[var(--p-border)] bg-[var(--p-surface)] hover:border-[var(--p-border-strong)]"
@@ -106,6 +106,7 @@ export function MonthChips({
       {showAll && (
         <button
           onClick={() => onSelect("")}
+          aria-pressed={selected === ""}
           className={chipClass(selected === "")}
           style={selected === "" ? { backgroundColor: brandColor } : {}}
         >
@@ -116,6 +117,7 @@ export function MonthChips({
         <button
           key={m}
           onClick={() => onSelect(m)}
+          aria-pressed={selected === m}
           className={chipClass(selected === m)}
           style={selected === m ? { backgroundColor: brandColor } : {}}
         >

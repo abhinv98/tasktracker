@@ -16,6 +16,7 @@ import {
 } from "@/components/portal/shared";
 import { PortalSkeleton, PortalStatusChip } from "@/components/portal/ui";
 import { DeliverableCard, RemarkComposer, RemarkThread } from "@/components/portal/DeliverableCard";
+import { WaitingForYou } from "@/components/portal/WaitingForYou";
 
 function currentMonthKey(): string {
   const now = new Date();
@@ -51,7 +52,7 @@ export default function PortalJsrPage() {
 
   if (!session || dashboard === undefined) {
     return (
-      <div className="max-w-7xl mx-auto px-6 md:px-10 py-8 space-y-4">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-6 sm:py-8 space-y-4">
         <div className="p-shimmer h-6 w-64" />
         <div className="p-shimmer h-4 w-80" />
         <PortalSkeleton rows={5} />
@@ -74,7 +75,7 @@ export default function PortalJsrPage() {
   const awaitingInput = session.pendingCounts.clientPending;
 
   return (
-    <div className="max-w-7xl mx-auto px-6 md:px-10 py-8 space-y-5">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-6 sm:py-8 space-y-5">
       {/* Greeting header */}
       <div className="flex items-start justify-between gap-4 flex-wrap">
         <div>
@@ -88,12 +89,19 @@ export default function PortalJsrPage() {
         </div>
         <Link
           href={`/portal/${token}/new-task`}
-          className="inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-[var(--p-radius-sm)] text-[12.5px] font-semibold text-white hover:opacity-90"
+          className="inline-flex items-center justify-center gap-1.5 h-11 sm:h-9 px-3.5 rounded-[var(--p-radius-sm)] text-[12.5px] font-semibold text-white hover:opacity-90"
           style={{ backgroundColor: "var(--p-brand)" }}
         >
           <Plus className="h-3.5 w-3.5" /> New request
         </Link>
       </div>
+
+      {/* What the client came to do comes first, unless the team hid that tab. */}
+      {!session.hiddenTabs.includes("pending-client") && (
+        <WaitingForYou token={token} hiddenTabs={session.hiddenTabs} />
+      )}
+
+      <h2 className="p-section pt-2">All your requests</h2>
 
       {/* Summary chips */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -125,6 +133,7 @@ export default function PortalJsrPage() {
         <select
           value={monthFilter}
           onChange={(e) => setMonthFilter(e.target.value)}
+          aria-label="Month"
           className="p-input !w-auto text-[12px]"
         >
           <option value="">All months</option>
@@ -138,7 +147,8 @@ export default function PortalJsrPage() {
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               onClick={() => setTagFilter("")}
-              className={`px-3 h-8 rounded-[var(--p-radius-sm)] text-[12px] font-medium border ${
+              aria-pressed={tagFilter === ""}
+              className={`px-3 h-11 sm:h-8 rounded-[var(--p-radius-sm)] text-[12px] font-medium border ${
                 tagFilter === ""
                   ? "text-white border-transparent"
                   : "text-[var(--p-text-2)] border-[var(--p-border)] bg-[var(--p-surface)] hover:border-[var(--p-border-strong)]"
@@ -151,7 +161,8 @@ export default function PortalJsrPage() {
               <button
                 key={t}
                 onClick={() => setTagFilter(tagFilter === t ? "" : t)}
-                className={`px-3 h-8 rounded-[var(--p-radius-sm)] text-[12px] font-medium border ${
+                aria-pressed={tagFilter === t}
+              className={`px-3 h-11 sm:h-8 rounded-[var(--p-radius-sm)] text-[12px] font-medium border ${
                   tagFilter === t
                     ? "text-white border-transparent"
                     : "text-[var(--p-text-2)] border-[var(--p-border)] bg-[var(--p-surface)] hover:border-[var(--p-border-strong)]"
@@ -246,6 +257,7 @@ function RequestRow({
     <div className="border-b border-[var(--p-border)] last:border-b-0">
       <button
         onClick={onToggle}
+        aria-expanded={open}
         className="flex items-center gap-3 w-full text-left px-5 py-3 hover:bg-[var(--p-surface-2)]"
       >
         <div className="flex-1 min-w-0">

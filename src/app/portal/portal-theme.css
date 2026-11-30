@@ -11,7 +11,7 @@
   --p-border-strong: #d6d3d1;
   --p-text: #1c1917;
   --p-text-2: #57534e;
-  --p-text-3: #a8a29e;
+  --p-text-3: #78716c; /* 4.5:1 on white; the lighter #a8a29e failed contrast */
   /* brand — set inline per portal: style={{ "--p-brand": brand.color }} */
   --p-brand: #1c1917;
   --p-brand-soft: color-mix(in srgb, var(--p-brand) 10%, white);
@@ -111,6 +111,17 @@ textarea.p-input {
   height: auto;
   min-height: 36px;
   padding: 8px 12px;
+}
+/* Phones: 16px stops iOS zooming into a field on focus; 44px is a tap target. */
+@media (max-width: 639px) {
+  .p-input {
+    font-size: 16px;
+    height: 44px;
+  }
+  textarea.p-input {
+    height: auto;
+    min-height: 44px;
+  }
 }
 
 /* Skeleton shimmer — opacity only. */

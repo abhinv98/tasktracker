@@ -2,7 +2,7 @@
 
 import { useMutation, useQuery } from "convex/react";
 import { useAuthToken } from "@convex-dev/auth/react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
 import {
@@ -47,6 +47,8 @@ export default function PortalDeckPage() {
   const [noteFor, setNoteFor] = useState<string | null>(null);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
+  // The ref, not the state, stops a quick second tap sending twice.
+  const busyRef = useRef(false);
   const { toast } = useToast();
   const [commentFor, setCommentFor] = useState<string | null>(null);
 
@@ -62,7 +64,7 @@ export default function PortalDeckPage() {
 
   if (!session || items === undefined) {
     return (
-      <div className="max-w-7xl mx-auto px-6 md:px-10 py-8 space-y-4">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-6 sm:py-8 space-y-4">
         <div className="p-shimmer h-6 w-48" />
         <PortalSkeleton rows={4} variant="cards" />
       </div>
@@ -71,26 +73,33 @@ export default function PortalDeckPage() {
 
   const bc = session.brand.color;
 
-  async function handleApprove(id: string) {
+  async function handleApprove(id: string, title: string) {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(id + ":approve");
     try {
       await approve({ deckItemId: id as Id<"clientDeckItems"> });
+      toast("success", `Approved: ${title}. The team has been told.`);
     } catch {
       toast("error", "That did not go through. Please try again.");
     }
+    busyRef.current = false;
     setBusy(null);
   }
 
-  async function handleRequestChanges(id: string) {
-    if (!note.trim()) return;
+  async function handleRequestChanges(id: string, title: string) {
+    if (!note.trim() || busyRef.current) return;
+    busyRef.current = true;
     setBusy(id + ":changes");
     try {
       await requestChanges({ deckItemId: id as Id<"clientDeckItems">, note: note.trim() });
       setNoteFor(null);
       setNote("");
+      toast("success", `Changes asked for: ${title}. The team has been told.`);
     } catch {
       toast("error", "That did not go through. Please try again.");
     }
+    busyRef.current = false;
     setBusy(null);
   }
 
@@ -147,7 +156,7 @@ export default function PortalDeckPage() {
   }
 
   return (
-    <div className="max-w-7xl mx-auto px-6 md:px-10 py-8 space-y-5">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-6 sm:py-8 space-y-5">
       <PortalPageHeader
         title="Client deck"
         count={items.length}
@@ -208,7 +217,8 @@ export default function PortalDeckPage() {
                 {addFile && (
                   <button
                     onClick={() => setAddFile(null)}
-                    className="p-2 rounded-[var(--p-radius-sm)] hover:bg-[var(--p-surface-2)] text-[var(--p-text-3)] self-center"
+                    aria-label="Remove the file"
+                    className="p-3 sm:p-2 rounded-[var(--p-radius-sm)] hover:bg-[var(--p-surface-2)] text-[var(--p-text-3)] self-center"
                   >
                     <X className="h-4 w-4" />
                   </button>
@@ -258,7 +268,7 @@ export default function PortalDeckPage() {
                   href={item.url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="group relative block aspect-video bg-[var(--p-surface-2)] border-b border-[var(--p-border)]"
+                  className="group relative block aspect-[3/1] sm:aspect-video bg-[var(--p-surface-2)] border-b border-[var(--p-border)]"
                 >
                   <span className="absolute inset-0 flex items-center justify-center">
                     <Icon className="h-8 w-8 text-[var(--p-text-3)]" />
@@ -285,7 +295,7 @@ export default function PortalDeckPage() {
                     ) : item.requiresApproval && item.approvalStatus === "client_approved" ? (
                       <PortalStatusChip label="Approved" dotColor="var(--p-success)" className="shrink-0" />
                     ) : item.requiresApproval && item.approvalStatus === "client_changes_requested" ? (
-                      <PortalStatusChip label="Changes requested" dotColor="var(--p-warning)" className="shrink-0" />
+                      <PortalStatusChip label="Changes asked for" dotColor="var(--p-warning)" className="shrink-0" />
                     ) : null}
                   </div>
                   <p className="text-[11px] text-[var(--p-text-3)] mt-1">
@@ -308,6 +318,8 @@ export default function PortalDeckPage() {
                           <textarea
                             value={note}
                             onChange={(e) => setNote(e.target.value)}
+                            aria-label="What should change?"
+                            autoFocus
                             placeholder="What should change?"
                             rows={2}
                             className="p-input resize-none"
@@ -318,9 +330,9 @@ export default function PortalDeckPage() {
                               variant="secondary"
                               loading={busy === item._id + ":changes"}
                               disabled={!note.trim() || busy !== null}
-                              onClick={() => void handleRequestChanges(item._id)}
+                              onClick={() => void handleRequestChanges(item._id, item.title)}
                             >
-                              <RotateCcw className="h-3.5 w-3.5" /> Send request
+                              <RotateCcw className="h-3.5 w-3.5" /> Send to the team
                             </PortalButton>
                             <PortalButton
                               size="sm"
@@ -340,7 +352,7 @@ export default function PortalDeckPage() {
                             size="sm"
                             loading={busy === item._id + ":approve"}
                             disabled={busy !== null}
-                            onClick={() => void handleApprove(item._id)}
+                            onClick={() => void handleApprove(item._id, item.title)}
                           >
                             <CheckCircle2 className="h-3.5 w-3.5" /> Approve
                           </PortalButton>
@@ -353,7 +365,7 @@ export default function PortalDeckPage() {
                               setNote("");
                             }}
                           >
-                            <Ban className="h-3.5 w-3.5" /> Request changes
+                            <Ban className="h-3.5 w-3.5" /> Ask for changes
                           </PortalButton>
                         </div>
                       )}

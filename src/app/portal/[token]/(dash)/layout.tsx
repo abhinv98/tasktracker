@@ -6,7 +6,8 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "@/convex/_generated/api";
 import { useAuthActions } from "@convex-dev/auth/react";
 import { Inbox, Menu } from "lucide-react";
-import { PortalSidebar, currentPortalTab } from "@/components/portal/PortalSidebar";
+import Link from "next/link";
+import { PortalSidebar, currentPortalTab, portalTabLabel } from "@/components/portal/PortalSidebar";
 import { PortalButton } from "@/components/portal/ui";
 import "../../portal-theme.css";
 
@@ -62,9 +63,12 @@ export default function PortalLayout({ children }: { children: React.ReactNode }
     }
   }, [pathname, user, logEvent]);
 
-  useEffect(() => {
+  // Close the drawer on navigation (state adjusted during render, not in an effect).
+  const [navPath, setNavPath] = useState(pathname);
+  if (navPath !== pathname) {
+    setNavPath(pathname);
     setSidebarOpen(false);
-  }, [pathname]);
+  }
 
   // Hidden tab guard: bounce to JSR Track if the admin hid the current tab
   useEffect(() => {
@@ -111,6 +115,10 @@ export default function PortalLayout({ children }: { children: React.ReactNode }
   }
 
   const bc = session.brand.color;
+  const portalToken = session.portalToken ?? urlToken;
+  const tab = currentPortalTab(pathname);
+  const waiting = session.pendingCounts.clientPending;
+  const waitingTabShown = !session.hiddenTabs.includes("pending-client");
 
   return (
     <div
@@ -118,7 +126,7 @@ export default function PortalLayout({ children }: { children: React.ReactNode }
       style={{ "--p-brand": bc } as React.CSSProperties}
     >
       <PortalSidebar
-        token={session.portalToken ?? urlToken}
+        token={portalToken}
         brand={session.brand}
         userName={session.user.name ?? session.user.email ?? "Client"}
         hiddenTabs={session.hiddenTabs}
@@ -129,22 +137,38 @@ export default function PortalLayout({ children }: { children: React.ReactNode }
       <div className="md:ml-64 flex flex-col min-h-screen">
         {/* Mobile top bar */}
         <header className="md:hidden sticky top-0 z-20 bg-[var(--p-surface)] border-b border-[var(--p-border)]">
-          <div className="flex items-center gap-3 px-4 py-3">
+          <div className="flex items-center gap-2 px-2 py-1.5">
             <button
               onClick={() => setSidebarOpen(true)}
-              className="p-1.5 rounded-[var(--p-radius-sm)] hover:bg-[var(--p-surface-2)] text-[var(--p-text-2)]"
+              aria-label="Open menu"
+              aria-expanded={sidebarOpen}
+              className="w-11 h-11 shrink-0 flex items-center justify-center rounded-[var(--p-radius-sm)] hover:bg-[var(--p-surface-2)] text-[var(--p-text-2)]"
             >
               <Menu className="h-5 w-5" />
             </button>
-            <div
-              className="w-7 h-7 rounded-[var(--p-radius-sm)] flex items-center justify-center"
-              style={{ backgroundColor: "var(--p-brand-soft)" }}
-            >
-              <span className="font-bold text-[12px]" style={{ color: bc }}>
-                {session.brand.name[0]}
-              </span>
+            {/* Where you are: brand, then the page you are on. */}
+            <div className="flex-1 min-w-0">
+              <p className="text-[11px] font-medium text-[var(--p-text-3)] truncate">{session.brand.name}</p>
+              <p className="font-semibold text-[15px] leading-tight text-[var(--p-text)] truncate">
+                {tab ? portalTabLabel(tab) : "Client portal"}
+              </p>
             </div>
-            <p className="font-semibold text-[15px] text-[var(--p-text)]">{session.brand.name}</p>
+            {/* One tap back to what is waiting, from anywhere. */}
+            {waitingTabShown && tab !== "pending-client" && (
+              <Link
+                href={`/portal/${portalToken}/pending-client`}
+                aria-label={`Waiting for you: ${waiting}`}
+                className="shrink-0 inline-flex items-center gap-1.5 h-11 px-3 rounded-[var(--p-radius-sm)] text-[12.5px] font-semibold"
+                style={
+                  waiting > 0
+                    ? { backgroundColor: bc, color: "white" }
+                    : { backgroundColor: "var(--p-surface-2)", color: "var(--p-text-2)" }
+                }
+              >
+                <Inbox className="h-4 w-4" />
+                <span aria-hidden="true">{waiting}</span>
+              </Link>
+            )}
           </div>
         </header>
         <main className="flex-1 min-h-0">{children}</main>

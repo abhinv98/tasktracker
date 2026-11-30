@@ -4,9 +4,9 @@ import { useMutation } from "convex/react";
 import { useState } from "react";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
-import { FileDown } from "lucide-react";
 import { timeAgo } from "./shared";
 import { PortalButton, PortalStatusChip } from "./ui";
+import { FilePreviews } from "./WaitingForYou";
 import { useToast } from "@/components/ui/Toast";
 
 type Remark = {
@@ -83,7 +83,8 @@ export function RemarkComposer({
           }
         }}
         placeholder={placeholder}
-        className="p-input flex-1 !h-8 text-[12px]"
+        aria-label={placeholder}
+        className="p-input flex-1 sm:!h-8 text-[12px]"
       />
       <PortalButton size="sm" loading={submitting} disabled={!content.trim()} onClick={() => void submit()}>
         Send
@@ -94,7 +95,7 @@ export function RemarkComposer({
 
 const DELIVERABLE_STATUS: Record<string, { label: string; dot: string }> = {
   approved: { label: "Approved", dot: "var(--p-success)" },
-  rejected: { label: "Revision requested", dot: "var(--p-danger)" },
+  rejected: { label: "Changes asked for", dot: "var(--p-danger)" },
   pending: { label: "Pending review", dot: "var(--p-warning)" },
 };
 
@@ -124,30 +125,9 @@ export function DeliverableCard({
     <div className="mt-2 rounded-[var(--p-radius-md)] border border-[var(--p-border)] bg-[var(--p-surface-2)] overflow-hidden">
       <div className="px-4 py-3">
         {deliverable.message && <p className="p-secondary mb-2">{deliverable.message}</p>}
-        {deliverable.link && (
-          <a
-            href={deliverable.link}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-[12px] font-medium text-[var(--p-text)] underline decoration-[var(--p-border-strong)] hover:decoration-[var(--p-text)] mb-2 block break-all"
-          >
-            {deliverable.link}
-          </a>
-        )}
-        {deliverable.files && deliverable.files.length > 0 && (
-          <div className="flex flex-wrap gap-2 mb-2">
-            {deliverable.files.map((f, idx) => (
-              <a
-                key={idx}
-                href={f.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--p-radius-sm)] bg-[var(--p-surface)] border border-[var(--p-border)] text-[11px] font-medium text-[var(--p-text-2)] hover:border-[var(--p-border-strong)]"
-              >
-                <FileDown className="h-3 w-3 text-[var(--p-text-3)]" />
-                {f.name}
-              </a>
-            ))}
+        {(deliverable.link || (deliverable.files && deliverable.files.length > 0)) && (
+          <div className="mb-2">
+            <FilePreviews files={deliverable.files} link={deliverable.link} />
           </div>
         )}
         <div className="flex items-center gap-2 text-[11px] text-[var(--p-text-3)]">

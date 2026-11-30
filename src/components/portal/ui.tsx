@@ -32,7 +32,9 @@ export function PortalButton({
   size?: "md" | "sm";
   loading?: boolean;
 }) {
-  const height = (size ?? (variant === "ghost" ? "sm" : "md")) === "sm" ? "h-8 px-3" : "h-9 px-3.5";
+  // 44px tall on phones (tap target), compact from the sm breakpoint up.
+  const height =
+    (size ?? (variant === "ghost" ? "sm" : "md")) === "sm" ? "h-11 sm:h-8 px-3" : "h-11 sm:h-9 px-3.5";
   return (
     <button
       disabled={disabled || loading}
