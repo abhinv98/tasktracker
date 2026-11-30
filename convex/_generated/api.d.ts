@@ -33,6 +33,7 @@ import type * as deliverables from "../deliverables.js";
 import type * as dm from "../dm.js";
 import type * as echo from "../echo.js";
 import type * as freelancers from "../freelancers.js";
+import type * as gmeet from "../gmeet.js";
 import type * as hr from "../hr.js";
 import type * as hrOps from "../hrOps.js";
 import type * as http from "../http.js";
@@ -156,6 +157,7 @@ declare const fullApi: ApiFromModules<{
   dm: typeof dm;
   echo: typeof echo;
   freelancers: typeof freelancers;
+  gmeet: typeof gmeet;
   hr: typeof hr;
   hrOps: typeof hrOps;
   http: typeof http;

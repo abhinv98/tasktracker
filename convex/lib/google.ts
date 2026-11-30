@@ -45,7 +45,8 @@ export async function calendarCall<T>(refreshToken: string, path: string, init: 
   }).catch(() => null);
   if (res?.status === 401 || res?.status === 403) return { status: "reconnect" };
   if (!res?.ok) return { status: "failed" };
-  return { status: "ok", data: (await res.json()) as T };
+  // A delete answers with nothing at all.
+  return { status: "ok", data: (res.status === 204 ? {} : await res.json()) as T };
 }
 
 /** Events on a person's primary calendar between two moments (see calendarCall for the outcomes). */

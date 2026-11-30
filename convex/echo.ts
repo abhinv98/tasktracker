@@ -667,7 +667,7 @@ export const meetingsBetween = action({
     connected: boolean;
     /** Google no longer accepts the stored access: disconnect and connect again on the profile. */
     reconnect?: boolean;
-    events: { id: string; title: string; start: number; end: number; joinUrl: string | null; people: number }[];
+    events: { id: string; title: string; start: number; end: number; joinUrl: string | null; people: number; mine: boolean }[];
   }> => {
     const secret = process.env.ECHO_LINK_SECRET;
     const me = await ctx.runQuery(api.users.getCurrentUser, {});
@@ -703,6 +703,8 @@ export const meetingsBetween = action({
           end: Date.parse(e.end!.dateTime!),
           joinUrl: joinLinkOf(e),
           people: e.attendees?.length ?? 0,
+          // Mine to delete: I made it.
+          mine: e.organizer?.self === true,
         })),
     };
   },

@@ -14,6 +14,7 @@ export type CalendarEvent = {
   end?: { dateTime?: string };
   conferenceData?: { entryPoints?: { entryPointType?: string; uri?: string }[] };
   attendees?: { self?: boolean; responseStatus?: string }[];
+  organizer?: { self?: boolean };
 };
 
 /** The link to join an event's call, if it has one we recognise. Only ever https. */
