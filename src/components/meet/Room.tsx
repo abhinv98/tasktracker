@@ -84,6 +84,16 @@ export function Room({ code, info }: { code: string; info: Info }) {
               </button>
             </div>
           )}
+          {/* Our own word that the screen is being shared, with the way to stop it: the browser's own strip is drawn in
+              the browser's theme and can be very hard to read. */}
+          {sharing && (
+            <div role="status" className="absolute left-3 top-3 z-10 flex items-center gap-3 rounded-full bg-[var(--m-accent)] py-1.5 pl-4 pr-1.5 text-[var(--m-accent-ink)] shadow-[0_8px_24px_rgba(0,0,0,0.45)]">
+              <span className="text-[13px] font-semibold">You are sharing your screen</span>
+              <button type="button" onClick={() => void localParticipant.setScreenShareEnabled(false)} className="h-8 rounded-full bg-[var(--m-accent-ink)] px-3.5 text-[13px] font-semibold text-[var(--m-text)] hover:bg-black">
+                Stop sharing
+              </button>
+            </div>
+          )}
           {/* Someone at the door is answered from wherever you are looking. */}
           {staff && info.waiting.length > 0 && (
             <ul className="absolute left-1/2 top-3 z-10 flex w-[min(94%,420px)] -translate-x-1/2 flex-col gap-2" aria-live="polite">
