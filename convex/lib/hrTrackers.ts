@@ -10,7 +10,7 @@
 /** `job` is a position from the website's roles (recruitJobs.sourceId, kept as
  *  text): it is what ties an open position, or a candidate shortlisted from the
  *  website, to the people allowed to work on it. */
-export type FieldType = "text" | "long" | "number" | "date" | "time" | "select" | "user" | "ref" | "job" | "link" | "pipeline" | "team";
+export type FieldType = "text" | "long" | "number" | "date" | "time" | "select" | "user" | "ref" | "job" | "link" | "pipeline" | "team" | "contacts";
 
 export type TrackerKey =
   | "rounds" | "pipeline" | "interviews" | "assignments" | "offers" | "onboarding"
@@ -42,6 +42,9 @@ export type Field = {
   auto?: boolean;
   /** What applicants typed, in whatever form: shown as lakhs a year, or as years. */
   as?: "lpa" | "years";
+  /** Kept as it was typed before a better field replaced it: never a box in the
+   *  form, shown read-only beside its replacement until HR clears it. */
+  old?: boolean;
 };
 
 import { webLink } from "./links";
@@ -347,8 +350,10 @@ export const TRACKERS = {
     fields: [
       f("institute", "Institute / college", "text", { required: true, ...col }),
       f("city", "City", "text", col),
-      f("spoc", "Institute SPOC", "text"),
-      f("contact", "Contact / email", "text"),
+      // The people to talk to, the first one the main contact (see cleanContacts).
+      f("contacts", "Institute SPOC", "contacts", col),
+      f("spoc", "Institute SPOC", "text", { old: true }),
+      f("contact", "Contact / email", "text", { old: true }),
       f("owner", "Relationship owner", "user", col),
       f("roles", "Relevant roles", "text"),
       f("contactStarted", "Contact started", "date"),
@@ -480,6 +485,11 @@ export function cleanFields(tracker: TrackerKey, input: Record<string, unknown>)
       if (field.required) throw new Error(`${field.label} is required`);
       continue;
     }
+    if (field.type === "contacts") {
+      const list = cleanContacts(raw);
+      if (list.length) out[field.key] = JSON.stringify(list);
+      continue;
+    }
     if (field.type === "number") {
       const n = typeof raw === "number" ? raw : Number(raw);
       if (!Number.isFinite(n) || n < 0) throw new Error(`${field.label} must be a number`);
@@ -501,6 +511,76 @@ export function cleanFields(tracker: TrackerKey, input: Record<string, unknown>)
     if (text.length > maxLength(field)) throw new Error(`${field.label} is too long (${maxLength(field)} characters at most)`);
     out[field.key] = text;
   }
+  return out;
+}
+
+/** One point of contact. A `contacts` field holds a list of them as JSON text, so `fields` stays text and numbers. */
+export type Contact = { name: string; role?: string; email?: string; phone?: string };
+
+export const CONTACT_MAX = { count: 10, name: 100, role: 100, email: 200, phone: 30 } as const;
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const PHONE = /^[\d+\-() ]+$/;
+
+/** A stored or typed list, read leniently for showing: every line kept, blanks as "". */
+export function parseContacts(value: unknown): Required<Contact>[] {
+  let list: unknown = value;
+  if (typeof value === "string") {
+    try {
+      list = JSON.parse(value);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(list)) return [];
+  const str = (x: unknown) => (typeof x === "string" ? x : "");
+  return list
+    .filter((c): c is Record<string, unknown> => !!c && typeof c === "object")
+    .map((c) => ({ name: str(c.name), role: str(c.role), email: str(c.email), phone: str(c.phone) }));
+}
+
+/** Every name, role, email and phone of a list, for search. */
+export const contactsText = (value: unknown) =>
+  parseContacts(value)
+    .flatMap((c) => [c.name, c.role, c.email, c.phone])
+    .filter(Boolean)
+    .join(" ");
+
+/**
+ * Check a list of contacts (JSON text) and return it trimmed, blank lines
+ * dropped. Throws a plain message naming the line, counted as on the form.
+ */
+export function cleanContacts(raw: unknown): Contact[] {
+  let list: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      list = JSON.parse(raw);
+    } catch {
+      throw new Error("Points of contact are not valid");
+    }
+  }
+  if (!Array.isArray(list)) throw new Error("Points of contact are not valid");
+  const out: Contact[] = [];
+  list.forEach((item, i) => {
+    const line = `Contact ${i + 1}`;
+    if (!item || typeof item !== "object") throw new Error(`${line} is not valid`);
+    const get = (key: string) => {
+      const v = (item as Record<string, unknown>)[key];
+      if (v === undefined || v === null) return "";
+      if (typeof v !== "string") throw new Error(`${line}: ${key} is not valid`);
+      return v.trim();
+    };
+    const [name, role, email, phone] = [get("name"), get("role"), get("email"), get("phone")];
+    if (!name && !role && !email && !phone) return;
+    if (!name) throw new Error(`${line}: add a name`);
+    if (name.length > CONTACT_MAX.name) throw new Error(`${line}: the name is too long (${CONTACT_MAX.name} characters at most)`);
+    if (role.length > CONTACT_MAX.role) throw new Error(`${line}: the role is too long (${CONTACT_MAX.role} characters at most)`);
+    if (email && (email.length > CONTACT_MAX.email || !EMAIL.test(email))) throw new Error(`${line}: the email does not look right`);
+    if (phone && (!PHONE.test(phone) || !/\d/.test(phone))) throw new Error(`${line}: a phone number can only have digits, spaces and + - ( )`);
+    if (phone.length > CONTACT_MAX.phone) throw new Error(`${line}: the phone number is too long (${CONTACT_MAX.phone} characters at most)`);
+    if (!email && !phone) throw new Error(`${line}: add an email or a phone number`);
+    out.push({ name, ...(role && { role }), ...(email && { email }), ...(phone && { phone }) });
+  });
+  if (out.length > CONTACT_MAX.count) throw new Error(`${CONTACT_MAX.count} contacts at most`);
   return out;
 }
 

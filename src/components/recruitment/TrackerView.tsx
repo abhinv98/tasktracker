@@ -11,7 +11,7 @@ import type { Id } from "@/convex/_generated/dataModel";
 import { Button, EmptyState, PageHeader, SkeletonPageHeader, SkeletonTable, useConfirm, useToast } from "@/components/ui";
 import { iconButtonClass, iconButtonDangerClass } from "@/components/ui/classes";
 import { FilterTray, SearchField, StatChips } from "@/components/ui/Tray";
-import { TRACKERS, TRACKER_KEYS, type TrackerKey } from "@/convex/lib/hrTrackers";
+import { TRACKERS, TRACKER_KEYS, contactsText, type TrackerKey } from "@/convex/lib/hrTrackers";
 import { webLink } from "@/convex/lib/links";
 import { ATTENTION, derived, health, isLive, type Row } from "@/lib/hrHealth";
 import { parseCtcLpa, parseYears } from "@/lib/recruitParse";
@@ -176,7 +176,7 @@ export function TrackerView({ tracker }: { tracker: TrackerKey }) {
       (!dated || inRange(String(row.fields.date ?? ""), range)) &&
       filterFields.every((f) => !chosen[f.key] || filedAt(f, row) === chosen[f.key]) &&
       (!needle ||
-        `${row.code} ${columns.map((f) => show(f, row, data)).join(" ")}`.toLowerCase().includes(needle))
+        `${row.code} ${columns.map((f) => (f.type === "contacts" ? `${show(f, row, data)} ${contactsText(row.fields[f.key])}` : show(f, row, data))).join(" ")}`.toLowerCase().includes(needle))
   );
   const sorting = sort && columns.find((f) => f.key === sort.key);
   const keyed = narrowed.filter(({ label }) => inChip(label, chip));

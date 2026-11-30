@@ -5,7 +5,7 @@ import { useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import { Badge } from "@/components/ui";
 import { STANDARD, STANDARD_STEPS, mergeNames, type Step } from "@/convex/lib/hirePipeline";
-import { TRACKERS, type Field, type TrackerKey } from "@/convex/lib/hrTrackers";
+import { TRACKERS, parseContacts, type Field, type TrackerKey } from "@/convex/lib/hrTrackers";
 import type { Team } from "@/lib/recruitTeams";
 import { formatLpa, formatYears, parseCtcLpa, parseYears } from "@/lib/recruitParse";
 import { toBook, todayIST, tone, type Book, type Row } from "@/lib/hrHealth";
@@ -197,6 +197,12 @@ export function fmtDate(date: string, today: string) {
 export function show(field: Field, row: Row, data: HrData): string {
   // Nothing picked still means one applies: its position's.
   const value = field.type === "pipeline" ? row.pipeline : field.type === "team" ? row.team : row.fields[field.key];
+  if (field.type === "contacts") {
+    // The main contact, "+2" for the rest. Before anyone was listed: what was typed in the old boxes.
+    const named = parseContacts(value).filter((c) => c.name);
+    if (named.length) return named.length > 1 ? `${named[0].name} +${named.length - 1}` : named[0].name;
+    return fieldsOf(row.tracker).filter((f) => f.old).map((f) => String(row.fields[f.key] ?? "")).find(Boolean) ?? "";
+  }
   if (value === null || value === undefined || value === "") return "";
   if (field.type === "user") return data.personName(String(value));
   // A removed position is not on the list: what they applied for is still known.

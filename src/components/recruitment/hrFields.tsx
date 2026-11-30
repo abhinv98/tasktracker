@@ -2,12 +2,12 @@
 
 import { useState } from "react";
 import { useMutation } from "convex/react";
-import { ExternalLink } from "lucide-react";
+import { ExternalLink, Mail, Phone, Plus, X } from "lucide-react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { Button, useToast } from "@/components/ui";
-import { fieldBaseClass, fieldClass } from "@/components/ui/classes";
-import { maxLength, type Field, type TrackerKey } from "@/convex/lib/hrTrackers";
+import { fieldBaseClass, fieldClass, iconButtonClass, iconButtonDangerClass } from "@/components/ui/classes";
+import { CONTACT_MAX, maxLength, parseContacts, type Field, type TrackerKey } from "@/convex/lib/hrTrackers";
 import type { Row } from "@/lib/hrHealth";
 import { CLOSING } from "@/convex/lib/hirePipeline";
 import { webLink } from "@/convex/lib/links";
@@ -135,9 +135,19 @@ export function FieldGrid({
   onChange: (key: string, value: string) => void;
   data: HrData;
 }) {
+  const old = fields.filter((f) => f.old);
   return (
     <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
-      {fields.map((f) => (
+      {fields.filter((f) => !f.old).map((f) =>
+        f.type === "contacts" ? (
+          <ContactsInput
+            key={f.key}
+            value={draft[f.key] ?? ""}
+            onChange={(value) => onChange(f.key, value)}
+            old={old.map((o) => ({ label: o.label, text: (draft[o.key] ?? "").trim() }))}
+            onClearOld={() => old.forEach((o) => onChange(o.key, ""))}
+          />
+        ) : (
         <label key={f.key} className={`block ${f.type === "long" ? "sm:col-span-2" : ""}`}>
           <span className="mb-1 block text-[12px] font-medium text-[var(--text-secondary)]">
             {f.label}
@@ -145,8 +155,120 @@ export function FieldGrid({
           </span>
           <FieldInput field={f} value={draft[f.key] ?? ""} onChange={(value) => onChange(f.key, value)} data={data} draft={draft} />
         </label>
-      ))}
+        )
+      )}
     </div>
+  );
+}
+
+const labelClass = "mb-1 block text-[12px] font-medium text-[var(--text-secondary)]";
+
+/**
+ * Points of contact: a list of people, the first the main contact. The value
+ * travels as JSON text like any other field (hrTrackers.cleanContacts checks it).
+ * `old` is what was typed into the boxes this replaced, shown until cleared.
+ */
+function ContactsInput({
+  value,
+  onChange,
+  old,
+  onClearOld,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  old: { label: string; text: string }[];
+  onClearOld: () => void;
+}) {
+  const list = parseContacts(value);
+  // The earlier entry shows while the row, as it was opened, has no contacts: retyping it does not hide it.
+  const [hadNone] = useState(list.every((c) => !c.name.trim()));
+  const earlier = hadNone ? old.filter((o) => o.text) : [];
+  const set = (next: typeof list) => onChange(next.length ? JSON.stringify(next) : "");
+  const edit = (i: number, key: keyof (typeof list)[number], text: string) => set(list.map((c, j) => (j === i ? { ...c, [key]: text } : c)));
+
+  return (
+    <fieldset className="min-w-0 sm:col-span-2">
+      <legend className={labelClass}>Points of contact</legend>
+      {earlier.length > 0 && (
+        <div className="mb-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] px-3 py-2.5 text-[12px]">
+          <p className="font-medium text-[var(--text-primary)]">Earlier entry</p>
+          <p className="mt-0.5 text-[var(--text-muted)]">Retype it as contacts below, then clear it.</p>
+          <dl className="mt-2 space-y-1">
+            {earlier.map((o) => (
+              <div key={o.label}>
+                <dt className="inline text-[var(--text-muted)]">{o.label}: </dt>
+                <dd className="inline whitespace-pre-wrap break-words text-[var(--text-primary)]">{o.text}</dd>
+              </div>
+            ))}
+          </dl>
+          <Button type="button" size="sm" variant="secondary" className="mt-2" onClick={onClearOld}>
+            Clear earlier entry
+          </Button>
+        </div>
+      )}
+      <ol className="space-y-3">
+        {list.map((c, i) => {
+          const line = i === 0 ? "Main contact" : `Contact ${i + 1}`;
+          const email = c.email.trim();
+          const phone = c.phone.replace(/[^\d+]/g, "");
+          return (
+            <li key={i} className="rounded-lg border border-[var(--border-subtle)] p-3">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <span className="text-[12px] font-medium text-[var(--text-primary)]">{line}</span>
+                <button type="button" aria-label={`Remove ${line.toLowerCase()}`} className={iconButtonDangerClass} onClick={() => set(list.filter((_, j) => j !== i))}>
+                  <X size={14} />
+                </button>
+              </div>
+              <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
+                <label className="block">
+                  <span className={labelClass}>
+                    Name<span className="text-[var(--danger)]"> *</span>
+                  </span>
+                  <input value={c.name} required maxLength={CONTACT_MAX.name} onChange={(e) => edit(i, "name", e.target.value)} className={`${fieldClass} w-full`} />
+                </label>
+                <label className="block">
+                  <span className={labelClass}>Role</span>
+                  <input value={c.role} placeholder="For example Placement head" maxLength={CONTACT_MAX.role} onChange={(e) => edit(i, "role", e.target.value)} className={`${fieldClass} w-full`} />
+                </label>
+                <label className="block">
+                  <span className={labelClass}>Email</span>
+                  <span className="flex items-center gap-1">
+                    <input type="email" value={c.email} maxLength={CONTACT_MAX.email} onChange={(e) => edit(i, "email", e.target.value)} className={`${fieldClass} min-w-0 flex-1`} />
+                    {email && (
+                      <a href={`mailto:${email}`} aria-label={`Email ${c.name.trim() || line.toLowerCase()}`} className={iconButtonClass}>
+                        <Mail size={14} aria-hidden />
+                      </a>
+                    )}
+                  </span>
+                </label>
+                <label className="block">
+                  <span className={labelClass}>Phone</span>
+                  <span className="flex items-center gap-1">
+                    <input type="tel" value={c.phone} maxLength={CONTACT_MAX.phone} onChange={(e) => edit(i, "phone", e.target.value)} className={`${fieldClass} min-w-0 flex-1`} />
+                    {/\d/.test(phone) && (
+                      <a href={`tel:${phone}`} aria-label={`Call ${c.name.trim() || line.toLowerCase()}`} className={iconButtonClass}>
+                        <Phone size={14} aria-hidden />
+                      </a>
+                    )}
+                  </span>
+                </label>
+              </div>
+            </li>
+          );
+        })}
+      </ol>
+      <Button
+        type="button"
+        size="sm"
+        variant="secondary"
+        className={list.length ? "mt-3" : ""}
+        disabled={list.length >= CONTACT_MAX.count}
+        onClick={() => set([...list, { name: "", role: "", email: "", phone: "" }])}
+      >
+        <Plus size={13} />
+        {list.length >= CONTACT_MAX.count ? `${CONTACT_MAX.count} contacts at most` : "Add a contact"}
+      </Button>
+    </fieldset>
   );
 }
 
