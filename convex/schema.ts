@@ -418,7 +418,8 @@ export default defineSchema({
       v.literal("deck_approved"),
       v.literal("deck_changes_requested"),
       v.literal("client_feedback"),
-      v.literal("interview")
+      v.literal("interview"),
+      v.literal("meeting_invite")
     ),
     title: v.string(),
     message: v.string(),
@@ -1480,7 +1481,14 @@ export default defineSchema({
     /** What Google granted, space separated. Older rows have none: read only (lib/google.ts canWriteCalendar). */
     scope: v.optional(v.string()),
     connectedAt: v.number(),
+    /** Google's sync token: where convex/calendarInvites.ts last stopped reading changes. */
+    syncToken: v.optional(v.string()),
   }).index("by_user", ["userId"]),
+  /** An outside meeting invite already told to its person (convex/calendarInvites.ts). Only the Google event id. */
+  calendarInvites: defineTable({
+    userId: v.id("users"),
+    eventId: v.string(),
+  }).index("by_user_event", ["userId", "eventId"]),
 
   // ─── INTERVIEW BOOKING (convex/booking.ts) ─────
   /** When someone takes interviews: weekly free times in India time, cut into slots of `minutes`. */

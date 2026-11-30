@@ -47,4 +47,11 @@ crons.daily(
   internal.recruitSetup.closePositions
 );
 
+// Tell staff about new meeting invites from people outside the company (Google Calendar changes).
+crons.interval(
+  "calendar invites",
+  { minutes: 5 },
+  internal.calendarInvites.checkInvites
+);
+
 export default crons;

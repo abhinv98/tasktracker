@@ -8,6 +8,8 @@ export type CalendarEvent = {
   summary?: string;
   hangoutLink?: string;
   location?: string;
+  /** Read only for a pasted call link: invites from Outlook (Teams) and Zoom put it here, often as HTML. */
+  description?: string;
   start?: { dateTime?: string };
   end?: { dateTime?: string };
   conferenceData?: { entryPoints?: { entryPointType?: string; uri?: string }[] };
@@ -23,6 +25,11 @@ export function joinLinkOf(e: CalendarEvent): string | null {
     // zoom.us ("evilzoom.us" is not), and punctuation after the link is not part of it.
     e.location
       ?.match(/https:\/\/(?:meet\.google\.com|(?:[\w-]+\.)*zoom\.us|teams\.microsoft\.com|teams\.live\.com)\/[^\s<>"]+/)?.[0]
+      .replace(/[.,;:!?)\]]+$/, ""),
+    // Same rule for the description; in HTML the link's "&" is written "&amp;".
+    e.description
+      ?.match(/https:\/\/(?:meet\.google\.com|(?:[\w-]+\.)*zoom\.us|teams\.microsoft\.com|teams\.live\.com)\/[^\s<>"']+/)?.[0]
+      .replace(/&amp;/g, "&")
       .replace(/[.,;:!?)\]]+$/, ""),
   ];
   return candidates.find((u): u is string => typeof u === "string" && u.startsWith("https://")) ?? null;

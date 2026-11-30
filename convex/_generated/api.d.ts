@@ -21,6 +21,7 @@ import type * as brandDocuments from "../brandDocuments.js";
 import type * as brandLinks from "../brandLinks.js";
 import type * as brands from "../brands.js";
 import type * as briefs from "../briefs.js";
+import type * as calendarInvites from "../calendarInvites.js";
 import type * as chat from "../chat.js";
 import type * as clientPortal from "../clientPortal.js";
 import type * as clientUsers from "../clientUsers.js";
@@ -141,6 +142,7 @@ declare const fullApi: ApiFromModules<{
   brandLinks: typeof brandLinks;
   brands: typeof brands;
   briefs: typeof briefs;
+  calendarInvites: typeof calendarInvites;
   chat: typeof chat;
   clientPortal: typeof clientPortal;
   clientUsers: typeof clientUsers;

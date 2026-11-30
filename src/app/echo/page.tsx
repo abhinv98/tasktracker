@@ -43,13 +43,17 @@ export default function EchoHomePage() {
       <h2 className="mt-10 text-[20px] font-semibold">How Echo uses Google Calendar</h2>
       <p className="mt-3">
         A team member can choose to connect their Google Calendar from their profile page. Echo asks for one
-        permission, to see and edit their calendar events. Echo reads events for two things:
+        permission, to see and edit their calendar events. Echo reads events for three things:
       </p>
       <ul className="mt-3 list-disc pl-5 flex flex-col gap-2">
         <li>to show that person today&apos;s meetings on their task tracker dashboard, each with a link to join;</li>
         <li>
           to find the invite for a meeting Echo recorded and read its title and its guests&apos; names and email
-          addresses, so the notes say who was in the meeting and action items go to the right person.
+          addresses, so the notes say who was in the meeting and action items go to the right person;
+        </li>
+        <li>
+          to tell that person in the task tracker about new meeting invites from people outside the company. For this
+          Echo keeps the id of each such event and the notification text: the title, the time and who invited them.
         </li>
       </ul>
       <p className="mt-3">
