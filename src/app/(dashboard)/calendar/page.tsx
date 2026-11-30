@@ -80,12 +80,12 @@ export default function CalendarPage() {
       gone = true;
     };
   }, [week, googleBetween, refresh]);
-  const nowLine = useRef<HTMLSpanElement>(null);
-  const loaded = OWN_ROOMS ? meetings !== undefined : google !== null;
+  const grid = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    // Open on the part of the day it is now.
-    if (loaded) nowLine.current?.scrollIntoView({ block: "center" });
-  }, [loaded]);
+    // Open on the part of the day it is now; another week opens on the morning.
+    const hour = monday(Date.now()) === week ? new Date().getHours() : 9;
+    grid.current?.scrollTo({ top: Math.max(0, (hour - 1.5) * HOUR) });
+  }, [week]);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
@@ -122,9 +122,9 @@ export default function CalendarPage() {
       google: g,
     })),
   ].filter((it) => it.start >= week && it.start < week + 7 * DAY);
-  // The hours drawn: the working day, stretched to hold anything earlier or later.
-  const first = Math.min(8, ...items.map((it) => new Date(it.start).getHours()));
-  const last = Math.max(20, ...items.map((it) => Math.min(24, Math.ceil((new Date(it.start).getHours() * 60 + new Date(it.start).getMinutes() + it.minutes) / 60))));
+  // The whole day is drawn, midnight to midnight, in a box that scrolls.
+  const first = 0;
+  const last = 24;
   const next = items.filter((it) => it.start + it.minutes * 60_000 > now && it.meeting?.status !== "ended").sort((a, b) => a.start - b.start)[0];
   const shown = meetings?.find((m) => m.code === open) ?? null;
 
@@ -274,13 +274,13 @@ export default function CalendarPage() {
       </div>
 
       {/* Wide screens: the week as a grid of hours. Click an empty hour to make a meeting there. */}
-      <div className="hidden overflow-x-auto rounded-lg border border-[var(--border)] bg-white md:block">
+      <div ref={grid} className="hidden max-h-[calc(100dvh-250px)] min-h-[360px] overflow-auto rounded-lg border border-[var(--border)] bg-white md:block">
         <div className="grid min-w-[860px] grid-cols-[52px_repeat(7,minmax(0,1fr))]">
-          <div className="border-b border-[var(--border-subtle)]" />
+          <div className="sticky top-0 z-[3] border-b border-[var(--border-subtle)] bg-white" />
           {days.map((d) => {
             const today = dayKey(d) === dayKey(now);
             return (
-              <div key={d} className={`border-b border-l border-[var(--border-subtle)] px-2 py-2 text-[12px] font-medium ${today ? "text-[var(--accent-admin-text)]" : "text-[var(--text-secondary)]"}`}>
+              <div key={d} className={`sticky top-0 z-[3] border-b border-l border-[var(--border-subtle)] bg-white px-2 py-2 text-[12px] font-medium ${today ? "text-[var(--accent-admin-text)]" : "text-[var(--text-secondary)]"}`}>
                 {new Date(d).toLocaleDateString("en-IN", { weekday: "short" })} <span className="text-[14px] font-semibold text-[var(--text-primary)]">{new Date(d).getDate()}</span>
               </div>
             );
@@ -307,7 +307,7 @@ export default function CalendarPage() {
                 }}
               >
                 {dayKey(d) === dayKey(now) && new Date(now).getHours() >= first && new Date(now).getHours() < last && (
-                  <span ref={nowLine} aria-hidden className="pointer-events-none absolute inset-x-0 z-[1] h-px bg-[var(--accent-admin-strong)]" style={{ top: ((new Date(now).getHours() * 60 + new Date(now).getMinutes() - first * 60) / 60) * HOUR }}>
+                  <span aria-hidden className="pointer-events-none absolute inset-x-0 z-[1] h-px bg-[var(--accent-admin-strong)]" style={{ top: ((new Date(now).getHours() * 60 + new Date(now).getMinutes() - first * 60) / 60) * HOUR }}>
                     <span className="absolute -left-1 -top-1 h-2 w-2 rounded-full bg-[var(--accent-admin-strong)]" />
                   </span>
                 )}
@@ -350,7 +350,7 @@ export default function CalendarPage() {
         </div>
       </div>
       <p className="mt-2 hidden flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-[var(--text-muted)] md:flex">
-        <span>Click an empty hour to make a meeting there.</span>
+        <span>All 24 hours are here: scroll inside the calendar. Click an empty hour to make a meeting there.</span>
         {[
           ...(OWN_ROOMS ? [["Our meetings", "var(--accent-admin)"]] : []),
           ["Interviews", "var(--accent-employee)"],
