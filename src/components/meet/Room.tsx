@@ -11,6 +11,7 @@ import {
   ParticipantTile,
   RoomAudioRenderer,
   isTrackReference,
+  useAudioPlayback,
   useChat,
   useLocalParticipant,
   useParticipants,
@@ -18,7 +19,7 @@ import {
   useTracks,
 } from "@livekit/components-react";
 import { RoomEvent, Track, type Participant } from "livekit-client";
-import { AudioLines, Check, Link2, ListChecks, LogOut, MessageSquare, Mic, MicOff, MonitorUp, PhoneOff, Send, Trash2, Users, Video, VideoOff, X } from "lucide-react";
+import { AudioLines, Check, Link2, ListChecks, LogOut, MessageSquare, Mic, MicOff, MonitorUp, PhoneOff, Send, Trash2, Users, Video, VideoOff, Volume2, X } from "lucide-react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 
@@ -56,24 +57,8 @@ export function Room({ code, info }: { code: string; info: Info }) {
     setTab(next === tab ? null : next);
   };
 
-  // M, V, C and P, as in every call tool, unless someone is typing.
-  const keys = useRef({ mic, cam, show });
-  useEffect(() => {
-    keys.current = { mic, cam, show };
-  });
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const el = e.target as HTMLElement | null;
-      if (e.metaKey || e.ctrlKey || e.altKey || (el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
-      const k = e.key.toLowerCase();
-      if (k === "m") void localParticipant.setMicrophoneEnabled(!keys.current.mic);
-      else if (k === "v") void localParticipant.setCameraEnabled(!keys.current.cam);
-      else if (k === "c") keys.current.show("chat");
-      else if (k === "p") keys.current.show("people");
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [localParticipant]);
+  // A browser may refuse to play sound until the page is clicked. Then nobody is heard, so say so and offer the click.
+  const sound = useAudioPlayback(room);
 
   async function endForAll() {
     setEnding(true);
@@ -91,6 +76,14 @@ export function Room({ code, info }: { code: string; info: Info }) {
       <div className="relative flex min-h-0 flex-1">
         <main className="relative min-w-0 flex-1">
           <Stage />
+          {!sound.canPlayAudio && (
+            <div role="alert" className="absolute inset-x-0 bottom-4 z-10 flex justify-center px-3">
+              <button type="button" onClick={() => void sound.startAudio()} className="inline-flex h-12 items-center gap-2 rounded-full bg-[var(--m-accent)] px-5 text-[14px] font-semibold text-[var(--m-accent-ink)] shadow-[0_8px_24px_rgba(0,0,0,0.45)] hover:brightness-110">
+                <Volume2 size={18} aria-hidden />
+                Your browser muted the meeting. Click to hear everyone.
+              </button>
+            </div>
+          )}
           {/* Someone at the door is answered from wherever you are looking. */}
           {staff && info.waiting.length > 0 && (
             <ul className="absolute left-1/2 top-3 z-10 flex w-[min(94%,420px)] -translate-x-1/2 flex-col gap-2" aria-live="polite">
@@ -149,10 +142,10 @@ export function Room({ code, info }: { code: string; info: Info }) {
           <Clock startsAt={info.startedAt ?? info.startsAt} minutes={info.minutes} />
         </div>
         <div className="col-start-2 flex items-center gap-2">
-          <Key label={mic ? "Mute" : "Unmute"} hint="M" off={!mic} onClick={() => void localParticipant.setMicrophoneEnabled(!mic)}>
+          <Key label={mic ? "Mute" : "Unmute"} off={!mic} onClick={() => void localParticipant.setMicrophoneEnabled(!mic)}>
             {mic ? <Mic size={19} /> : <MicOff size={19} />}
           </Key>
-          <Key label={cam ? "Stop camera" : "Start camera"} hint="V" off={!cam} onClick={() => void localParticipant.setCameraEnabled(!cam)}>
+          <Key label={cam ? "Stop camera" : "Start camera"} off={!cam} onClick={() => void localParticipant.setCameraEnabled(!cam)}>
             {cam ? <Video size={19} /> : <VideoOff size={19} />}
           </Key>
           {typeof navigator !== "undefined" && !!navigator.mediaDevices?.getDisplayMedia && (
@@ -195,10 +188,10 @@ export function Room({ code, info }: { code: string; info: Info }) {
           </div>
         </div>
         <div className="col-start-3 flex items-center justify-end gap-2">
-          <Key label="People" hint="P" on={tab === "people"} badge={staff && info.waiting.length ? info.waiting.length : undefined} onClick={() => show("people")}>
+          <Key label="People" on={tab === "people"} badge={staff && info.waiting.length ? info.waiting.length : undefined} onClick={() => show("people")}>
             <Users size={19} />
           </Key>
-          <Key label="Chat" hint="C" on={tab === "chat"} badge={unread || undefined} onClick={() => show("chat")}>
+          <Key label="Chat" on={tab === "chat"} badge={unread || undefined} onClick={() => show("chat")}>
             <MessageSquare size={19} />
           </Key>
           {staff && (
@@ -213,13 +206,13 @@ export function Room({ code, info }: { code: string; info: Info }) {
 }
 
 /** One control in the dock. Its state is in its colour and its label, never colour alone. */
-function Key({ label, hint, on, off, badge, className = "grid", onClick, children }: { label: string; hint?: string; on?: boolean; off?: boolean; badge?: number; className?: string; onClick: () => void; children: React.ReactNode }) {
+function Key({ label, on, off, badge, className = "grid", onClick, children }: { label: string; on?: boolean; off?: boolean; badge?: number; className?: string; onClick: () => void; children: React.ReactNode }) {
   return (
     <button
       type="button"
       aria-label={label}
       aria-pressed={on ?? (off === undefined ? undefined : !off)}
-      title={hint ? `${label} (${hint})` : label}
+      title={label}
       onClick={onClick}
       className={`relative ${className} h-12 w-12 place-items-center rounded-full transition-colors ${
         off ? "bg-[var(--m-danger-soft)] text-[var(--m-danger)] hover:bg-[rgba(232,96,79,0.26)]" : on ? "bg-[var(--m-accent)] text-[var(--m-accent-ink)] hover:brightness-110" : "bg-[var(--m-raised)] text-[var(--m-text)] hover:bg-[var(--m-hover)]"
