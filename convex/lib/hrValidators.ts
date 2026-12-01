@@ -43,3 +43,29 @@ export const leaveStatusValidator = v.union(
   v.literal("rejected"),
   v.literal("cancelled"),
 );
+
+export const documentKindValidator = v.union(
+  v.literal("id_proof"),
+  v.literal("address_proof"),
+  v.literal("offer_letter"),
+  v.literal("appointment_letter"),
+  v.literal("experience_letter"),
+  v.literal("contract"),
+  v.literal("resume"),
+  v.literal("certificate"),
+  v.literal("payslip"),
+  v.literal("other"),
+);
+
+export const checklistKindValidator = v.union(
+  v.literal("onboarding"),
+  v.literal("offboarding"),
+);
+
+export const checklistOwnerValidator = v.union(
+  v.literal("hr"),
+  v.literal("manager"),
+  v.literal("it"),
+  v.literal("finance"),
+  v.literal("employee"),
+);

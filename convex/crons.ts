@@ -83,4 +83,31 @@ crons.cron(
   {},
 );
 
+// HRMS people, documents and checklists (convex/hrJobs.ts).
+crons.daily(
+  "people milestones - 09:00 IST",
+  { hourUTC: 3, minuteUTC: 30 },
+  internal.hrJobs.dailyPeopleEvents,
+  {},
+);
+crons.daily(
+  "document expiry - 09:15 IST",
+  { hourUTC: 3, minuteUTC: 45 },
+  internal.hrJobs.notifyExpiringDocuments,
+  {},
+);
+crons.daily(
+  "checklist reminders - 09:20 IST",
+  { hourUTC: 3, minuteUTC: 50 },
+  internal.hrJobs.remindDue,
+  {},
+);
+// The day after a last working day: notice period closes and the login goes off.
+crons.daily(
+  "process exits - 00:05 IST",
+  { hourUTC: 18, minuteUTC: 35 },
+  internal.hrJobs.processExits,
+  {},
+);
+
 export default crons;

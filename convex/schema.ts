@@ -3,6 +3,9 @@ import { v } from "convex/values";
 import { authTables } from "@convex-dev/auth/server";
 import {
   attendanceStatusValidator,
+  checklistKindValidator,
+  checklistOwnerValidator,
+  documentKindValidator,
   employeeStatusValidator,
   employmentTypeValidator,
   halfDayValidator,
@@ -1620,8 +1623,26 @@ export default defineSchema({
     departmentId: v.optional(v.id("hrDepartments")),
     status: v.optional(employeeStatusValidator),
     joiningDate: v.optional(v.string()), // YYYY-MM-DD
-    exitDate: v.optional(v.string()),
+    exitDate: v.optional(v.string()), // the last working day
     employmentType: v.optional(employmentTypeValidator),
+    // The profile. Name, email, designation and photo stay on `users`.
+    employeeCode: v.optional(v.string()),
+    phone: v.optional(v.string()),
+    dateOfBirth: v.optional(v.string()),
+    gender: v.optional(v.string()),
+    workLocation: v.optional(v.string()),
+    address: v.optional(v.string()),
+    emergencyContactName: v.optional(v.string()),
+    emergencyContactPhone: v.optional(v.string()),
+    bankName: v.optional(v.string()),
+    bankAccountNumber: v.optional(v.string()),
+    ifscCode: v.optional(v.string()),
+    panNumber: v.optional(v.string()),
+    probationEndDate: v.optional(v.string()), // YYYY-MM-DD
+    noticePeriodDays: v.optional(v.number()),
+    exitReason: v.optional(v.string()),
+    internshipStart: v.optional(v.string()), // YYYY-MM-DD
+    internshipEnd: v.optional(v.string()), // YYYY-MM-DD
   })
     .index("by_user", ["userId"])
     .index("by_manager", ["managerId"]),
@@ -1647,6 +1668,110 @@ export default defineSchema({
     description: v.optional(v.string()),
     headId: v.optional(v.id("employees")),
   }).index("by_code", ["code"]),
+
+  // Profiles, documents, checklists and announcements, brought across the
+  // same way. Documents are employee documents only: no candidates, no letter
+  // templates.
+  hrAnnouncements: defineTable({
+    title: v.string(),
+    body: v.string(),
+    authorId: v.id("employees"),
+    pinned: v.boolean(),
+    departmentId: v.optional(v.id("hrDepartments")), // undefined = company wide
+    publishedAt: v.number(),
+  }).index("by_publishedAt", ["publishedAt"]),
+
+  /**
+   * Self-service edits that need HR's eyes before they land: address, bank,
+   * emergency contact. `patch` holds only the changed employee fields.
+   */
+  hrChangeRequests: defineTable({
+    employeeId: v.id("employees"),
+    patch: v.any(),
+    /**
+     * Snapshot of the employee's previous values for the patched fields,
+     * captured at approval so `undoDecision` can put them back.
+     */
+    before: v.optional(v.any()),
+    reason: v.optional(v.string()),
+    status: v.union(
+      v.literal("pending"),
+      v.literal("approved"),
+      v.literal("rejected"),
+      v.literal("cancelled"),
+    ),
+    decidedBy: v.optional(v.id("employees")),
+    decidedAt: v.optional(v.number()),
+    decisionNote: v.optional(v.string()),
+    createdAt: v.number(),
+  })
+    .index("by_employee", ["employeeId", "createdAt"])
+    .index("by_status", ["status"]),
+
+  /** A stored file attached to a person. */
+  hrDocuments: defineTable({
+    employeeId: v.id("employees"),
+    storageId: v.id("_storage"),
+    name: v.string(),
+    kind: documentKindValidator,
+    mimeType: v.string(),
+    size: v.number(),
+    note: v.optional(v.string()),
+    expiresOn: v.optional(v.string()), // YYYY-MM-DD, for ID documents
+    uploadedBy: v.id("employees"),
+    createdAt: v.number(),
+    /** Last time an expiry reminder went out, so the job nags weekly, not daily. */
+    lastNotifiedAt: v.optional(v.number()),
+  })
+    .index("by_employee", ["employeeId", "createdAt"])
+    .index("by_expiry", ["expiresOn"]),
+
+  hrChecklistTemplates: defineTable({
+    name: v.string(),
+    kind: checklistKindValidator,
+    departmentId: v.optional(v.id("hrDepartments")),
+    items: v.array(
+      v.object({
+        title: v.string(),
+        description: v.optional(v.string()),
+        owner: checklistOwnerValidator,
+        dueOffsetDays: v.number(), // relative to joining / exit date
+      }),
+    ),
+    active: v.boolean(),
+    updatedAt: v.number(),
+  }).index("by_kind", ["kind"]),
+
+  hrChecklists: defineTable({
+    employeeId: v.id("employees"),
+    templateId: v.optional(v.id("hrChecklistTemplates")),
+    kind: checklistKindValidator,
+    name: v.string(),
+    anchorDate: v.string(), // joining or exit date the offsets hang off
+    status: v.union(v.literal("open"), v.literal("done")),
+    createdBy: v.optional(v.id("employees")),
+    createdAt: v.number(),
+    completedAt: v.optional(v.number()),
+  })
+    .index("by_employee", ["employeeId"])
+    .index("by_status", ["status"]),
+
+  hrChecklistItems: defineTable({
+    checklistId: v.id("hrChecklists"),
+    employeeId: v.id("employees"),
+    title: v.string(),
+    description: v.optional(v.string()),
+    owner: checklistOwnerValidator,
+    assigneeId: v.optional(v.id("employees")),
+    dueDate: v.optional(v.string()),
+    order: v.number(),
+    done: v.boolean(),
+    doneBy: v.optional(v.id("employees")),
+    doneAt: v.optional(v.number()),
+    lastRemindedDate: v.optional(v.string()),
+  })
+    .index("by_checklist", ["checklistId", "order"])
+    .index("by_assignee_open", ["assigneeId", "done"]),
 
   hrAttendance: defineTable({
     employeeId: v.id("employees"),
