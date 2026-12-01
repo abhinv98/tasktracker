@@ -1066,6 +1066,82 @@ export const sendTemplateEmail = action({
   },
 });
 
+/* ── Applicants from a CSV ─────────────────────────────────── */
+
+const csvRow = v.object({
+  name: v.string(),
+  email: v.string(),
+  number: v.optional(v.string()),
+  experience: v.optional(v.string()),
+  currentCtc: v.optional(v.string()),
+  expectedCtc: v.optional(v.string()),
+  noticePeriod: v.optional(v.string()),
+  resume: v.optional(v.string()),
+  portfolioLink: v.optional(v.string()),
+  appliedOn: v.optional(v.number()),
+});
+
+/**
+ * Add a file's applicants under one position: the position picked decides where they go, whatever the
+ * file says. Each row is cleaned the way a typed applicant is. Someone already in that position with the
+ * same email is left as they are, as is a second row with an email the file already had. A link that is
+ * not a web address is dropped, not refused. 300 rows a call: the page sends a large file in pieces.
+ */
+export const importApplicants = mutation({
+  args: { jobSourceId: v.number(), rows: v.array(csvRow) },
+  handler: async (ctx, { jobSourceId, rows }) => {
+    requireJob(await requireRecruiter(ctx), jobSourceId);
+    if (rows.length > 300) throw new Error("300 rows at a time");
+    const job = livePositions(await ctx.db.query("recruitJobs").collect()).find((j) => j.sourceId === jobSourceId);
+    if (!job) throw new Error("That position no longer exists");
+    // A role's people are filed under its position, with the role as text (positionOfApplicant).
+    const filedUnder = job.parentSourceId ?? job.sourceId;
+    const position = job.parentSourceId != null ? job.name : "";
+    const now = Date.now();
+    const seen = new Set<string>();
+    let added = 0;
+    let already = 0;
+    let invalid = 0;
+    for (const r of rows) {
+      const name = clean(r.name, 120);
+      const email = clean(r.email, 200).toLowerCase();
+      if (!name || !EMAIL.test(email)) {
+        invalid++;
+        continue;
+      }
+      const here = await ctx.db
+        .query("recruitCandidates")
+        .withIndex("by_email", (q) => q.eq("email", email))
+        .collect();
+      if (seen.has(email) || here.some((c) => c.jobSourceId === filedUnder && (c.position ?? "").trim().toLowerCase() === position.trim().toLowerCase())) {
+        already++;
+        continue;
+      }
+      seen.add(email);
+      const applied = r.appliedOn !== undefined && r.appliedOn <= now + 86_400_000 && r.appliedOn > now - 10 * 366 * 86_400_000 ? r.appliedOn : now;
+      await ctx.db.insert("recruitCandidates", {
+        jobSourceId: filedUnder,
+        name,
+        email,
+        number: clean(r.number, 30),
+        position,
+        resume: safeLink(r.resume, "Resume link", false),
+        portfolioLink: safeLink(r.portfolioLink, "Portfolio link", false),
+        experience: clean(r.experience, 50),
+        currentCtc: clean(r.currentCtc, 100),
+        expectedCtc: clean(r.expectedCtc, 100),
+        noticePeriod: clean(r.noticePeriod, 100),
+        age: null,
+        status: "active",
+        statusUpdatedAt: null,
+        createdAt: applied,
+      });
+      added++;
+    }
+    return { added, already, invalid };
+  },
+});
+
 /* ── One email to one candidate (the candidate panel) ──────── */
 
 const SUBJECT_MAX = 200;

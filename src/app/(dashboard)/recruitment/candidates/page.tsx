@@ -3,7 +3,7 @@
 import { Suspense, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useQuery } from "convex/react";
-import { ArrowLeftRight, Check, Pause, RotateCcw, Users2, X } from "lucide-react";
+import { ArrowLeftRight, Check, Pause, RotateCcw, Upload, Users2, X } from "lucide-react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { Button, EmptyState, PageHeader, SkeletonPageHeader, SkeletonTable } from "@/components/ui";
@@ -11,6 +11,7 @@ import { FilterTray, SearchField, StatChips } from "@/components/ui/Tray";
 import { ApplicantsTable, useChanged, NarrowTray, placesOf, useLast, useMoveApplicants, type Applicant } from "@/components/recruitment/ApplicantsTable";
 import { CandidatePanel } from "@/components/recruitment/CandidatePanel";
 import { MoveApplicants } from "@/components/recruitment/MoveApplicants";
+import { ImportApplicants } from "@/components/recruitment/ImportApplicants";
 import { ALL_TIME, DateRange, inRange, type Range } from "@/components/recruitment/DateRange";
 import { useHrData } from "@/components/recruitment/hrShared";
 import { NO_NARROW, narrow, type Narrow } from "@/lib/applicantSearch";
@@ -47,6 +48,7 @@ function AllApplicants() {
   const [job, setJob] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [moving, setMoving] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [panel, setPanel] = useState<{ id: Id<"recruitCandidates">; order: Id<"recruitCandidates">[] } | null>(null);
 
   // The newest of the list picked, or a search of everyone. The last answer
@@ -109,7 +111,18 @@ function AllApplicants() {
 
   return (
     <div className="p-4 sm:p-8">
-      <PageHeader title="All applicants" subtitle="Everyone who applied, across every position." icon={Users2} />
+      <PageHeader
+        title="All applicants"
+        subtitle="Everyone who applied, across every position."
+        icon={Users2}
+        actions={
+          <Button variant="secondary" onClick={() => setImporting(true)}>
+            <Upload size={14} />
+            Import CSV
+          </Button>
+        }
+      />
+      {importing && <ImportApplicants onClose={() => setImporting(false)} />}
 
       <StatChips<Chip>
         className="mb-3"
