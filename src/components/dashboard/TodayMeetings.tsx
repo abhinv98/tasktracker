@@ -16,7 +16,7 @@ const clock = (ms: number) => new Date(ms).toLocaleTimeString("en-IN", { hour: "
  * profile page), each with a Join button. Joining a Google Meet call from here
  * is all Echo needs: it starts recording by itself once you are in the call.
  * Hidden altogether when Google Calendar is not set up on the server.
- * A recruitment interview is left out: it is under Your interviews, with the candidate and the feedback.
+ * A recruitment interview of their own is left out: it is under Your interviews, with the candidate and the feedback.
  */
 export function TodayMeetings() {
   const calendar = useQuery(api.echo.calendarStatus, {});
@@ -55,7 +55,7 @@ export function TodayMeetings() {
 
   if (!calendar?.available) return null;
 
-  const events = (result && result !== "failed" ? result.events : []).filter((e) => !e.joinUrl || !(interviews ?? []).some((i) => i.meetLink === e.joinUrl));
+  const events = (result && result !== "failed" ? result.events : []).filter((e) => !e.joinUrl || !(interviews ?? []).some((i) => i.mine && i.meetLink === e.joinUrl));
   const connected = !!connectedAs && !(result && result !== "failed" && !result.connected);
 
   return (

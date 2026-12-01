@@ -66,7 +66,8 @@ export function MyInterviews() {
           const over = it.status === "Completed" || (it.date !== "" && it.date < today) || (start !== null ? now >= start + 45 * 60_000 : it.date !== "" && it.date <= today);
           const soon = start !== null && !over && start - now <= 10 * 60_000;
           const late = it.feedbackDue !== "" && it.feedbackDue < today;
-          const canJoin = !!it.meetLink && !over;
+          // The way in stays for the whole of its day: a call can start late or run long.
+          const canJoin = !!it.meetLink && it.status === "Planned" && it.date >= today;
           const ask = over || joined.includes(it._id);
           return (
             <li key={it._id} className="flex items-center gap-3 px-4 py-2.5">

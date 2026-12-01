@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useMutation, useQuery } from "convex/react";
+import { useConvexAuth, useMutation, useQuery } from "convex/react";
 import { useParams } from "next/navigation";
 import { useState } from "react";
 import { FileText, Video } from "lucide-react";
@@ -23,6 +23,7 @@ const LINK = "font-medium text-[var(--accent-admin-text)] underline-offset-2 hov
 
 export default function InterviewAfterPage() {
   const { id } = useParams<{ id: string }>();
+  const { isLoading } = useConvexAuth();
   const it = useQuery(api.hrOps.interviewAfter, { id });
   const giveFeedback = useMutation(api.hrOps.giveFeedback);
   const feedbackOn = useMutation(api.hrOps.feedbackOn);
@@ -57,7 +58,8 @@ export default function InterviewAfterPage() {
     </Link>
   );
 
-  if (it === undefined) return shell(<p className="px-6 py-10 text-[14px] text-[var(--text-muted)]">Opening the interview…</p>);
+  // While the sign-in is still being read the answer is "nobody": that is not yet "not yours".
+  if (it === undefined || (it === null && isLoading)) return shell(<p className="px-6 py-10 text-[14px] text-[var(--text-muted)]">Opening the interview…</p>);
   if (it === null) {
     return shell(
       <div className="flex flex-col gap-3 px-6 py-10 text-[14px] text-[var(--text-primary)]">
@@ -84,7 +86,8 @@ export default function InterviewAfterPage() {
     "expectedCtc" in it && parseCtcLpa(it.expectedCtc) !== null && `Expected CTC ${formatLpa(parseCtcLpa(it.expectedCtc))}`,
   ].filter(Boolean);
   // The interviewer answers on their own interview; anyone else who may work on the candidate adds theirs to the application.
-  const open = it.mine ? !it.said && ["Planned", "Completed"].includes(it.status) : !!it.applicantId;
+  const on = ["Planned", "Completed"].includes(it.status);
+  const open = on && (it.mine ? !it.said : !!it.applicantId);
   const send = () =>
     verdict &&
     run(
@@ -131,7 +134,7 @@ export default function InterviewAfterPage() {
               Open resume
             </Button>
           )}
-          {it.meetLink && !it.said && !done && (
+          {it.meetLink && on && !it.said && !done && (
             <Button variant="secondary" onClick={() => window.open(it.meetLink, "_blank", "noopener")}>
               <Video size={14} />
               Join the call
@@ -203,7 +206,7 @@ export default function InterviewAfterPage() {
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => window.confirm(`Mark ${it.candidate} as a no show?`) && run(() => noShow({ applicantId: it.applicantId! }), "Marked as a no show.")}
+                  onClick={() => window.confirm(`Mark ${it.candidate} as a no show?`) && run(() => noShow({ applicantId: it.applicantId!, interviewId: it._id as Id<"hrRecords"> }), "Marked as a no show.")}
                   className="rounded px-1 text-[13px] text-[var(--text-muted)] hover:text-[var(--danger)] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-admin)]"
                 >
                   They did not show up

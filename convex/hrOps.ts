@@ -937,17 +937,23 @@ export const feedbackOn = mutation({
  * not told: it is usually HR marking it.
  */
 export const noShow = mutation({
-  args: { applicantId: v.id("recruitCandidates") },
-  handler: async (ctx, { applicantId }) => {
+  // `interviewId`: the interview meant, where it is marked from that interview's own page.
+  args: { applicantId: v.id("recruitCandidates"), interviewId: v.optional(v.id("hrRecords")) },
+  handler: async (ctx, { applicantId, interviewId }) => {
     const access = await requireAccess(ctx);
     const live = await liveCandidates(ctx, access, applicantId);
     const ids = new Set<string>(live.map((r) => r._id));
     const me = access.user._id;
     const theirs = (await rowsOf(ctx, "interviews")).filter((r) => ids.has(text(r.fields, "candidateId")));
     // Undated ones and ones still ahead are not it; an earlier round still waiting on its feedback is not either.
-    const missed = theirs
-      .filter((r) => text(r.fields, "status") === "Planned" && !r.fields.feedbackReceived && text(r.fields, "date") && text(r.fields, "date") <= today())
-      .sort((a, b) => whenOf(b).localeCompare(whenOf(a)))[0];
+    const waiting = theirs.filter((r) => !r.fields.feedbackReceived);
+    const named = interviewId ? waiting.find((r) => r._id === interviewId && ["Planned", "Completed"].includes(text(r.fields, "status"))) : undefined;
+    if (interviewId && !named) throw new Error("This interview is no longer waiting. Refresh the page.");
+    const missed =
+      named ??
+      waiting
+        .filter((r) => text(r.fields, "status") === "Planned" && text(r.fields, "date") && text(r.fields, "date") <= today())
+        .sort((a, b) => whenOf(b).localeCompare(whenOf(a)))[0];
     if (!missed && theirs.some((r) => text(r.fields, "status") === "No Show" && text(r.fields, "date") === today())) throw new Error("Already marked as no show today");
     const candidate = live.find((r) => r._id === missed?.fields.candidateId) ?? live.sort((a, b) => b.updatedAt - a.updatedAt)[0];
     const round = missed ? text(missed.fields, "round") : text(candidate.fields, "stage");
