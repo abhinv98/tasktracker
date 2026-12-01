@@ -17,7 +17,7 @@ export default function HomePage() {
       // One sign-in page for everyone; where they land depends on who they are.
       // HR lands in HRMS, a super admin where they last were, the rest in the workspace.
       const hrms = hrmsRoleOf(user, false);
-      const toHrms = hrms === "hr" || (hrms === "admin" && localStorage.getItem("area") === "hrms");
+      const toHrms = hrms === "hr" || (hrms === "admin" && localStorage.getItem(`area:${user._id}`) === "hrms");
       router.replace(user.role === "client" ? "/portal" : toHrms ? "/hrms" : "/dashboard");
     }
   }, [user, router]);

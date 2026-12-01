@@ -1,7 +1,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { getAuthUserId } from "./internalAuth";
-import { atLeast, hrmsRoleOf, type HrmsRole } from "./hrmsRole";
+import { atLeast, cleanLine, hrmsRoleOf, type HrmsRole } from "./hrmsRole";
 
 // Access for every HRMS function. Pages are only guarded in the browser, so
 // each function asks here who is calling. The names follow the HRMS app's
@@ -16,29 +16,40 @@ export type Viewer = Doc<"employees"> & { role: HrmsRole; name: string; user: Do
 export const nameOf = (user: { name?: string; email?: string } | null | undefined) =>
   user?.name ?? user?.email ?? "Unnamed";
 
+/** A staff member's HR record with their account. */
+export type StaffRow = Doc<"employees"> & { user: Doc<"users"> };
+
+/**
+ * The reporting line: everyone still on staff and who they report to. A link
+ * to someone who left (deleted, or now a freelancer) reads as not set. Every
+ * reading of the line goes through here; Phase 2 approvals must walk it from
+ * this too, never from employees.managerId directly.
+ */
+export async function staffLine(ctx: Ctx): Promise<StaffRow[]> {
+  const rows: StaffRow[] = [];
+  for (const e of await ctx.db.query("employees").collect()) {
+    const user = await ctx.db.get(e.userId);
+    if (user && hrmsRoleOf(user, false)) rows.push({ ...e, user });
+  }
+  return cleanLine(rows);
+}
+
 /**
  * Who is calling, or null when they have no HRMS (signed out, portal client,
- * outside reviewer, freelancer). `employee` is null until their HR record is
- * made, which opening HRMS does (hrms.enter).
+ * outside reviewer, freelancer), with the reporting line. `employee` is null
+ * until their HR record is made, which opening HRMS does (hrms.enter).
  */
 export async function whoIs(
   ctx: Ctx,
-): Promise<{ user: Doc<"users">; role: HrmsRole; employee: Doc<"employees"> | null } | null> {
+): Promise<{ user: Doc<"users">; role: HrmsRole; employee: StaffRow | null; line: StaffRow[] } | null> {
   const userId = await getAuthUserId(ctx);
   const user = userId ? await ctx.db.get(userId) : null;
-  if (!user) return null;
-  const employee = await ctx.db
-    .query("employees")
-    .withIndex("by_user", (q) => q.eq("userId", user._id))
-    .unique();
-  const hasReports =
-    !!employee &&
-    !!(await ctx.db
-      .query("employees")
-      .withIndex("by_manager", (q) => q.eq("managerId", employee._id))
-      .first());
+  if (!user || !hrmsRoleOf(user, false)) return null;
+  const line = await staffLine(ctx);
+  const employee = line.find((e) => e.userId === user._id) ?? null;
+  const hasReports = !!employee && line.some((e) => e.managerId === employee._id);
   const role = hrmsRoleOf(user, hasReports);
-  return role ? { user, role, employee } : null;
+  return role ? { user, role, employee, line } : null;
 }
 
 export async function getViewer(ctx: Ctx): Promise<Viewer | null> {

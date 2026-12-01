@@ -30,6 +30,16 @@ const RANK: Record<HrmsRole, number> = { admin: 4, hr: 3, manager: 2, employee: 
 
 export const atLeast = (role: HrmsRole, minimum: HrmsRole) => RANK[role] >= RANK[minimum];
 
+/** May this viewer change who `person` reports to? HR and up, but only a super admin touches a super admin. */
+export const maySetManager = (viewer: HrmsRole, person: Account) =>
+  atLeast(viewer, "hr") && (viewer === "admin" || hrmsRoleOf(person, false) !== "admin");
+
+/** The staff rows with each "reports to" that points outside them (someone who left) read as not set. */
+export function cleanLine<R extends { _id: unknown; managerId?: unknown }>(rows: R[]): R[] {
+  const ids = new Set(rows.map((r) => r._id));
+  return rows.map((r) => (r.managerId === undefined || ids.has(r.managerId) ? r : { ...r, managerId: undefined }));
+}
+
 /**
  * Would `employee` reporting to `manager` close a loop (A reports to B who
  * reports to A)? `managerOf` is everyone's current "reports to".

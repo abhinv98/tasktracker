@@ -74,7 +74,9 @@ export default function PeoplePage() {
                   <div className="flex items-center gap-2">
                     <Select
                       aria-label={`Who ${p.name} reports to`}
-                      className="min-w-[180px]"
+                      className="min-w-[180px] disabled:cursor-not-allowed disabled:opacity-60"
+                      title={p.canEdit ? undefined : "Only a super admin can change this."}
+                      disabled={!p.canEdit}
                       value={p.managerId ?? ""}
                       onChange={(e) => save(p.employeeId, (e.target.value || null) as Id<"employees"> | null)}
                       options={[
@@ -84,7 +86,7 @@ export default function PeoplePage() {
                           .map((m) => ({ value: m.employeeId, label: m.name })),
                       ]}
                     />
-                    {p.suggestedManagerId && (
+                    {p.canEdit && p.suggestedManagerId && (
                       <button
                         onClick={() => save(p.employeeId, p.suggestedManagerId)}
                         className="whitespace-nowrap text-[12px] font-medium text-[var(--accent-admin-text)] hover:underline"

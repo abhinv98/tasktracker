@@ -44,10 +44,11 @@ export default function DashboardLayout({
   }, [pathname]);
 
   // Which side they were last on, so a super admin signing in again lands
-  // there (src/app/page.tsx).
+  // there (src/app/page.tsx). Kept per person, for a shared machine.
+  const userId = user?._id;
   useEffect(() => {
-    localStorage.setItem("area", pathname.startsWith("/hrms") ? "hrms" : "work");
-  }, [pathname]);
+    if (userId) localStorage.setItem(`area:${userId}`, pathname.startsWith("/hrms") ? "hrms" : "work");
+  }, [userId, pathname]);
 
   // Track in-app navigation so back buttons know whether history holds one of
   // our pages (forward navs increment, back/forward traversals decrement,

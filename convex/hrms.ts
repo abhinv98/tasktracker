@@ -1,8 +1,8 @@
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
-import type { Doc, Id } from "./_generated/dataModel";
-import { logAudit, nameOf, requireRole, whoIs } from "./lib/hrms";
-import { atLeast, closesLoop, hrmsRoleOf } from "./lib/hrmsRole";
+import type { Id } from "./_generated/dataModel";
+import { logAudit, nameOf, requireRole, staffLine, whoIs, type StaffRow } from "./lib/hrms";
+import { atLeast, closesLoop, hrmsRoleOf, maySetManager } from "./lib/hrmsRole";
 
 // HRMS inside the task tracker: people and who they report to. Every function
 // checks the caller itself (lib/hrms); the pages only hide what the server
@@ -14,22 +14,14 @@ export const me = query({
   handler: async (ctx) => {
     const who = await whoIs(ctx);
     if (!who) return null;
-    const { employee } = who;
-    const person = async (e: Doc<"employees"> | null) => {
-      const user = e && (await ctx.db.get(e.userId));
-      return user && hrmsRoleOf(user, false) ? { name: nameOf(user), designation: user.designation } : null;
-    };
-    const reports = employee
-      ? await ctx.db
-          .query("employees")
-          .withIndex("by_manager", (q) => q.eq("managerId", employee._id))
-          .collect()
-      : [];
+    const { employee, line } = who;
+    const person = (e: StaffRow) => ({ employeeId: e._id, name: nameOf(e.user), designation: e.user.designation });
+    const manager = employee?.managerId ? line.find((e) => e._id === employee.managerId) : undefined;
     return {
       role: who.role,
       employeeId: employee?._id ?? null,
-      manager: employee?.managerId ? await person(await ctx.db.get(employee.managerId)) : null,
-      reports: (await Promise.all(reports.map(person))).filter((p) => p !== null),
+      manager: manager ? person(manager) : null,
+      reports: employee ? line.filter((e) => e.managerId === employee._id).map(person) : [],
     };
   },
 });
@@ -49,7 +41,8 @@ export const enter = mutation({
     const staff = atLeast(who.role, "hr")
       ? (await ctx.db.query("users").collect()).filter((u) => hrmsRoleOf(u, false))
       : [who.user];
-    const have = new Set((await ctx.db.query("employees").collect()).map((e) => e.userId));
+    // Every staff account's record is in the line, so it says who has one.
+    const have = new Set(who.line.map((e) => e.userId));
     for (const user of staff) if (!have.has(user._id)) await ctx.db.insert("employees", { userId: user._id });
   },
 });
@@ -61,16 +54,10 @@ export const people = query({
     const who = await whoIs(ctx);
     if (!who || !atLeast(who.role, "hr")) return null;
 
-    const employees = await ctx.db.query("employees").collect();
-    const users = new Map<Id<"users">, Doc<"users">>();
-    for (const e of employees) {
-      const user = await ctx.db.get(e.userId);
-      if (user && hrmsRoleOf(user, false)) users.set(user._id, user);
-    }
-    const staff = employees.filter((e) => users.has(e.userId));
-    const byUser = new Map(staff.map((e) => [e.userId, e._id]));
+    const { line } = who;
+    const byUser = new Map(line.map((e) => [e.userId, e._id]));
     const reports = new Map<Id<"employees">, number>();
-    for (const e of staff) if (e.managerId) reports.set(e.managerId, (reports.get(e.managerId) ?? 0) + 1);
+    for (const e of line) if (e.managerId) reports.set(e.managerId, (reports.get(e.managerId) ?? 0) + 1);
 
     // A starting value HR can take: the lead of the person's team, when all
     // their teams point at one lead who is not themselves.
@@ -82,9 +69,8 @@ export const people = query({
       if (lead) leads.set(ut.userId, (leads.get(ut.userId) ?? new Set()).add(lead));
     }
 
-    return staff
-      .map((e) => {
-        const user = users.get(e.userId)!;
+    return line
+      .map(({ user, ...e }) => {
         const mine = leads.get(e.userId);
         return {
           employeeId: e._id,
@@ -92,10 +78,10 @@ export const people = query({
           email: user.email,
           designation: user.designation,
           account: { role: user.role, isSuperAdmin: user.isSuperAdmin, isHR: user.isHR, isAccountant: user.isAccountant },
-          // A manager who left the staff list reads as not set.
-          managerId: e.managerId && staff.some((m) => m._id === e.managerId) ? e.managerId : null,
+          managerId: e.managerId ?? null,
           reports: reports.get(e._id) ?? 0,
           suggestedManagerId: !e.managerId && mine?.size === 1 ? [...mine][0] : null,
+          canEdit: maySetManager(who.role, user),
         };
       })
       .sort((a, b) => a.name.localeCompare(b.name));
@@ -107,40 +93,38 @@ export const setManager = mutation({
   args: { employeeId: v.id("employees"), managerId: v.union(v.id("employees"), v.null()) },
   handler: async (ctx, { employeeId, managerId }) => {
     const viewer = await requireRole(ctx, "hr");
-    const all = await ctx.db.query("employees").collect();
-    const employee = all.find((e) => e._id === employeeId);
-    const user = employee && (await ctx.db.get(employee.userId));
-    if (!employee || !user) throw new Error("This person is no longer in the list. Refresh the page.");
+    const line = await staffLine(ctx);
+    const employee = line.find((e) => e._id === employeeId);
+    if (!employee) throw new Error("This person is no longer in the list. Refresh the page.");
+    if (!maySetManager(viewer.role, employee.user)) {
+      throw new Error("Only a super admin can change who a super admin reports to.");
+    }
     if ((employee.managerId ?? null) === managerId) return;
 
-    const manager = managerId ? all.find((e) => e._id === managerId) : undefined;
-    const managerUser = manager ? await ctx.db.get(manager.userId) : null;
+    const manager = managerId ? line.find((e) => e._id === managerId) : undefined;
     if (managerId) {
-      if (!manager || !hrmsRoleOf(managerUser, false)) {
-        throw new Error("That person cannot be picked any more. Refresh the page.");
-      }
-      if (closesLoop(new Map(all.map((e) => [e._id, e.managerId])), employeeId, managerId)) {
+      if (!manager) throw new Error("That person cannot be picked any more. Refresh the page.");
+      if (closesLoop(new Map(line.map((e) => [e._id, e.managerId])), employeeId, managerId)) {
         throw new Error(
           managerId === employeeId
             ? "Nobody reports to themselves."
-            : `${nameOf(managerUser)} already reports up to ${nameOf(user)}, so this would make a loop.`,
+            : `${nameOf(manager.user)} already reports up to ${nameOf(employee.user)}, so this would make a loop.`,
         );
       }
     }
 
-    const before = employee.managerId ? all.find((e) => e._id === employee.managerId) : undefined;
-    const beforeUser = before ? await ctx.db.get(before.userId) : null;
+    const before = employee.managerId ? line.find((e) => e._id === employee.managerId) : undefined;
     await ctx.db.patch(employeeId, { managerId: managerId ?? undefined });
     await logAudit(ctx, viewer, {
       action: "employee.manager",
       entityTable: "employees",
       entityId: employeeId,
       employeeId,
-      summary: managerId
-        ? `${nameOf(user)} now reports to ${nameOf(managerUser)}`
-        : `${nameOf(user)} no longer reports to anyone`,
-      before: { manager: before ? nameOf(beforeUser) : null },
-      after: { manager: managerId ? nameOf(managerUser) : null },
+      summary: manager
+        ? `${nameOf(employee.user)} now reports to ${nameOf(manager.user)}`
+        : `${nameOf(employee.user)} no longer reports to anyone`,
+      before: { manager: before ? nameOf(before.user) : null },
+      after: { manager: manager ? nameOf(manager.user) : null },
     });
   },
 });

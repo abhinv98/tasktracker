@@ -4,7 +4,7 @@ import { useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import { PageHeader, Panel, PanelEmpty } from "@/components/ui";
 
-type Person = { name: string; designation?: string };
+type Person = { employeeId: string; name: string; designation?: string };
 
 function PersonRow({ person }: { person: Person }) {
   return (
@@ -37,7 +37,7 @@ export default function MyHrPage() {
           <Panel title="Report to you" count={me.reports.length}>
             <ul className="divide-y divide-[var(--border-subtle)]">
               {me.reports.map((person) => (
-                <PersonRow key={person.name} person={person} />
+                <PersonRow key={person.employeeId} person={person} />
               ))}
             </ul>
           </Panel>
