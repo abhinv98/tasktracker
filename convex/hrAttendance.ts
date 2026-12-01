@@ -7,6 +7,7 @@ import {
   logAudit,
   nameOf,
   readSettings,
+  refuseOwn,
   requireRole,
   requireViewer,
   staffLine,
@@ -572,6 +573,7 @@ export const upsertManual = mutation({
   },
   handler: async (ctx, args) => {
     const viewer = await requireRole(ctx, "hr");
+    refuseOwn(viewer, args.employeeId, "attendance");
     const employee = await staffOne(ctx, args.employeeId);
     if (!employee) throw new Error("Employee not found.");
     const shift = await resolveShift(ctx, employee);

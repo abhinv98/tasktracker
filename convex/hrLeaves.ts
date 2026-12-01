@@ -8,6 +8,7 @@ import {
   logAudit,
   nameOf,
   readSettings,
+  refuseOwn,
   requireRole,
   requireViewer,
   staffLine,
@@ -261,6 +262,7 @@ export const setAllocation = mutation({
   },
   handler: async (ctx, args) => {
     const viewer = await requireRole(ctx, "hr");
+    refuseOwn(viewer, args.employeeId, "leave balance");
     const leaveType = await ctx.db.get(args.leaveTypeId);
     if (!leaveType) throw new Error("Unknown leave type.");
     const balance = await ensureBalance(
@@ -662,7 +664,7 @@ export const teamRequests = query({
 
 /** How many approvals leave needs: 2 is the reporting manager then HR, 1 is the manager alone. */
 async function approvalSteps(ctx: Ctx): Promise<1 | 2> {
-  return (await readSettings(ctx))?.leaveApprovalSteps === 1 ? 1 : 2;
+  return (await readSettings(ctx))?.leaveApprovalSteps === 2 ? 2 : 1;
 }
 
 export const approval = query({
@@ -715,6 +717,7 @@ function undoRule(
     return r.managerApprovedAt && now - r.managerApprovedAt <= UNDO_WINDOW_MS ? { undo: "forward" } : { error: late };
   }
   if (r.status !== "approved" && r.status !== "rejected") return { error: "Only a decided request can be undone." };
+  if (r.employeeId === viewer._id) return { error: "Someone else has to undo a decision on your own request." };
   if (r.approverId !== viewer._id && !atLeast(viewer.role, "hr")) return { error: "Only the approver or HR can undo this." };
   if (!r.decidedAt || now - r.decidedAt > UNDO_WINDOW_MS) return { error: late };
   return { undo: "decision" };
@@ -809,12 +812,11 @@ export const apply = mutation({
       employeeId: viewer._id,
       summary: `Applied for ${result.days} day${result.days === 1 ? "" : "s"} of ${leaveType.name} (${span})`,
     });
-    // Whoever has to act hears now. With two steps HR hears when it reaches
-    // them; with one step HR is told at once, as before.
-    const recipients = [
-      ...(stage === "manager" && viewer.managerId ? [viewer.managerId] : []),
-      ...(stage === "hr" || (await approvalSteps(ctx)) === 1 ? await hrRecipients(ctx) : []),
-    ];
+    // Whoever has to act hears now: the reporting manager, or HR and the
+    // super admins when it starts with them. They hear again when the manager
+    // approves (decide).
+    const recipients =
+      stage === "manager" && viewer.managerId ? [viewer.managerId] : await hrRecipients(ctx);
     await notifyMany(ctx, recipients, {
       actorId: viewer._id,
       kind: "leave.requested",
@@ -941,6 +943,21 @@ export const decide = mutation({
       body: args.note,
       href: LEAVES_HREF,
     });
+    // A reporting manager's approval settles it in one click; HR and the
+    // super admins are told, so they know who is off.
+    if (args.approve && !atLeast(viewer.role, "hr")) {
+      await notifyMany(
+        ctx,
+        (await hrRecipients(ctx)).filter((id) => id !== request.employeeId),
+        {
+          actorId: viewer._id,
+          kind: "leave.approved_by_manager",
+          title: `${fullName(viewer)} approved ${fullName(employee)}'s ${leaveType?.name ?? "leave"}`,
+          body: `${span}${args.note ? ` · ${args.note}` : ""}`,
+          href: APPROVALS_HREF,
+        },
+      );
+    }
   },
 });
 

@@ -1,6 +1,7 @@
 "use client";
 
 import { useMutation, useQuery } from "convex/react";
+import Link from "next/link";
 import { useState } from "react";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
@@ -37,6 +38,8 @@ function NewRequestModal({ onClose }: { onClose: () => void }) {
   const createRequest = useMutation(api.hr.createRequest);
   const { toast } = useToast();
   const [category, setCategory] = useState<HrCategory>("appointment_letter");
+  // Only people with HRMS (not freelancers) can fix a day there.
+  const hasHrms = !!useQuery(api.hrms.me);
   const [subject, setSubject] = useState("");
   const [details, setDetails] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -93,6 +96,15 @@ function NewRequestModal({ onClose }: { onClose: () => void }) {
           onChange={(e) => setCategory(e.target.value as HrCategory)}
           options={HR_CATEGORIES}
         />
+        {category === "attendance_regularization" && hasHrms && (
+          <p className="-mt-2 text-[12px] text-[var(--text-secondary)]">
+            You can fix a day yourself under{" "}
+            <Link href="/hrms/attendance" className="font-medium text-[var(--accent-admin-text)] hover:underline">
+              My HR &gt; Attendance
+            </Link>
+            .
+          </p>
+        )}
         <Input
           label="Subject"
           value={subject}

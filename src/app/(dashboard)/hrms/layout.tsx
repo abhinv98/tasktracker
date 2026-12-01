@@ -3,6 +3,7 @@
 import { useMutation, useQuery } from "convex/react";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import { Toaster } from "sonner";
 import { api } from "@/convex/_generated/api";
 
 /**
@@ -33,5 +34,24 @@ export default function HrmsLayout({ children }: { children: React.ReactNode }) 
       </p>
     );
   }
-  return <>{children}</>;
+  return (
+    <>
+      {children}
+      {/* Messages from the attendance, leave and settings screens. Mounted
+          here so they exist in HRMS only. */}
+      <Toaster
+        theme="light"
+        position="bottom-right"
+        style={
+          {
+            "--normal-bg": "var(--bg-elevated)",
+            "--normal-text": "var(--text-primary)",
+            "--normal-border": "var(--border)",
+            "--border-radius": "0.625rem",
+            fontFamily: "var(--font-body)",
+          } as React.CSSProperties
+        }
+      />
+    </>
+  );
 }

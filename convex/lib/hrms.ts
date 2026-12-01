@@ -81,6 +81,16 @@ export async function requireViewer(ctx: Ctx): Promise<Viewer> {
   return viewer;
 }
 
+/**
+ * HR does not change their own record: another HR person or a super admin
+ * does. A super admin may, since somebody has to be able to.
+ */
+export function refuseOwn(viewer: Pick<Viewer, "_id" | "role">, employeeId: Id<"employees">, what: string) {
+  if (viewer._id === employeeId && viewer.role !== "admin") {
+    throw new Error(`You cannot change your own ${what}. Ask another HR person or a super admin.`);
+  }
+}
+
 export async function requireRole(ctx: Ctx, minimum: HrmsRole): Promise<Viewer> {
   const viewer = await requireViewer(ctx);
   if (!atLeast(viewer.role, minimum)) throw new Error("Not authorized");

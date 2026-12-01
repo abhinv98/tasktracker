@@ -21,6 +21,66 @@
      makes h-8 come out at 28.8px. Use h-control / w-control / rounded-control. */
   --spacing-control: 2rem;
   --radius-control: 0.625rem;
+
+  /* HRMS screens (/hrms). Their components came from the HRMS app and are
+     written with its colour names (bg-card, text-muted-foreground, bg-primary,
+     bg-success-surface ...). Each name points at this app's palette, so those
+     screens wear the task tracker's colours. Only names nothing else here
+     uses: background, foreground and the corner scale above are shared as
+     they are, and border, danger and warning read the variables below. */
+  --color-card: var(--bg-panel);
+  --color-card-foreground: var(--text-primary);
+  --color-popover: var(--bg-elevated);
+  --color-popover-foreground: var(--text-primary);
+  --color-primary: var(--accent-admin);
+  --color-primary-foreground: #ffffff;
+  --color-primary-ink: var(--accent-admin-text);
+  --color-primary-subtle: var(--accent-admin-dim);
+  --color-secondary: var(--bg-hover);
+  --color-secondary-foreground: var(--text-primary);
+  --color-muted: var(--bg-hover);
+  --color-muted-foreground: var(--text-muted);
+  --color-accent: var(--bg-hover);
+  --color-accent-foreground: var(--text-primary);
+  --color-destructive: var(--danger);
+  --color-border: var(--border);
+  --color-input: var(--border);
+  --color-ring: var(--accent-admin);
+  --color-success: var(--accent-employee);
+  --color-success-surface: var(--accent-employee-dim);
+  --color-success-ink: var(--accent-employee-text);
+  --color-warning: var(--warning);
+  --color-warning-surface: var(--warning-dim);
+  --color-warning-ink: var(--warning);
+  --color-danger: var(--danger);
+  --color-danger-surface: var(--danger-dim);
+  --color-danger-ink: var(--danger);
+  --color-info: var(--accent-manager);
+  --color-info-surface: var(--accent-manager-dim);
+  --color-info-ink: var(--accent-manager-text);
+  --color-neutral-surface: var(--bg-hover);
+  --color-neutral-ink: var(--text-secondary);
+}
+
+/* HRMS screens only. data-hrms sits on the page wrapper of each HRMS screen
+   and on every dialog, menu and tooltip they open (those render on <body>,
+   outside the wrapper). Nothing else in the app carries it.
+   - A bare `border` class there draws in the app's border colour. The HRMS
+     components rely on that; elsewhere a bare border stays as it was.
+   - Their text-sm and text-base come down to this app's 13px body size. */
+@layer base {
+  [data-hrms],
+  [data-hrms] *,
+  [data-hrms] ::before,
+  [data-hrms] ::after {
+    border-color: var(--border);
+  }
+}
+[data-hrms] {
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.5;
+  --text-base: 0.9375rem;
+  --text-base--line-height: 1.5;
 }
 
 :root {

@@ -1735,7 +1735,7 @@ export default defineSchema({
     .index("by_startDate", ["startDate"]),
   /** HRMS settings: one row. */
   hrSettings: defineTable({
-    /** 2 (the default): the reporting manager approves leave, then HR. 1: the manager's approval is final. */
+    /** 1 (the default): the reporting manager approves leave in one click and HR and the super admins are told. 2: HR approves after the manager. */
     leaveApprovalSteps: v.optional(v.number()),
     /** First India date (YYYY-MM-DD) the nightly attendance jobs act on. Unset: attendance has not started. */
     attendanceStartsOn: v.optional(v.string()),

@@ -42,6 +42,8 @@ import {
   ArrowLeft,
   Users2,
   IdCard,
+  CalendarCheck,
+  Settings,
   type LucideIcon,
 } from "lucide-react";
 import { Doc } from "@/convex/_generated/dataModel";
@@ -95,7 +97,10 @@ const ROUTE_ICONS: Record<string, LucideIcon> = {
   "/meetings": AudioLines,
   "/calendar": CalendarDays,
   "/hrms/me": IdCard,
+  "/hrms/attendance": CalendarCheck,
+  "/hrms/leave": CalendarDays,
   "/hrms/people": Users,
+  "/hrms/settings": Settings,
 };
 
 interface NavCategory {
@@ -296,7 +301,10 @@ const HRMS_NAV: NavCategory[] = [
     category: "HRMS",
     items: [
       { href: "/hrms/me", label: "My HR" },
+      { href: "/hrms/attendance", label: "Attendance" },
+      { href: "/hrms/leave", label: "Leave" },
       { href: "/hrms/people", label: "People", hrmsFullOnly: true },
+      { href: "/hrms/settings", label: "Settings", hrmsFullOnly: true },
     ],
   },
 ];

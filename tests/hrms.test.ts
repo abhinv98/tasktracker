@@ -59,6 +59,9 @@ async function setup() {
       active: true,
       allowHalfDay: true,
     });
+    // Most tests here run the two-step chain (manager, then HR). The default,
+    // where the reporting manager's approval is final, has its own tests at the end.
+    await ctx.db.insert("hrSettings", { leaveApprovalSteps: 2 });
     return { dept, hr, manager, employee, other, peer, leaveType };
   });
   const as = (p: { user: Id<"users"> }) => t.withIdentity({ subject: `${p.user}|session`, email: "test@example.test" });
@@ -373,11 +376,9 @@ describe("hrNotify", () => {
     const { t, ids, as, employee, manager, hr } = await setup();
     const admin = await t.run((ctx) => person(ctx, "admin", { role: "admin", isSuperAdmin: true }));
     const all = () => t.run((ctx) => ctx.db.query("notifications").collect());
-    // One approval step, so everyone who may decide is told at once (with two,
-    // HR hears when the manager sends it on: see "leave approval chain").
-    await hr.mutation(api.hrLeaves.setApprovalSteps, { steps: 1 });
-
-    // A request: the reporting manager, HR and the super admin hear, from the employee.
+    // A request: whoever has to act hears, from the person asking. For the
+    // employee that is the reporting manager; for someone with nobody above
+    // them it is HR and the super admin.
     const requestId = await employee.mutation(api.hrLeaves.apply, {
       leaveTypeId: ids.leaveType,
       startDate: "2026-09-17",
@@ -385,19 +386,26 @@ describe("hrNotify", () => {
       reason: "Personal",
     });
     const requested = await all();
-    expect(requested.map((n) => n.recipientId).sort()).toEqual([ids.manager.user, ids.hr.user, admin.user].sort());
-    for (const n of requested) {
-      expect(n).toMatchObject({
-        type: "hrms",
-        kind: "leave.requested",
-        title: "employee requested 1 day of Casual",
-        message: "2026-09-17 · Personal",
-        href: "/hrms/leave?tab=approvals",
-        triggeredBy: ids.employee.user,
-        read: false,
-        createdAt: Date.now(),
-      });
-    }
+    expect(requested.map((n) => n.recipientId)).toEqual([ids.manager.user]);
+    expect(requested[0]).toMatchObject({
+      type: "hrms",
+      kind: "leave.requested",
+      title: "employee requested 1 day of Casual",
+      message: "2026-09-17 · Personal",
+      href: "/hrms/leave?tab=approvals",
+      triggeredBy: ids.employee.user,
+      read: false,
+      createdAt: Date.now(),
+    });
+    await manager.mutation(api.hrLeaves.apply, {
+      leaveTypeId: ids.leaveType,
+      startDate: "2026-09-18",
+      endDate: "2026-09-18",
+      reason: "Personal",
+    });
+    const fromManager = (await all()).filter((n) => n.triggeredBy === ids.manager.user);
+    expect(fromManager.map((n) => n.recipientId).sort()).toEqual([ids.hr.user, admin.user].sort());
+    for (const n of fromManager) expect(n).toMatchObject({ type: "hrms", kind: "leave.requested", read: false });
     // It is an ordinary notification: the bell that is already there shows it.
     expect((await manager.query(api.notifications.getNotifications, {})).unreadCount).toBe(1);
     expect(await employee.query(api.notifications.getUnreadCount, {})).toBe(0);
@@ -886,5 +894,86 @@ describe("brought across from the HRMS app, fixed", () => {
 
     await start();
     expect((await t.mutation(internal.hrJobs.autoMarkAbsent, { date: "2026-09-13" })).marked).toBe(1);
+  });
+});
+
+describe("the default: the reporting manager approves in one click", () => {
+  const day = (d: string) => ({ startDate: d, endDate: d, reason: "Personal" });
+  async function oneStep() {
+    const s = await setup();
+    // No setting saved is the real starting point.
+    await s.t.run(async (ctx) => {
+      for (const row of await ctx.db.query("hrSettings").collect()) await ctx.db.delete(row._id);
+    });
+    const admin = await s.t.run((ctx) => person(ctx, "admin", { role: "admin", isSuperAdmin: true }));
+    return { ...s, admin };
+  }
+
+  it("settles the leave, draws the balance, and tells HR and the super admins", async () => {
+    const { t, ids, employee, manager, admin } = await oneStep();
+    expect(await employee.query(api.hrLeaves.approval, {})).toEqual({ steps: 1 });
+    const bell = (user: Id<"users">, kind: string) =>
+      t.run(async (ctx) => (await ctx.db.query("notifications").collect()).filter((n) => n.recipientId === user && n.kind === kind));
+    const requestId = await employee.mutation(api.hrLeaves.apply, { leaveTypeId: ids.leaveType, ...day("2026-09-17") });
+    // Only the reporting manager is asked.
+    expect(await bell(ids.manager.user, "leave.requested")).toHaveLength(1);
+    expect(await bell(ids.hr.user, "leave.requested")).toHaveLength(0);
+    expect(await bell(admin.user, "leave.requested")).toHaveLength(0);
+
+    await manager.mutation(api.hrLeaves.decide, { requestId, approve: true });
+    expect(await t.run((ctx) => ctx.db.get(requestId))).toMatchObject({ status: "approved", approverId: ids.manager.employee });
+    expect((await employee.query(api.hrLeaves.myBalances, {})).find((b) => b.leaveTypeId === ids.leaveType)?.used).toBe(1);
+    for (const user of [ids.hr.user, admin.user]) {
+      const told = await bell(user, "leave.approved_by_manager");
+      expect(told).toHaveLength(1);
+      expect(told[0]).toMatchObject({ title: "manager approved employee's Casual", message: "2026-09-17", triggeredBy: ids.manager.user });
+    }
+    expect(await bell(ids.employee.user, "leave.approved_by_manager")).toHaveLength(0);
+  });
+
+  it("says nothing more when the manager refuses, or when HR decides", async () => {
+    const { t, ids, employee, manager, hr } = await oneStep();
+    const told = () => t.run(async (ctx) => (await ctx.db.query("notifications").collect()).filter((n) => n.kind === "leave.approved_by_manager").length);
+    const one = await employee.mutation(api.hrLeaves.apply, { leaveTypeId: ids.leaveType, ...day("2026-09-17") });
+    await manager.mutation(api.hrLeaves.decide, { requestId: one, approve: false });
+    const two = await employee.mutation(api.hrLeaves.apply, { leaveTypeId: ids.leaveType, ...day("2026-09-18") });
+    await hr.mutation(api.hrLeaves.decide, { requestId: two, approve: true });
+    expect(await told()).toBe(0);
+  });
+
+  it("someone with no reporting manager goes to HR and the super admins", async () => {
+    const { t, ids, manager, hr, admin } = await oneStep();
+    const requestId = await manager.mutation(api.hrLeaves.apply, { leaveTypeId: ids.leaveType, ...day("2026-09-17") });
+    expect(await t.run((ctx) => ctx.db.get(requestId))).toMatchObject({ stage: "hr" });
+    const asked = await t.run(async (ctx) => (await ctx.db.query("notifications").collect()).filter((n) => n.kind === "leave.requested").map((n) => n.recipientId));
+    expect(asked.sort()).toEqual([ids.hr.user, admin.user].sort());
+    await hr.mutation(api.hrLeaves.decide, { requestId, approve: true });
+    expect(await t.run((ctx) => ctx.db.get(requestId))).toMatchObject({ status: "approved" });
+  });
+});
+
+describe("HR does not change their own record", () => {
+  it("refuses their own balance, attendance and undo, and allows everyone else's", async () => {
+    const { t, ids, as, hr, employee } = await setup();
+    const admin = await t.run((ctx) => person(ctx, "admin", { role: "admin", isSuperAdmin: true }));
+    const balance = (employeeId: Id<"employees">) => ({ employeeId, leaveTypeId: ids.leaveType, year: 2026, allocated: 20 });
+    const present = (employeeId: Id<"employees">) => ({ employeeId, date: "2026-09-14", status: "present" as const });
+    await expect(hr.mutation(api.hrLeaves.setAllocation, balance(ids.hr.employee))).rejects.toThrow(/your own leave balance/);
+    await expect(hr.mutation(api.hrAttendance.upsertManual, present(ids.hr.employee))).rejects.toThrow(/your own attendance/);
+    await hr.mutation(api.hrLeaves.setAllocation, balance(ids.employee.employee));
+    await hr.mutation(api.hrAttendance.upsertManual, present(ids.employee.employee));
+    // A super admin sets HR's, and may set their own: somebody has to be able to.
+    await as(admin).mutation(api.hrLeaves.setAllocation, balance(ids.hr.employee));
+    await as(admin).mutation(api.hrLeaves.setAllocation, balance(admin.employee));
+    // HR's own leave, refused by the super admin: HR cannot reopen it themselves.
+    const requestId = await hr.mutation(api.hrLeaves.apply, { leaveTypeId: ids.leaveType, startDate: "2026-09-17", endDate: "2026-09-17", reason: "Personal" });
+    await as(admin).mutation(api.hrLeaves.decide, { requestId, approve: false });
+    await expect(hr.mutation(api.hrLeaves.undoDecision, { requestId })).rejects.toThrow(/your own request/);
+    await as(admin).mutation(api.hrLeaves.undoDecision, { requestId });
+    // The same for a fix to their own day.
+    const fix = await hr.mutation(api.hrRegularizations.request, { date: "2026-09-11", requestedStatus: "present", reason: "Was in" });
+    await as(admin).mutation(api.hrRegularizations.decide, { requestId: fix, approve: false });
+    await expect(hr.mutation(api.hrRegularizations.undoDecision, { requestId: fix })).rejects.toThrow(/your own request/);
+    void employee;
   });
 });

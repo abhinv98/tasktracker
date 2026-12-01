@@ -75,6 +75,7 @@ function undoError(
   now: number,
 ): string | null {
   if (r.status !== "approved" && r.status !== "rejected") return "Only a decided request can be undone.";
+  if (r.employeeId === viewer._id) return "Someone else has to undo a decision on your own request.";
   if (r.decidedBy !== viewer._id && !atLeast(viewer.role, "hr")) return "Only the approver or HR can undo this.";
   if (!r.decidedAt || now - r.decidedAt > UNDO_WINDOW_MS) return "The undo window has passed.";
   return null;

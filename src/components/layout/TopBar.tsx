@@ -59,6 +59,9 @@ const PATH_TO_TITLE: Record<string, string> = {
   "/hrms": "HRMS",
   "/hrms/me": "My HR",
   "/hrms/people": "People",
+  "/hrms/attendance": "Attendance",
+  "/hrms/leave": "Leave",
+  "/hrms/settings": "Settings",
 };
 
 function getPageTitle(pathname: string): string {
