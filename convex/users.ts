@@ -6,6 +6,22 @@ import type { MutationCtx } from "./_generated/server";
 import { Id } from "./_generated/dataModel";
 import { v } from "convex/values";
 
+/** Sign someone out everywhere: their sessions and the tokens that renew them. */
+export async function endSessions(ctx: MutationCtx, userId: Id<"users">): Promise<void> {
+  const sessions = await ctx.db
+    .query("authSessions")
+    .withIndex("userId", (q) => q.eq("userId", userId))
+    .collect();
+  for (const session of sessions) {
+    const tokens = await ctx.db
+      .query("authRefreshTokens")
+      .withIndex("sessionId", (q) => q.eq("sessionId", session._id))
+      .collect();
+    for (const token of tokens) await ctx.db.delete(token._id);
+    await ctx.db.delete(session._id);
+  }
+}
+
 /** Shared user teardown (teams, notifications, auth sessions, user row). Used by deleteUser, clientUsers and internal migrations. */
 export async function removeUserAndCleanup(
   ctx: MutationCtx,
@@ -50,16 +66,7 @@ export async function removeUserAndCleanup(
   for (const account of userAuthAccounts) {
     await ctx.db.delete(account._id);
   }
-  const authSessions = await ctx.db.query("authSessions").collect();
-  const userSessions = authSessions.filter((s: any) => s.userId === targetUserId);
-  for (const session of userSessions) {
-    const refreshTokens = await ctx.db.query("authRefreshTokens").collect();
-    const sessionTokens = refreshTokens.filter((t: any) => t.sessionId === session._id);
-    for (const token of sessionTokens) {
-      await ctx.db.delete(token._id);
-    }
-    await ctx.db.delete(session._id);
-  }
+  await endSessions(ctx, targetUserId);
 
   // Drop the consumed invite rather than re-arming it: a removed user must
   // not be able to sign up again with their old role/team. Re-inviting is
@@ -101,8 +108,9 @@ export const listAllUsers = query({
       return null;
     }
     const allUsers = await ctx.db.query("users").collect();
-    // Portal client logins live in the Clients tab (clientUsers.listAllClientUsers)
-    const users = allUsers.filter((u) => u.role !== "client");
+    // Portal client logins live in the Clients tab (clientUsers.listAllClientUsers).
+    // People who left (login switched off) are in HRMS under Ex-employees.
+    const users = allUsers.filter((u) => u.role !== "client" && u.isDeactivated !== true);
     const userTeams = await ctx.db.query("userTeams").collect();
     const teams = await ctx.db.query("teams").collect();
 
@@ -123,7 +131,7 @@ export const listEmployees = query({
     if (!userId) return [];
     const users = await ctx.db.query("users").collect();
     // An outside reviewer is not someone to assign work to.
-    return users.filter((u) => u.role === "employee" && u.isReviewer !== true);
+    return users.filter((u) => u.role === "employee" && u.isReviewer !== true && u.isDeactivated !== true);
   },
 });
 
@@ -133,7 +141,7 @@ export const listManagers = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
     const users = await ctx.db.query("users").collect();
-    return users.filter((u) => u.role === "admin");
+    return users.filter((u) => u.role === "admin" && u.isDeactivated !== true);
   },
 });
 

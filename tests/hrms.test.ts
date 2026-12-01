@@ -977,3 +977,38 @@ describe("HR does not change their own record", () => {
     void employee;
   });
 });
+
+describe("a switched-off login", () => {
+  it("reads as signed out everywhere, ends the sessions, and comes back on", async () => {
+    const { t, ids, employee, manager, hr } = await setup();
+    const { setLoginOff } = await import("../convex/lib/hrms");
+    const session = await t.run(async (ctx) => {
+      const sessionId = await ctx.db.insert("authSessions", { userId: ids.employee.user, expirationTime: Date.now() + 1e9 });
+      await ctx.db.insert("authRefreshTokens", { sessionId, expirationTime: Date.now() + 1e9 });
+      await ctx.db.insert("authSessions", { userId: ids.manager.user, expirationTime: Date.now() + 1e9 });
+      return sessionId;
+    });
+    expect(await employee.query(api.hrms.me, {})).toMatchObject({ role: "employee" });
+    await t.run((ctx) => setLoginOff(ctx, ids.employee.user, true));
+
+    // HRMS, the task tracker's own functions and the guards all refuse them.
+    expect(await employee.query(api.hrms.me, {})).toBeNull();
+    await expect(employee.mutation(api.hrAttendance.checkIn, {})).rejects.toThrow(/Not authorized/);
+    expect(await employee.query(api.users.listEmployees, {})).toEqual([]);
+    expect(await employee.query(api.notifications.getUnreadCount, {})).toBe(0);
+    // The layout still learns who they are, to say the login is off.
+    expect(await employee.query(api.users.getCurrentUser, {})).toMatchObject({ isDeactivated: true });
+    // Their sessions are gone; nobody else's are touched.
+    expect(await t.run((ctx) => ctx.db.get(session))).toBeNull();
+    expect(await t.run((ctx) => ctx.db.query("authRefreshTokens").collect())).toEqual([]);
+    expect(await t.run((ctx) => ctx.db.query("authSessions").collect())).toHaveLength(1);
+    // They leave the staff list and the pickers, and their manager is a plain employee again.
+    expect((await hr.query(api.hrAttendance.rosterForDay, { date: "2026-09-15" })).rows.map((r) => r.name)).not.toContain("employee");
+    expect((await hr.query(api.users.listEmployees, {})).map((u) => u.name)).not.toContain("employee");
+    expect(await manager.query(api.hrms.me, {})).toMatchObject({ role: "employee", reports: [] });
+
+    await t.run((ctx) => setLoginOff(ctx, ids.employee.user, false));
+    expect(await employee.query(api.hrms.me, {})).toMatchObject({ role: "employee" });
+    expect(await manager.query(api.hrms.me, {})).toMatchObject({ role: "manager" });
+  });
+});

@@ -11,16 +11,19 @@ type Account = {
   isHR?: boolean;
   isReviewer?: boolean;
   isFreelancer?: boolean;
+  isDeactivated?: boolean;
 };
 
 /**
  * Super admin is HRMS admin, HR is hr, anyone with people reporting to them is
  * manager, the rest of the staff are employee. null means no HRMS at all:
- * signed out, a portal client, an outside reviewer, or a freelancer (not on
- * the payroll). Super admin and HR ride on the admin role, as everywhere else.
+ * signed out, a portal client, an outside reviewer, a freelancer (not on
+ * the payroll), or someone whose login was switched off when they left. Super admin and HR ride on the admin role, as everywhere else.
  */
 export function hrmsRoleOf(user: Account | null | undefined, hasReports: boolean): HrmsRole | null {
   if (!user || user.role === "client" || user.isReviewer === true || user.isFreelancer === true) return null;
+  // Someone who left: their login is off and they are out of the staff list.
+  if (user.isDeactivated === true) return null;
   if (user.role === "admin" && user.isSuperAdmin === true) return "admin";
   if (user.role === "admin" && user.isHR === true) return "hr";
   return hasReports ? "manager" : "employee";

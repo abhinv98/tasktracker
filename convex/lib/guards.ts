@@ -1,4 +1,5 @@
-import { getAuthUserId } from "@convex-dev/auth/server";
+// Anyone signed in whose login is not switched off; the guards below sort out the kinds.
+import { getAnyUserId as getAuthUserId } from "./internalAuth";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 

@@ -1,6 +1,7 @@
 "use client";
 
 import { useConvexAuth, useQuery } from "convex/react";
+import { useAuthActions } from "@convex-dev/auth/react";
 import { useRouter, usePathname } from "next/navigation";
 import { useEffect, useState, useCallback } from "react";
 import { api } from "@/convex/_generated/api";
@@ -33,6 +34,7 @@ export default function DashboardLayout({
 }) {
   const user = useQuery(api.users.getCurrentUser);
   const { isLoading: authLoading, isAuthenticated } = useConvexAuth();
+  const { signOut } = useAuthActions();
   const router = useRouter();
   const pathname = usePathname();
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -173,6 +175,22 @@ export default function DashboardLayout({
 
   if (user === null || user.role === "client") {
     return null;
+  }
+
+  // Someone who left: the account is kept, the login is off (users.isDeactivated).
+  if (user.isDeactivated === true) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center gap-3 bg-[var(--bg-primary)] px-6 text-center">
+        <p className="text-[15px] font-medium text-[var(--text-primary)]">This login is switched off.</p>
+        <p className="text-[13px] text-[var(--text-secondary)]">If that looks wrong, talk to HR.</p>
+        <button
+          onClick={() => signOut()}
+          className="h-control px-3 rounded-control text-[13px] font-medium border border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+        >
+          Sign out
+        </button>
+      </div>
+    );
   }
 
   return (

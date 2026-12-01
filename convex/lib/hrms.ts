@@ -1,6 +1,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { getAuthUserId } from "./internalAuth";
+import { endSessions } from "../users";
 import { atLeast, cleanLine, hrmsRoleOf, type HrmsRole } from "./hrmsRole";
 import { indiaDate } from "./hrDates";
 
@@ -79,6 +80,19 @@ export async function requireViewer(ctx: Ctx): Promise<Viewer> {
   const viewer = await getViewer(ctx);
   if (!viewer) throw new Error("Not authorized");
   return viewer;
+}
+
+/**
+ * Switch someone's login off or back on. Off: the account stays with its
+ * history, every function treats it as signed out (lib/internalAuth), open
+ * sessions end now, and they leave the staff list and the pickers. For people
+ * who left; removing a user outright is still Users & Teams' job.
+ */
+export async function setLoginOff(ctx: MutationCtx, userId: Id<"users">, off: boolean) {
+  const user = await ctx.db.get(userId);
+  if (!user || (user.isDeactivated === true) === off) return;
+  await ctx.db.patch(userId, { isDeactivated: off ? true : undefined });
+  if (off) await endSessions(ctx, userId);
 }
 
 /**

@@ -55,6 +55,10 @@ export default defineSchema({
     /** Only while signing up: the invite link's token, checked and cleared in
      *  the same transaction (auth.ts). */
     inviteToken: v.optional(v.string()),
+    /** A login HR switched off, usually after someone's last working day. The
+     *  account and its history stay; every function treats it as signed out
+     *  (lib/internalAuth) and it leaves the lists people are picked from. */
+    isDeactivated: v.optional(v.boolean()),
   })
     .index("email", ["email"])
     .index("phone", ["phone"])
