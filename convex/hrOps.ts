@@ -10,6 +10,8 @@ import { CLOSING, STANDARD, entryStep, fitStage } from "./lib/hirePipeline";
 import { livePositions, loadPipelines, type Pipelines } from "./lib/pipelines";
 import { inScope, scopeOf } from "./lib/recruitScope";
 import { fromIst, icsAttachment, icsInvite } from "./lib/slots";
+import { calendarCall, canWriteCalendar } from "./lib/google";
+import { unseal } from "./lib/echoKey";
 import { withMove } from "./lib/recruitOverview";
 import {
   TRACKERS,
@@ -486,8 +488,148 @@ export async function tellInterviewer(
     read: false,
     createdAt: Date.now(),
   });
-  if (invite) await ctx.scheduler.runAfter(0, internal.hrOps.sendInterviewInvite, { id });
+  // Its event and Meet link go on the interviewer's Google Calendar first, so the invite can carry the link.
+  if (invite) await ctx.scheduler.runAfter(0, internal.hrOps.planInterview, { id });
 }
+
+/* ── An interview scheduled by hand, on the interviewer's Google Calendar ── */
+
+/** What planInterview needs: when it is, with whom, and the interviewer's Google connection if it can make events. */
+export const _planContext = internalQuery({
+  args: { id: v.id("hrRecords") },
+  handler: async (ctx, { id }) => {
+    const row = await ctx.db.get(id);
+    if (!row || row.tracker !== "interviews") return null;
+    const interviewerId = ctx.db.normalizeId("users", text(row.fields, "interviewer"));
+    const calendarOf = async (userId: Id<"users"> | null) => {
+      const c = userId ? await ctx.db.query("echoCalendars").withIndex("by_user", (q) => q.eq("userId", userId)).first() : null;
+      return c && canWriteCalendar(c.scope) ? c.refreshTokenEnc : null;
+    };
+    const candidateId = ctx.db.normalizeId("hrRecords", text(row.fields, "candidateId"));
+    const candidate = candidateId ? await ctx.db.get(candidateId) : null;
+    const applicantId = candidate ? ctx.db.normalizeId("recruitCandidates", text(candidate.fields, "applicantId")) : null;
+    const applied = applicantId ? ((await ctx.db.get(applicantId))?.email ?? "").trim() : "";
+    const typed = candidate ? /[^\s<>,;]+@[^\s<>,;]+\.[a-z]{2,}/i.exec(text(candidate.fields, "contact"))?.[0] ?? "" : "";
+    const booking = await ctx.db.query("bookingInvites").withIndex("by_interview", (q) => q.eq("interviewId", id)).first();
+    const card = await interviewCard(ctx, row);
+    const madeBy = ctx.db.normalizeId("users", text(row.fields, "calEventBy"));
+    return {
+      ...card,
+      interviewerId,
+      sealed: await calendarOf(interviewerId),
+      candidateEmail: applied || typed,
+      // A booking (convex/booking.ts) makes and moves its own event.
+      booked: !!booking,
+      eventId: text(row.fields, "calEventId"),
+      // Made on someone else's calendar before the interviewer changed: theirs to take off.
+      oldSealed: madeBy && madeBy !== interviewerId ? await calendarOf(madeBy) : null,
+      sameOwner: !!madeBy && madeBy === interviewerId,
+    };
+  },
+});
+
+export const _planned = internalMutation({
+  args: { id: v.id("hrRecords"), eventId: v.string(), by: v.string(), meetLink: v.string() },
+  handler: async (ctx, { id, eventId, by, meetLink }) => {
+    const row = await ctx.db.get(id);
+    if (!row) return;
+    // calEventId and calEventBy are not on the form: kept beside the fields, like movedOn.
+    await ctx.db.patch(id, { fields: { ...row.fields, calEventId: eventId, calEventBy: by, ...(meetLink ? { meetLink, mode: text(row.fields, "mode") || "Google Meet" } : {}) } });
+  },
+});
+
+type PlannedEvent = { id?: string; hangoutLink?: string; conferenceData?: { entryPoints?: { entryPointType?: string; uri?: string }[] } };
+
+/**
+ * An interview HR scheduled by hand goes on its interviewer's Google Calendar with a Meet link, where they
+ * have connected it, and moves there when its time changes. Then the interviewer's invite is emailed, with
+ * the link. Without a connection, or for an interview in person or by phone, only the invite goes.
+ */
+export const planInterview = internalAction({
+  args: { id: v.id("hrRecords") },
+  handler: async (ctx, { id }): Promise<void> => {
+    const it = await ctx.runQuery(internal.hrOps._planContext, { id });
+    const secret = process.env.ECHO_LINK_SECRET;
+    const online = it && ["", "Google Meet"].includes(it.mode);
+    if (it && !it.booked && it.interviewerId && it.date && /^\d\d:\d\d$/.test(it.time) && online && it.status === "Planned" && secret) {
+      const open = (sealed: string | null) => (sealed ? unseal(sealed, secret).catch(() => null) : null);
+      const old = await open(it.oldSealed);
+      if (old && it.eventId) await calendarCall(old, `events/${encodeURIComponent(it.eventId)}?sendUpdates=none`, { method: "DELETE" });
+      const refresh = await open(it.sealed);
+      if (refresh) {
+        const start = fromIst(it.date, it.time);
+        const when = (ms: number) => ({ dateTime: new Date(ms).toISOString() });
+        const times = { start: when(start), end: when(start + 45 * 60_000) };
+        const got =
+          it.eventId && it.sameOwner
+            ? await calendarCall<PlannedEvent>(refresh, `events/${encodeURIComponent(it.eventId)}?conferenceDataVersion=1&sendUpdates=none`, { method: "PATCH", body: times })
+            : await calendarCall<PlannedEvent>(refresh, "events?conferenceDataVersion=1&sendUpdates=none", {
+                method: "POST",
+                body: {
+                  ...times,
+                  summary: `Interview: ${it.candidate}${it.role ? ` for ${it.role}` : ""}`,
+                  description: [it.round, "The candidate's details and resume are in the task tracker, under Calendar."].filter(Boolean).join("\n"),
+                  // On the event so they are let straight in; Google sends them nothing (HR tells the candidate).
+                  ...(it.candidateEmail ? { attendees: [{ email: it.candidateEmail, displayName: it.candidate }] } : {}),
+                  conferenceData: { createRequest: { requestId: `tt-interview-${id}`, conferenceSolutionKey: { type: "hangoutsMeet" } } },
+                },
+              });
+        if (got.status === "ok" && got.data.id) {
+          const link = got.data.hangoutLink ?? got.data.conferenceData?.entryPoints?.find((e) => e.entryPointType === "video")?.uri ?? "";
+          await ctx.runMutation(internal.hrOps._planned, { id, eventId: got.data.id, by: it.interviewerId, meetLink: /^https:\/\/meet\.google\.com\//.test(link) ? link : "" });
+        }
+      }
+    }
+    await ctx.runAction(internal.hrOps.sendInterviewInvite, { id });
+  },
+});
+
+/**
+ * The interviews in a stretch of days, for the Calendar: my own, and for whoever recruits, those of the
+ * candidates they may work on. Each says who the candidate is, for what, with whom, and carries their resume
+ * and the way in; what they earn and expect only for someone who sees pay, as everywhere else.
+ */
+export const calendarInterviews = query({
+  args: { from: v.string(), to: v.string() },
+  handler: async (ctx, { from, to }) => {
+    const meId = await getAuthUserId(ctx);
+    const me = meId ? await ctx.db.get(meId) : null;
+    if (!me || me.role === "client" || me.isReviewer === true) return [];
+    const access = await recruitAccess(ctx);
+    const rows = (
+      await ctx.db
+        .query("hrRecords")
+        .withIndex("by_tracker", (q) => q.eq("tracker", "interviews"))
+        .collect()
+    ).filter((r) => {
+      const day = text(r.fields, "date");
+      return day >= from && day <= to && ["Planned", "Completed"].includes(text(r.fields, "status"));
+    });
+    const names = new Map<string, string>();
+    const out = [];
+    for (const r of rows) {
+      const mine = r.fields.interviewer === me._id;
+      const candidateId = ctx.db.normalizeId("hrRecords", text(r.fields, "candidateId"));
+      const theirs = candidateId && access ? await myCandidate(ctx, candidateId, access) : null;
+      // Someone else's interview shows only to whoever may work on that candidate.
+      if (!mine && !theirs) continue;
+      const interviewerId = ctx.db.normalizeId("users", text(r.fields, "interviewer"));
+      if (interviewerId && !names.has(interviewerId)) names.set(interviewerId, (await ctx.db.get(interviewerId))?.name ?? "");
+      const applicantId = theirs ? ctx.db.normalizeId("recruitCandidates", text(theirs.fields, "applicantId")) : null;
+      const a = applicantId ? await ctx.db.get(applicantId) : null;
+      out.push({
+        ...(await interviewCard(ctx, r)),
+        mine,
+        interviewer: interviewerId ? (names.get(interviewerId) ?? "") : "",
+        // The way to the candidate's own page, for whoever has one.
+        candidateId: theirs ? theirs._id : null,
+        ...(a ? { experience: a.experience, notice: a.noticePeriod } : {}),
+        ...(a && access?.pay ? { currentCtc: a.currentCtc, expectedCtc: a.expectedCtc } : {}),
+      });
+    }
+    return out;
+  },
+});
 
 /** A new interview row, checked and stamped the way `save` does it, and told to its interviewer. For booking, which has no signed-in HR. */
 export async function addInterview(ctx: MutationCtx, given: Fields, by: Id<"users">, invite = true) {

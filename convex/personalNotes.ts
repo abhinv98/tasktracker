@@ -239,7 +239,8 @@ export const markConverted = mutation({
       v.literal("task"),
       v.literal("calendar"),
       v.literal("brief"),
-      v.literal("mom")
+      v.literal("mom"),
+      v.literal("meeting")
     ),
     refId: v.string(),
   },

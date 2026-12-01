@@ -3,11 +3,13 @@
 import { useAction, useMutation, useQuery } from "convex/react";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { CalendarPlus, Check, ChevronLeft, ChevronRight, Copy, Plus, Trash2, Users, Video, X } from "lucide-react";
+import { CalendarPlus, Check, ChevronLeft, ChevronRight, Copy, FileText, Plus, Trash2, Users, Video, X } from "lucide-react";
+import { formatLpa, formatYears, parseCtcLpa, parseYears } from "@/lib/recruitParse";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { Button, PageHeader, useToast } from "@/components/ui";
 import { Modal } from "@/components/ui/Modal";
+import { GoogleMeetingForm, LinkRow, MeetingMadeModal, type Made } from "@/components/meet/GoogleMeeting";
 import { fieldBaseClass, fieldClass, iconButtonClass, iconButtonDangerClass } from "@/components/ui/classes";
 
 /**
@@ -38,7 +40,8 @@ const errorText = (e: unknown, fallback: string) => (e instanceof Error ? e.mess
 
 type Meeting = NonNullable<ReturnType<typeof useQuery<typeof api.meet.list>>>[number];
 type Draft = { code?: string; title: string; date: string; time: string; minutes: number; brandId: string; staffIds: string[]; guests: { name: string; email: string }[]; lobby: boolean };
-type Item = { key: string; start: number; minutes: number; title: string; sub: string; color: string; meeting?: Meeting; google?: GoogleEvent; href?: string };
+type Interview = NonNullable<ReturnType<typeof useQuery<typeof api.hrOps.calendarInterviews>>>[number];
+type Item = { key: string; start: number; minutes: number; title: string; sub: string; color: string; meeting?: Meeting; google?: GoogleEvent; interview?: Interview; href?: string };
 type GoogleEvent = { id: string; title: string; start: number; end: number; joinUrl: string | null; people: number; mine: boolean };
 
 /** "On now", "in 25 min", or the day and time. */
@@ -57,9 +60,11 @@ export default function CalendarPage() {
   const makeGoogle = useAction(api.gmeet.create);
   // Bumped after a meeting is made or deleted, to read the Google Calendar again.
   const [refresh, setRefresh] = useState(0);
-  const [made, setMade] = useState<{ title: string; link: string } | null>(null);
+  const [made, setMade] = useState<Made | null>(null);
   const [shownGoogle, setShownGoogle] = useState<GoogleEvent | null>(null);
-  const interviews = useQuery(api.hrOps.myInterviews, {});
+  // My interviews, and for whoever recruits, those of the candidates they may work on.
+  const interviews = useQuery(api.hrOps.calendarInterviews, { from: dayKey(week), to: dayKey(week + 6 * DAY) });
+  const [shownInterview, setShownInterview] = useState<Interview | null>(null);
   const slots = useQuery(api.booking.slots, {});
   const create = useAction(api.meet.create);
   const googleBetween = useAction(api.echo.meetingsBetween);
@@ -108,11 +113,12 @@ export default function CalendarPage() {
         start: new Date(`${i.date}T${i.time}:00`).getTime(),
         minutes: 45,
         title: `Interview: ${i.candidate}`,
-        sub: i.round || "Interview",
+        sub: [i.role, i.mine ? "" : i.interviewer && `with ${i.interviewer}`].filter(Boolean).join(" · ") || i.round || "Recruitment",
         color: "var(--accent-employee)",
-        href: i.meetLink || undefined,
+        interview: i,
       })),
-    ...(google?.week === week ? google.events : []).map((g) => ({
+    // An interview's own event on Google is the same meeting: it shows once, as the interview.
+    ...(google?.week === week ? google.events : []).filter((g) => !g.joinUrl || !(interviews ?? []).some((i) => i.meetLink === g.joinUrl)).map((g) => ({
       key: `g-${g.id}`,
       start: g.start,
       minutes: Math.max(15, Math.round((g.end - g.start) / 60_000)),
@@ -227,8 +233,8 @@ export default function CalendarPage() {
               {next.meeting.status === "live" ? "Join, it is on now" : "Open the meeting"}
             </Button>
           ) : (
-            (next.google?.joinUrl ?? next.href) && (
-              <a href={next.google?.joinUrl ?? next.href} target="_blank" rel="noopener noreferrer" className="inline-flex h-control items-center gap-1.5 rounded-control bg-[var(--text-primary)] px-3 text-[13px] font-medium text-white hover:opacity-90">
+            (next.interview?.meetLink || next.google?.joinUrl || next.href) && (
+              <a href={next.interview?.meetLink || next.google?.joinUrl || next.href} target="_blank" rel="noopener noreferrer" className="inline-flex h-control items-center gap-1.5 rounded-control bg-[var(--text-primary)] px-3 text-[13px] font-medium text-white hover:opacity-90">
                 <Video size={14} />
                 Join
               </a>
@@ -255,7 +261,7 @@ export default function CalendarPage() {
                 <ul className="divide-y divide-[var(--border-subtle)]">
                   {todays.map((it) => (
                     <li key={it.key}>
-                      <Entry it={it} onOpen={setOpen} onGoogle={setShownGoogle} className="flex min-h-11 w-full items-center gap-3 px-3 py-2 text-left hover:bg-[var(--bg-hover)]">
+                      <Entry it={it} onOpen={setOpen} onGoogle={setShownGoogle} onInterview={setShownInterview} className="flex min-h-11 w-full items-center gap-3 px-3 py-2 text-left hover:bg-[var(--bg-hover)]">
                         <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: it.color }} />
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-[13px] font-medium text-[var(--text-primary)]">{it.title}</span>
@@ -328,7 +334,7 @@ export default function CalendarPage() {
                     <Entry
                       key={it.key}
                       it={it}
-                      onOpen={setOpen} onGoogle={setShownGoogle}
+                      onOpen={setOpen} onGoogle={setShownGoogle} onInterview={setShownInterview}
                       className="absolute inset-x-1 overflow-hidden rounded-md border border-black/5 bg-white px-2 py-1 text-left shadow-sm hover:shadow focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-admin)]"
                       style={{ top, height: Math.max(26, (it.minutes / 60) * HOUR - 2) }}
                     >
@@ -379,8 +385,7 @@ export default function CalendarPage() {
       )}
       {draft && !OWN_ROOMS && (
         <GoogleMeetingForm
-          draft={draft}
-          canMake={calendar?.write === true}
+          start={new Date(`${draft.date}T${draft.time}:00`).getTime()}
           onClose={() => setDraft(null)}
           onMade={(m) => {
             setDraft(null);
@@ -389,12 +394,8 @@ export default function CalendarPage() {
           }}
         />
       )}
-      {made && (
-        <Modal open onClose={() => setMade(null)} title={made.title} size="md" footer={made.link ? <Button onClick={() => window.open(made.link, "_blank", "noopener")}><Video size={14} />Open in Google Meet</Button> : undefined}>
-          <p className="text-[13px] text-[var(--text-primary)]">The meeting is on your Google Calendar, and Google has emailed the invitation to everyone you added.</p>
-          {made.link ? <LinkRow link={made.link} /> : <p className="mt-2 text-[13px] text-[var(--text-muted)]">Its Meet link will show on the event in a moment.</p>}
-        </Modal>
-      )}
+      {made && <MeetingMadeModal made={made} onClose={() => setMade(null)} />}
+      {shownInterview && <InterviewCard i={shownInterview} onClose={() => setShownInterview(null)} />}
       {shownGoogle && (
         <GoogleCard
           g={shownGoogle}
@@ -431,7 +432,15 @@ export default function CalendarPage() {
 }
 
 /** One thing on the calendar: a meeting opens its card, an interview its own link if it has one. */
-function Entry({ it, onOpen, onGoogle, className, style, children }: { it: Item; onOpen: (code: string) => void; onGoogle: (g: GoogleEvent) => void; className: string; style?: React.CSSProperties; children: React.ReactNode }) {
+function Entry({ it, onOpen, onGoogle, onInterview, className, style, children }: { it: Item; onOpen: (code: string) => void; onGoogle: (g: GoogleEvent) => void; onInterview: (i: Interview) => void; className: string; style?: React.CSSProperties; children: React.ReactNode }) {
+  if (it.interview) {
+    const i = it.interview;
+    return (
+      <button type="button" className={className} style={style} onClick={() => onInterview(i)}>
+        {children}
+      </button>
+    );
+  }
   if (it.google) {
     const g = it.google;
     return (
@@ -461,27 +470,81 @@ function Entry({ it, onOpen, onGoogle, className, style, children }: { it: Item;
 
 const LABEL = "mb-1 block text-[12px] font-medium text-[var(--text-secondary)]";
 
-/** A link with its Copy button. */
-function LinkRow({ link }: { link: string }) {
-  const [copied, setCopied] = useState(false);
+/**
+ * A recruitment interview: who the candidate is and for what, with whom and when, what they earn and
+ * expect where HR lets this person see it, their resume to read before going in, and the way in.
+ */
+function InterviewCard({ i, onClose }: { i: Interview; onClose: () => void }) {
+  const at = new Date(`${i.date}T${i.time}:00`).getTime();
+  const pay = "currentCtc" in i ? [parseCtcLpa(i.currentCtc) !== null && `Current CTC ${formatLpa(parseCtcLpa(i.currentCtc))}`, parseCtcLpa(i.expectedCtc) !== null && `Expected CTC ${formatLpa(parseCtcLpa(i.expectedCtc))}`].filter(Boolean) : [];
+  const about = [
+    "experience" in i && parseYears(i.experience) !== null && `${formatYears(parseYears(i.experience))} experience`,
+    "notice" in i && i.notice?.trim() && `Notice: ${i.notice.trim()}`,
+    ...pay,
+  ].filter(Boolean);
+  const ROW = "grid grid-cols-[88px_minmax(0,1fr)] gap-2";
   return (
-    <div className="mt-3">
-      <span className={LABEL}>Link to share</span>
-      <div className="flex items-center gap-2">
-        <input readOnly value={link} aria-label="Meeting link" onFocus={(e) => e.target.select()} className={`${fieldBaseClass} h-control min-w-0 flex-1`} />
-        <Button
-          variant="secondary"
-          onClick={() => {
-            void navigator.clipboard.writeText(link);
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1500);
-          }}
-        >
-          {copied ? <Check size={14} /> : <Copy size={14} />}
-          {copied ? "Copied" : "Copy"}
-        </Button>
+    <Modal
+      open
+      onClose={onClose}
+      title={i.candidate}
+      size="md"
+      footer={
+        <>
+          {i.candidateId && (
+            <Link href={`/recruitment/t/pipeline?open=${i.candidateId}`} className="mr-auto text-[13px] font-medium text-[var(--accent-admin-text)] underline-offset-2 hover:underline">
+              Open the candidate
+            </Link>
+          )}
+          {i.resume && (
+            <Button variant="secondary" onClick={() => window.open(i.resume, "_blank", "noopener")}>
+              <FileText size={14} />
+              Open resume
+            </Button>
+          )}
+          {i.meetLink && (
+            <Button onClick={() => window.open(i.meetLink, "_blank", "noopener")}>
+              <Video size={14} />
+              Join the interview
+            </Button>
+          )}
+        </>
+      }
+    >
+      <div className="flex flex-col gap-2.5 text-[13px] text-[var(--text-primary)]">
+        <p className="inline-flex w-fit items-center gap-1.5 rounded-full bg-[var(--accent-employee-dim)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--accent-employee-text)]">Recruitment interview</p>
+        <p className={ROW}>
+          <span className="text-[var(--text-muted)]">For</span>
+          <span>{[i.role, i.round].filter(Boolean).join(" · ") || "Not set"}</span>
+        </p>
+        <p className={ROW}>
+          <span className="text-[var(--text-muted)]">When</span>
+          <span>
+            {new Date(at).toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" })}, {clock(at)}
+            {i.mode ? ` · ${i.mode}` : ""}
+          </span>
+        </p>
+        <p className={ROW}>
+          <span className="text-[var(--text-muted)]">Interviewer</span>
+          <span>{i.mine ? "You" : i.interviewer || "Not set"}</span>
+        </p>
+        {about.length > 0 && (
+          <p className={ROW}>
+            <span className="text-[var(--text-muted)]">Candidate</span>
+            <span className="tabular-nums">{about.join(" · ")}</span>
+          </p>
+        )}
+        {i.notes && (
+          <p className={ROW}>
+            <span className="text-[var(--text-muted)]">Notes</span>
+            <span className="whitespace-pre-wrap">{i.notes}</span>
+          </p>
+        )}
+        {!i.resume && <p className="text-[var(--text-muted)]">No resume is on file for this candidate.</p>}
+        {!i.meetLink && <p className="text-[var(--text-muted)]">{i.mode && i.mode !== "Google Meet" ? "This interview is not on a call." : "No call link yet. One is made when the interviewer has connected Google Calendar."}</p>}
+        {i.mine && <p className="text-[var(--text-muted)]">Give your feedback from Your interviews on the dashboard once it is over.</p>}
       </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -533,120 +596,6 @@ function GoogleCard({ g, onClose, onDeleted }: { g: GoogleEvent; onClose: () => 
           {g.people > 0 ? `${g.people} ${g.people === 1 ? "person" : "people"} invited` : "Nobody else invited"} · {g.mine ? "You made it" : "On your Google Calendar"}
         </p>
         {g.joinUrl ? <LinkRow link={g.joinUrl} /> : <p className="text-[var(--text-muted)]">This event has no call link.</p>}
-      </div>
-    </Modal>
-  );
-}
-
-/** A new meeting, made as an event with a Google Meet link on my Google Calendar. */
-function GoogleMeetingForm({ draft: first, canMake, onClose, onMade }: { draft: Draft; canMake: boolean; onClose: () => void; onMade: (m: { title: string; link: string }) => void }) {
-  const options = useQuery(api.meet.options);
-  const make = useAction(api.gmeet.create);
-  const { toast } = useToast();
-  const [d, setD] = useState(first);
-  const [note, setNote] = useState("");
-  const [saving, setSaving] = useState(false);
-  const set = (patch: Partial<Draft>) => setD((x) => ({ ...x, ...patch }));
-
-  async function save() {
-    const startsAt = new Date(`${d.date}T${d.time}:00`).getTime();
-    if (!d.title.trim()) return toast("error", "Give the meeting a title");
-    if (!Number.isFinite(startsAt)) return toast("error", "Pick a date and a time");
-    const guests = d.guests.filter((g) => g.name.trim() || g.email.trim());
-    if (guests.some((g) => !g.email.trim())) return toast("error", "Each guest needs an email, so Google can invite them");
-    setSaving(true);
-    try {
-      const got = await make({ title: d.title, startsAt, minutes: d.minutes, staffIds: d.staffIds as Id<"users">[], guests: guests.map((g) => ({ email: g.email, ...(g.name.trim() ? { name: g.name } : {}) })), ...(note.trim() ? { note } : {}) });
-      if (got.ok) onMade({ title: d.title.trim(), link: got.link });
-      else toast("error", got.problem);
-    } catch (e) {
-      toast("error", errorText(e, "Could not make the meeting"));
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <Modal
-      open
-      onClose={onClose}
-      title="New meeting"
-      size="md"
-      footer={
-        <>
-          <Button variant="secondary" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button loading={saving} disabled={!canMake} onClick={save}>
-            Make the meeting
-          </Button>
-        </>
-      }
-    >
-      <div className="flex flex-col gap-4">
-        {!canMake && <p className="rounded-control bg-[var(--bg-hover)] px-3 py-2 text-[13px] text-[var(--text-primary)]">Connect your Google Calendar first (the button is at the top of this page). The meeting and its Meet link are made on it.</p>}
-        <label className="block">
-          <span className={LABEL}>Title</span>
-          <input autoFocus value={d.title} maxLength={120} onChange={(e) => set({ title: e.target.value })} placeholder="For example Monthly review" className={`${fieldClass} w-full`} />
-        </label>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <label className="block">
-            <span className={LABEL}>Date</span>
-            <input type="date" value={d.date} onChange={(e) => set({ date: e.target.value })} className={`${fieldClass} w-full`} />
-          </label>
-          <label className="block">
-            <span className={LABEL}>Starts</span>
-            <input type="time" step={900} value={d.time} onChange={(e) => set({ time: e.target.value })} className={`${fieldClass} w-full`} />
-          </label>
-          <label className="block">
-            <span className={LABEL}>Length</span>
-            <select value={d.minutes} onChange={(e) => set({ minutes: Number(e.target.value) })} className={`${fieldClass} w-full`}>
-              {[15, 30, 45, 60, 90, 120].map((m) => (
-                <option key={m} value={m}>
-                  {m < 60 ? `${m} minutes` : m === 60 ? "1 hour" : `${m / 60} hours`}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-
-        <fieldset>
-          <legend className={LABEL}>Team</legend>
-          <div className="max-h-36 overflow-y-auto rounded-control border border-[var(--border)] p-1">
-            {(options?.people ?? []).length === 0 && <p className="px-2 py-1.5 text-[13px] text-[var(--text-muted)]">Nobody else on the team yet.</p>}
-            {(options?.people ?? []).map((p) => (
-              <label key={p._id} className="flex min-h-8 cursor-pointer items-center gap-2 rounded px-2 text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]">
-                <input type="checkbox" checked={d.staffIds.includes(p._id)} onChange={(e) => set({ staffIds: e.target.checked ? [...d.staffIds, p._id] : d.staffIds.filter((id) => id !== p._id) })} />
-                {p.name}
-              </label>
-            ))}
-          </div>
-        </fieldset>
-
-        <fieldset>
-          <legend className={LABEL}>Guests from outside</legend>
-          <div className="flex flex-col gap-2">
-            {d.guests.map((g, i) => (
-              <div key={i} className="flex items-center gap-2">
-                <input aria-label={`Guest ${i + 1} email`} type="email" placeholder="Email" value={g.email} maxLength={200} onChange={(e) => set({ guests: d.guests.map((x, j) => (j === i ? { ...x, email: e.target.value } : x)) })} className={`${fieldClass} min-w-0 flex-1`} />
-                <input aria-label={`Guest ${i + 1} name`} placeholder="Name (optional)" value={g.name} maxLength={80} onChange={(e) => set({ guests: d.guests.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)) })} className={`${fieldClass} min-w-0 flex-1`} />
-                <button type="button" aria-label={`Remove guest ${i + 1}`} className={iconButtonDangerClass} onClick={() => set({ guests: d.guests.filter((_, j) => j !== i) })}>
-                  <X size={14} />
-                </button>
-              </div>
-            ))}
-            <button type="button" onClick={() => set({ guests: [...d.guests, { name: "", email: "" }] })} className="inline-flex h-8 w-fit items-center gap-1.5 rounded-control px-2 text-[13px] font-medium text-[var(--accent-admin-text)] hover:bg-[var(--bg-hover)]">
-              <Plus size={14} />
-              Add a guest
-            </button>
-          </div>
-        </fieldset>
-
-        <label className="block">
-          <span className={LABEL}>Note for the invitation</span>
-          <textarea value={note} onChange={(e) => setNote(e.target.value)} maxLength={2000} rows={2} placeholder="Optional. What the meeting is about." className={`${fieldBaseClass} w-full py-2`} />
-        </label>
-        <p className="text-[12px] text-[var(--text-muted)]">It goes on your Google Calendar with a Google Meet link, and Google emails the invitation to everyone above.</p>
       </div>
     </Modal>
   );

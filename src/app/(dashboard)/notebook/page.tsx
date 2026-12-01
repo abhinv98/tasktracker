@@ -29,6 +29,7 @@ import {
   UsersRound,
 } from "lucide-react";
 import ManagerWorklogPanel from "@/components/worklog/ManagerWorklogPanel";
+import { GoogleMeetingForm, MeetingMadeModal, type Made } from "@/components/meet/GoogleMeeting";
 
 const NOTE_COLORS = [
   { name: "Default", value: "" },
@@ -166,6 +167,10 @@ function NotesTab() {
   const [editing, setEditing] = useState<Note | null>(null);
   const [deletingId, setDeletingId] = useState<Id<"personalNotes"> | null>(null);
   const [converting, setConverting] = useState<Note | null>(null);
+  // A note made into a meeting: the form opens with the note's own words in it.
+  const [meetingNote, setMeetingNote] = useState<Note | null>(null);
+  const [meetingMade, setMeetingMade] = useState<Made | null>(null);
+  const markNoteMeeting = useMutation(api.personalNotes.markConverted);
   const [momNote, setMomNote] = useState<Note | null>(null);
 
   async function handleCreate(e: React.FormEvent) {
@@ -558,8 +563,26 @@ function NotesTab() {
           note={converting}
           brands={brands}
           onClose={() => setConverting(null)}
+          onMeeting={() => {
+            setMeetingNote(converting);
+            setConverting(null);
+          }}
         />
       )}
+      {meetingNote && (
+        <GoogleMeetingForm
+          title={meetingNote.title || meetingNote.content.split("\n")[0]}
+          note={meetingNote.content}
+          onClose={() => setMeetingNote(null)}
+          onMade={(m) => {
+            // The note remembers what it became; the meeting stands even if that mark fails.
+            void markNoteMeeting({ noteId: meetingNote._id, kind: "meeting", refId: m.eventId }).catch(() => {});
+            setMeetingNote(null);
+            setMeetingMade(m);
+          }}
+        />
+      )}
+      {meetingMade && <MeetingMadeModal made={meetingMade} onClose={() => setMeetingMade(null)} />}
       {momNote && (
         <AddMomModal
           note={momNote}
@@ -825,10 +848,13 @@ function ConvertModal({
   note,
   brands,
   onClose,
+  onMeeting,
 }: {
   note: Note;
   brands: any[];
   onClose: () => void;
+  /** Make it a meeting instead: its own form, with the date, the people and the Meet link. */
+  onMeeting: () => void;
 }) {
   const { toast } = useToast();
   const teams = useQuery(api.teams.listTeams) ?? [];
@@ -1070,6 +1096,9 @@ function ConvertModal({
           <Button onClick={submit} disabled={busy}>
             {busy ? "Converting..." : "Convert"}
           </Button>
+          <Button variant="secondary" onClick={onMeeting} disabled={busy}>
+            Make it a meeting
+          </Button>
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
@@ -1216,6 +1245,9 @@ function WorklogTab() {
 
   // "Convert to self task" modal state
   const [convertingEntry, setConvertingEntry] = useState<any | null>(null);
+  // A worklog line made into a meeting.
+  const [meetingEntry, setMeetingEntry] = useState<string | null>(null);
+  const [entryMeetingMade, setEntryMeetingMade] = useState<Made | null>(null);
   const [convTitle, setConvTitle] = useState("");
   const [convDeadline, setConvDeadline] = useState("");
   const [convDuration, setConvDuration] = useState("");
@@ -1411,6 +1443,11 @@ function WorklogTab() {
                       Convert to self task
                     </Button>
                   )}
+                  {!e.isTask && !isDone && (
+                    <Button variant="secondary" onClick={() => setMeetingEntry(e.content)}>
+                      Convert to meeting
+                    </Button>
+                  )}
                   {/* Status — only for task-backed items */}
                   {e.isTask && (
                   <select
@@ -1551,6 +1588,18 @@ function WorklogTab() {
         onCancel={() => setDeletingId(null)}
       />
 
+      {meetingEntry !== null && (
+        <GoogleMeetingForm
+          title={meetingEntry.split("\n")[0]}
+          note={meetingEntry}
+          onClose={() => setMeetingEntry(null)}
+          onMade={(m) => {
+            setMeetingEntry(null);
+            setEntryMeetingMade(m);
+          }}
+        />
+      )}
+      {entryMeetingMade && <MeetingMadeModal made={entryMeetingMade} onClose={() => setEntryMeetingMade(null)} />}
       {convertingEntry && (
         <Modal
           title="Convert to Self Task"
