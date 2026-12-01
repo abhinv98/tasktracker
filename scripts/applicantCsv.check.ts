@@ -30,4 +30,17 @@ assert.equal(readDate("05-11-2026 14:30", NOW), new Date(2026, 10, 5, 14, 30).ge
 assert.equal(readDate("2026-11-25", NOW), Date.parse("2026-11-25"));
 assert.equal(readDate("soon", NOW), undefined);
 assert.equal(readDate("25/11/2031", NOW), undefined);
+
+// A sheet with an empty row and a title above its headings, "E mail", and a second "Resume Link" column that only says RESUME.
+const sheet = parseCsv(',,,,\nCandidates for October,,,,\nS.No,Name,E mail,Contact,Resume Link,Resume Link,Total Experience (Years),Current CTC,Notice Period (days),Role\n1,Asha Rao,asha@x.test,9000000001,https://x.test/a.pdf,RESUME,1.5,3.6 LPA,30 days,AI Full stack developer\n2,Vik Shah,vik@x.test,9000000002,,RESUME,2,4 LPA,Immediate,Copy writer\n');
+const s2 = readApplicants(sheet, NOW);
+assert.deepEqual(s2.applicants[0], { name: "Asha Rao", email: "asha@x.test", number: "9000000001", experience: "1.5", currentCtc: "3.6 LPA", noticePeriod: "30 days", resume: "https://x.test/a.pdf" });
+assert.deepEqual(s2.asked, ["AI Full stack developer", "Copy writer"]);
+assert.deepEqual(s2.columns.ignored, ["S.No", "Resume Link"]);
+assert.equal(s2.headings[1], "Name");
+
+// A title that only starts like headings is not the heading row.
+const titled = readApplicants(parseCsv("Candidate list,Email responses\nName,Email\nAsha Rao,asha@x.test\n"), NOW);
+assert.equal(titled.skipped, 0);
+assert.equal(titled.applicants[0].name, "Asha Rao");
 console.log("applicantCsv: all checks passed");

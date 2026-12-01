@@ -1,9 +1,9 @@
 "use client";
 
-import { Suspense, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useQuery } from "convex/react";
-import { ArrowLeftRight, Check, Pause, RotateCcw, Upload, Users2, X } from "lucide-react";
+import { ArrowLeftRight, Check, Pause, Plus, RotateCcw, Upload, Users2, X } from "lucide-react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { Button, EmptyState, PageHeader, SkeletonPageHeader, SkeletonTable } from "@/components/ui";
@@ -12,6 +12,7 @@ import { ApplicantsTable, useChanged, NarrowTray, placesOf, useLast, useMoveAppl
 import { CandidatePanel } from "@/components/recruitment/CandidatePanel";
 import { MoveApplicants } from "@/components/recruitment/MoveApplicants";
 import { ImportApplicants } from "@/components/recruitment/ImportApplicants";
+import { AddApplicant } from "@/components/recruitment/AddApplicant";
 import { ALL_TIME, DateRange, inRange, type Range } from "@/components/recruitment/DateRange";
 import { useHrData } from "@/components/recruitment/hrShared";
 import { NO_NARROW, narrow, type Narrow } from "@/lib/applicantSearch";
@@ -49,6 +50,7 @@ function AllApplicants() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [moving, setMoving] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [panel, setPanel] = useState<{ id: Id<"recruitCandidates">; order: Id<"recruitCandidates">[] } | null>(null);
 
   // The newest of the list picked, or a search of everyone. The last answer
@@ -61,6 +63,20 @@ function AllApplicants() {
   );
   const found = useQuery(api.recruitment.searchCandidates, searching ? { search, limit: 300, ...days } : "skip");
   const list = useLast((searching ? found : newest) as Applicant[] | undefined, searching ? "search" : `${chip} ${job} ${range.from} ${range.to}`);
+
+  // N adds an applicant, unless something is being typed or another window is open.
+  const busy = adding || importing || moving || panel !== null;
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      const el = e.target as HTMLElement | null;
+      if (busy || e.metaKey || e.ctrlKey || e.altKey || e.key?.toLowerCase() !== "n") return;
+      if (el && (["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName) || el.isContentEditable || el.closest("dialog,[role=dialog]"))) return;
+      e.preventDefault();
+      setAdding(true);
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [busy]);
 
   const places = useMemo(() => placesOf(hr), [hr]);
   /** The position someone is for: the role they named, where they named one (the server works it out). */
@@ -116,13 +132,21 @@ function AllApplicants() {
         subtitle="Everyone who applied, across every position."
         icon={Users2}
         actions={
-          <Button variant="secondary" onClick={() => setImporting(true)}>
-            <Upload size={14} />
-            Import CSV
-          </Button>
+          <>
+            <Button variant="secondary" onClick={() => setImporting(true)}>
+              <Upload size={14} />
+              Import CSV
+            </Button>
+            <Button onClick={() => setAdding(true)} aria-keyshortcuts="N" title="Add an applicant (N)">
+              <Plus size={14} />
+              Add applicant
+              <kbd className="ml-1 rounded-[4px] border border-white/30 px-1 font-mono text-[11px] leading-4 text-white/80">N</kbd>
+            </Button>
+          </>
         }
       />
       {importing && <ImportApplicants onClose={() => setImporting(false)} />}
+      {adding && <AddApplicant position={job} onClose={() => setAdding(false)} />}
 
       <StatChips<Chip>
         className="mb-3"

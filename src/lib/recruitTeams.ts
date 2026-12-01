@@ -15,7 +15,9 @@ const words = (text: string) =>
   );
 const weigh = (list: Iterable<string>) => [...list].reduce((n, w) => n + (WEIGHT[w] ?? 1), 0);
 
-/** The position a hiring round is most likely for, going by its name. Undefined when nothing is close. */
+const squash = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+/** The position a hiring round, or a row of an imported file, is most likely for, going by its name. Undefined when nothing is close. */
 export function guessPosition<T extends { name: string }>(role: string, positions: readonly T[]): T | undefined {
   const mine = words(role);
   const short = role.toLowerCase().replace(/[^a-z]/g, "");
@@ -24,7 +26,8 @@ export function guessPosition<T extends { name: string }>(role: string, position
     const theirs = words(p.name);
     const initials = p.name.split(/\s+/).map((w) => w[0]?.toLowerCase() ?? "").join("");
     const shared = weigh([...mine].filter((w) => theirs.has(w)));
-    const at = initials.length > 1 && short === initials ? 1 : shared / weigh(new Set([...mine, ...theirs]));
+    // Its initials ("BDE"), or the same letters however spaced ("Copy writer"), is it outright.
+    const at = (initials.length > 1 && short === initials) || (short !== "" && squash(role) === squash(p.name)) ? 1 : shared / weigh(new Set([...mine, ...theirs]));
     if (at > (best?.at ?? 0)) best = { at, p };
   }
   return best && best.at >= 0.5 ? best.p : undefined;
