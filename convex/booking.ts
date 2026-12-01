@@ -543,7 +543,6 @@ const TEMPLATE: Record<Kind, string> = {
 
 /** One email to the candidate through ZeptoMail, logged where Email activity reads it. */
 async function send(ctx: ActionCtx, c: Context, kind: Kind, start: number) {
-  const token = process.env.ZEPTO_API_TOKEN;
   // The two reminders come from the recruitment address; the invitation and the booking itself from the meetings one.
   const from =
     kind === "day" || kind === "soon"
@@ -604,6 +603,14 @@ async function send(ctx: ActionCtx, c: Context, kind: Kind, start: number) {
           attendee: { name: c.to.name, email: c.to.email },
         })
       : null;
+  await deliver(ctx, { from, to: c.to, subject, body, ics, position: c.position, template: TEMPLATE[kind] });
+}
+
+type Position = Awaited<ReturnType<typeof positionOf>>;
+
+/** One email to a candidate through ZeptoMail, logged where Email activity reads it. Returns what went wrong, or "". */
+async function deliver(ctx: ActionCtx, m: { from: string; to: { email: string; name: string }; subject: string; body: string; ics: string | null; position: Position; template: string }) {
+  const token = process.env.ZEPTO_API_TOKEN;
   let error = token ? "" : "ZEPTO_API_TOKEN is not configured";
   if (token) {
     try {
@@ -611,11 +618,11 @@ async function send(ctx: ActionCtx, c: Context, kind: Kind, start: number) {
         method: "POST",
         headers: { Authorization: token, "Content-Type": "application/json", Accept: "application/json" },
         body: JSON.stringify({
-          from: { address: from, name: "Ecultify Recruitment" },
-          to: [{ email_address: { address: c.to.email, name: c.to.name } }],
-          subject,
-          textbody: body,
-          ...(ics ? { attachments: [icsAttachment(ics)] } : {}),
+          from: { address: m.from, name: "Ecultify Recruitment" },
+          to: [{ email_address: { address: m.to.email, name: m.to.name } }],
+          subject: m.subject,
+          textbody: m.body,
+          ...(m.ics ? { attachments: [icsAttachment(m.ics)] } : {}),
         }),
       });
       if (!res.ok) error = `HTTP ${res.status} | ${(await res.text()).slice(0, 300)}`;
@@ -623,17 +630,185 @@ async function send(ctx: ActionCtx, c: Context, kind: Kind, start: number) {
       error = e instanceof Error ? e.message : String(e);
     }
   }
-  if (error) console.error("booking email failed", kind, error);
+  if (error) console.error("candidate email failed", m.template, error);
   // Email activity lists sends by position; one with none is not logged.
-  if (c.position.jobSourceId === undefined) return;
-  await ctx.runMutation(internal.recruitment._logSend, {
-    jobSourceId: c.position.jobSourceId,
-    jobName: c.position.jobName,
-    contactEmail: c.to.email,
-    contactName: c.to.name,
-    templateName: TEMPLATE[kind],
-    smtpFrom: from,
-    status: error ? "failed" : "sent",
-    error,
-  });
+  if (m.position.jobSourceId !== undefined) {
+    await ctx.runMutation(internal.recruitment._logSend, {
+      jobSourceId: m.position.jobSourceId,
+      jobName: m.position.jobName,
+      contactEmail: m.to.email,
+      contactName: m.to.name,
+      templateName: m.template,
+      smtpFrom: m.from,
+      status: error ? "failed" : "sent",
+      error,
+    });
+  }
+  return error;
 }
+
+/* ── An interview HR scheduled by hand: the candidate's email ── */
+
+/** What the candidate's email needs, and what they were last told (kept beside the fields, like calEventId). */
+export const _scheduled = internalQuery({
+  args: { id: v.id("hrRecords") },
+  handler: async (ctx, { id }) => {
+    const row = await ctx.db.get(id);
+    if (!row || row.tracker !== "interviews") return null;
+    const candidateId = ctx.db.normalizeId("hrRecords", text(row.fields, "candidateId"));
+    const candidate = candidateId ? await ctx.db.get(candidateId) : null;
+    if (!candidate) return null;
+    const interviewerId = ctx.db.normalizeId("users", text(row.fields, "interviewer"));
+    const interviewer = interviewerId ? await ctx.db.get(interviewerId) : null;
+    const booking = await ctx.db.query("bookingInvites").withIndex("by_interview", (q) => q.eq("interviewId", id)).first();
+    return {
+      // A booking tells its own candidate (afterBooking).
+      booked: !!booking,
+      status: text(row.fields, "status"),
+      date: text(row.fields, "date"),
+      time: text(row.fields, "time"),
+      mode: text(row.fields, "mode"),
+      round: text(row.fields, "round"),
+      // What HR typed, or Google made: any web address (a Zoom or Teams link is as good).
+      meetLink: /^https:\/\/\S+$/.test(text(row.fields, "meetLink").trim()) ? text(row.fields, "meetLink").trim() : "",
+      to: { email: await emailOf(ctx, candidate), name: text(candidate.fields, "name") || "there" },
+      interviewer: firstName(interviewer?.name),
+      interviewerId: interviewerId ?? "",
+      position: await positionOf(ctx, candidate),
+      told: text(row.fields, "candidateTold"),
+    };
+  },
+});
+
+/** Marks what the candidate is about to be told, so two runs at once send one email. `fresh` is false when they were told just this already. */
+export const _claim = internalMutation({
+  args: { id: v.id("hrRecords"), key: v.string() },
+  handler: async (ctx, { id, key }) => {
+    const row = await ctx.db.get(id);
+    const was = row ? text(row.fields, "candidateTold") : "";
+    if (!row || was === key) return { fresh: false, was };
+    await ctx.db.patch(id, { fields: { ...row.fields, candidateTold: key } });
+    return { fresh: true, was };
+  },
+});
+
+/** Puts back what the candidate was last told after a send that failed, and tells whoever scheduled it what did not reach someone. */
+export const _told = internalMutation({
+  args: { id: v.id("hrRecords"), told: v.optional(v.string()), by: v.optional(v.id("users")), title: v.string(), message: v.string() },
+  handler: async (ctx, { id, told, by, title, message }) => {
+    const row = await ctx.db.get(id);
+    if (row && told !== undefined) await ctx.db.patch(id, { fields: { ...row.fields, candidateTold: told } });
+    if (by && title) await ctx.db.insert("notifications", { recipientId: by, type: "interview", title, message, triggeredBy: by, read: false, createdAt: Date.now() });
+  },
+});
+
+const OFF = "off";
+
+/**
+ * The candidate's own email for an interview HR scheduled by hand: when it is, with whom, how to join, and
+ * an invite for their calendar; again when its time, interviewer, mode or link changes, and once more when
+ * it is cancelled or marked rescheduled, which takes it out of their calendar. Only for a time still ahead:
+ * an interview written down afterwards emails nobody. Whoever scheduled it is told when the candidate could
+ * not be reached (no email on record, no time set, a send that failed) and when an online interview went
+ * out with no link to join.
+ */
+export const tellCandidate = internalAction({
+  args: { id: v.id("hrRecords"), by: v.optional(v.id("users")) },
+  handler: async (ctx, { id, by }): Promise<void> => {
+    const it = await ctx.runQuery(internal.booking._scheduled, { id });
+    if (!it || it.booked || !it.date) return;
+    const tell = (title: string, message: string, told?: string) => ctx.runMutation(internal.booking._told, { id, ...(told !== undefined ? { told } : {}), ...(by ? { by } : {}), title, message });
+    const position = it.position.name;
+    const round = it.round ? ` (${it.round})` : "";
+    const timed = /^\d\d:\d\d$/.test(it.time);
+    const start = timed ? fromIst(it.date, it.time) : NaN;
+    const when = `${timed ? whenIst(start) : it.date} (India time)`;
+    const from = process.env.MEET_FROM_EMAIL ?? "meet.bot@ecultify.com";
+    const invite = (o: { details: string; location?: string; cancelled?: boolean }) =>
+      icsInvite({
+        uid: `interview-${id}@tasktracker.ecultify.com`,
+        sequence: Math.floor(Date.now() / 1000),
+        when: { start, minutes: 45 },
+        title: `Interview with Ecultify: ${position}`,
+        organizer: { name: "Ecultify Recruitment", email: from },
+        attendee: { name: it.to.name, email: it.to.email },
+        ...o,
+      });
+    const letter = (...lines: string[]) => [`Hi ${firstName(it.to.name)},`, ...lines, "Regards,\nEcultify Recruitment", FOOTER].filter(Boolean).join("\n\n");
+
+    // Called off: only someone who was told it was on, and only while it was still ahead.
+    if (["Cancelled", "Rescheduled"].includes(it.status)) {
+      if (!it.told || it.told === OFF || !it.to.email || !(start > Date.now())) return;
+      const { fresh, was } = await ctx.runMutation(internal.booking._claim, { id, key: OFF });
+      if (!fresh) return;
+      const moved = it.status === "Rescheduled";
+      const body = letter(
+        moved
+          ? `Your interview for ${position}${round} at Ecultify on ${when} will not take place at that time. We will send you the new time.`
+          : `Your interview for ${position}${round} at Ecultify on ${when} has been cancelled.`,
+        "The attached file takes it out of your calendar."
+      );
+      const error = await deliver(ctx, {
+        from,
+        to: it.to,
+        subject: `${moved ? "Interview to be rescheduled" : "Interview cancelled"}: ${whenIst(start)}`,
+        body,
+        ics: invite({ details: moved ? "To be rescheduled." : "Cancelled.", cancelled: true }),
+        position: it.position,
+        template: moved ? "Interview: to be rescheduled" : "Interview: cancelled",
+      });
+      if (error) await tell(`${it.to.name} was not told`, `The email saying their interview on ${when} is ${moved ? "being rescheduled" : "cancelled"} did not go (${it.to.email}). Tell them yourself.`, was);
+      return;
+    }
+
+    if (it.status !== "Planned") return;
+    if (!timed) {
+      // A day with no time is not an invitation. Said only for a day still to come: an old interview being written down needs no reminder.
+      if (it.date >= istDate(Date.now())) await tell(`No invite sent to ${it.to.name} yet`, `Their interview for ${position} on ${it.date} has no time, so it was not emailed to them. Set the time on the interview and it goes.`);
+      return;
+    }
+    if (!(start > Date.now())) return;
+    if (!it.to.email) {
+      return void (await tell(`No invite sent: ${it.to.name} has no email`, `Their interview for ${position} on ${when} could not be emailed to them: there is no email on their application or under Contact. Tell them yourself.`));
+    }
+    const { fresh, was } = await ctx.runMutation(internal.booking._claim, { id, key: [it.date, it.time, it.interviewerId, it.mode, it.meetLink].join(" ") });
+    if (!fresh) return;
+    // In person or by phone there is nothing to join; anything else (Google Meet, a Zoom link under Other) is joined from its link.
+    const remote = !["In Person", "Phone"].includes(it.mode);
+    const link = remote ? it.meetLink : "";
+    const awaited = ["", "Google Meet"].includes(it.mode) && !link;
+    const how = link
+      ? `${isMeet(link) ? "Join on Google Meet" : "Join here"}: ${link}`
+      : awaited
+        ? "The link to join will be sent to you before the interview."
+        : it.mode === "In Person"
+          ? "This is an in-person interview at our office. Write to hr@ecultify.com if you need the address or directions."
+          : it.mode === "Phone"
+            ? "This is a phone interview: we will call you at that time."
+            : "";
+    const before = remote ? [...INSTRUCTIONS.split("\n").slice(0, 4), "4. Join 5 minutes early."].join("\n") : "";
+    const again = !!was;
+    const body = letter(
+      again
+        ? `Here are the latest details of your interview for ${position}${round} at Ecultify: it is with ${it.interviewer}, on ${when}, and takes about 45 minutes.`
+        : `Thank you for applying for ${position} at Ecultify. Your interview${round} with ${it.interviewer} is scheduled for ${when}. It takes about 45 minutes.`,
+      how,
+      before,
+      "If you cannot make it at this time, write to hr@ecultify.com.",
+      `The attached invite ${again ? "updates it in" : "adds it to"} your calendar.`
+    );
+    const error = await deliver(ctx, {
+      from,
+      to: it.to,
+      subject: `${again ? "Interview updated" : "Interview scheduled"}: ${whenIst(start)}`,
+      body,
+      ics: invite({ details: [how, before].filter(Boolean).join("\n\n"), ...(link ? { location: link } : {}) }),
+      position: it.position,
+      template: again ? "Interview: details updated" : "Interview: scheduled by HR",
+    });
+    if (error) return void (await tell(`Invite not sent to ${it.to.name}`, `The email about their interview for ${position} on ${when} did not go (${it.to.email}). Tell them yourself.`, was));
+    if (awaited) {
+      await tell(`No link to join yet: ${it.to.name}`, `Their interview on ${when} was emailed to them without a link to join: there is none on the interview (the interviewer's Google Calendar may not be connected). Add one under Meet link on the interview and it is emailed to them.`);
+    }
+  },
+});

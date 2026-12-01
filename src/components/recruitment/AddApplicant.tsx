@@ -1,7 +1,7 @@
 "use client";
 
 import { useMutation, useQuery } from "convex/react";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { api } from "@/convex/_generated/api";
 import { Button, Input, useToast } from "@/components/ui";
 import { Modal } from "@/components/ui/Modal";
@@ -25,10 +25,6 @@ export function AddApplicant({ position = "", onClose }: { /** The position the 
   const [f, setF] = useState(EMPTY);
   const [problem, setProblem] = useState("");
   const [saving, setSaving] = useState(false);
-  // The window puts the cursor on its close button when it opens; it belongs on the first thing to fill in.
-  const first = useRef<HTMLSelectElement>(null);
-  const name = useRef<HTMLInputElement>(null);
-  useEffect(() => (position ? name : first).current?.focus(), [position]);
   const set = (key: keyof typeof EMPTY) => (e: React.ChangeEvent<HTMLInputElement>) => setF((was) => ({ ...was, [key]: e.target.value }));
 
   async function save(e: React.FormEvent) {
@@ -75,7 +71,7 @@ export function AddApplicant({ position = "", onClose }: { /** The position the 
       <form id="add-applicant" onSubmit={save} className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <label className="block sm:col-span-2">
           <span className={LABEL}>Position</span>
-          <select ref={first} required value={job} onChange={(e) => setJob(e.target.value)} className={`${fieldClass} w-full`}>
+          <select required value={job} onChange={(e) => setJob(e.target.value)} className={`${fieldClass} w-full`}>
             <option value="">Pick a position</option>
             {(jobs ?? []).map((j) => (
               <option key={j.sourceId} value={j.sourceId}>
@@ -84,7 +80,7 @@ export function AddApplicant({ position = "", onClose }: { /** The position the 
             ))}
           </select>
         </label>
-        <Input ref={name} label="Name" required maxLength={120} value={f.name} onChange={set("name")} />
+        <Input label="Name" required {...(position ? { "data-autofocus": true } : {})} maxLength={120} value={f.name} onChange={set("name")} />
         <Input label="Email" required type="email" maxLength={200} value={f.email} onChange={set("email")} />
         <Input label="Phone" type="tel" maxLength={30} value={f.number} onChange={set("number")} />
         <Input label="Experience" maxLength={50} placeholder="2 years" value={f.experience} onChange={set("experience")} />

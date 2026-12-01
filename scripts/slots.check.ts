@@ -86,4 +86,9 @@ assert.match(changeRefused(1, now - 9 * 60_000, now), /few minutes ago.*hr@ecult
 assert.match(changeRefused(3, now - 86_400_000, now), /as often as this link allows.*hr@ecultify\.com/);
 assert.match(changeRefused(4, undefined, now), /hr@ecultify\.com/);
 
+// Called off: the same event, as a cancellation.
+{
+  const off = icsInvite({ uid: "x@y", sequence: 2, when: { start: Date.UTC(2026, 11, 2, 9), minutes: 45 }, title: "T", details: "Cancelled.", organizer: { name: "O", email: "o@x.test" }, attendee: { name: "A", email: "a@x.test" }, cancelled: true });
+  assert.ok(off.includes("METHOD:CANCEL") && off.includes("STATUS:CANCELLED") && off.includes("UID:x@y"));
+}
 console.log("slots: all checks passed");

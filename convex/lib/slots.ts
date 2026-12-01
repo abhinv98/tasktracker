@@ -99,7 +99,7 @@ const icsText = (s: string) => s.replace(/[\\;,]/g, (c) => `\\${c}`).replace(/\r
 const icsName = (s: string) => `"${s.replace(/["\r\n]/g, " ").trim()}"`;
 const stamp = (ms: number) => new Date(ms).toISOString().replace(/[-:]/g, "").slice(0, 15) + "Z";
 
-/** A calendar invite (.ics) a mail client offers to add. A later one with the same uid and a higher sequence moves it. */
+/** A calendar invite (.ics) a mail client offers to add. A later one with the same uid and a higher sequence moves it, or with `cancelled` removes it. */
 export function icsInvite(o: {
   uid: string;
   sequence: number;
@@ -110,12 +110,14 @@ export function icsInvite(o: {
   location?: string;
   organizer: { name: string; email: string };
   attendee: { name: string; email: string };
+  /** Called off: the same uid with a higher sequence takes it out of their calendar. */
+  cancelled?: boolean;
 }) {
   return [
     "BEGIN:VCALENDAR",
     "VERSION:2.0",
     "PRODID:-//Ecultify//Tasktracker//EN",
-    "METHOD:REQUEST",
+    `METHOD:${o.cancelled ? "CANCEL" : "REQUEST"}`,
     "BEGIN:VEVENT",
     `UID:${o.uid}`,
     `SEQUENCE:${o.sequence}`,
@@ -128,6 +130,7 @@ export function icsInvite(o: {
     ...(o.location ? [`LOCATION:${icsText(o.location)}`, `URL:${o.location}`] : []),
     `ORGANIZER;CN=${icsName(o.organizer.name)}:mailto:${o.organizer.email}`,
     `ATTENDEE;CN=${icsName(o.attendee.name)};RSVP=TRUE:mailto:${o.attendee.email}`,
+    ...(o.cancelled ? ["STATUS:CANCELLED"] : []),
     "END:VEVENT",
     "END:VCALENDAR",
   ].join("\r\n");

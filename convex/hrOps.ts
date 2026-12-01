@@ -464,7 +464,9 @@ function whenText(date: string, time: string) {
 /**
  * A planned interview that is new, or whose interviewer, date or time changed,
  * goes to its interviewer: a notification now, and a calendar invite by email.
- * `invite: false` leaves the email to the caller (booking sends it once the Meet link is made).
+ * The candidate is emailed too (booking.tellCandidate), also with no interviewer
+ * picked yet, and again when a Meet link is typed in later.
+ * `invite: false` leaves the emails to the caller (booking sends them once the Meet link is made).
  */
 export async function tellInterviewer(
   ctx: MutationCtx,
@@ -474,22 +476,32 @@ export async function tellInterviewer(
   by: Id<"users">,
   invite = true
 ) {
+  // Called off after the candidate was emailed about it: they are told, and it leaves their calendar.
+  if (invite && text(before, "status") === "Planned" && ["Cancelled", "Rescheduled"].includes(text(after, "status")) && text(before, "candidateTold")) {
+    await ctx.scheduler.runAfter(0, internal.booking.tellCandidate, { id, by });
+  }
+  if (text(after, "status") !== "Planned" || !text(after, "date")) return;
+  if (["interviewer", "date", "time"].every((key) => text(before, key) === text(after, key))) {
+    // Only how to join changed (a link typed in, in person now): the candidate is told that.
+    if (invite && ["meetLink", "mode"].some((key) => text(before, key) !== text(after, key))) await ctx.scheduler.runAfter(0, internal.booking.tellCandidate, { id, by });
+    return;
+  }
   const interviewer = ctx.db.normalizeId("users", text(after, "interviewer"));
-  if (!interviewer || text(after, "status") !== "Planned" || !text(after, "date")) return;
-  if (["interviewer", "date", "time"].every((key) => text(before, key) === text(after, key))) return;
   const candidateId = ctx.db.normalizeId("hrRecords", text(after, "candidateId"));
   const candidate = candidateId ? await ctx.db.get(candidateId) : null;
-  await ctx.db.insert("notifications", {
-    recipientId: interviewer,
-    type: "interview",
-    title: `Interview: ${candidate ? text(candidate.fields, "name") : "a candidate"}${text(after, "round") ? ` (${text(after, "round")})` : ""}`,
-    message: `${whenText(text(after, "date"), text(after, "time"))}${text(after, "mode") ? `, ${text(after, "mode")}` : ""}. It is on your dashboard under Your interviews, where you also give your feedback afterwards.`,
-    triggeredBy: by,
-    read: false,
-    createdAt: Date.now(),
-  });
-  // Its event and Meet link go on the interviewer's Google Calendar first, so the invite can carry the link.
-  if (invite) await ctx.scheduler.runAfter(0, internal.hrOps.planInterview, { id });
+  if (interviewer) {
+    await ctx.db.insert("notifications", {
+      recipientId: interviewer,
+      type: "interview",
+      title: `Interview: ${candidate ? text(candidate.fields, "name") : "a candidate"}${text(after, "round") ? ` (${text(after, "round")})` : ""}`,
+      message: `${whenText(text(after, "date"), text(after, "time"))}${text(after, "mode") ? `, ${text(after, "mode")}` : ""}. It is on your dashboard under Your interviews, where you also give your feedback afterwards.`,
+      triggeredBy: by,
+      read: false,
+      createdAt: Date.now(),
+    });
+  }
+  // Its event and Meet link go on the interviewer's Google Calendar first, so the invites can carry the link.
+  if (invite) await ctx.scheduler.runAfter(0, internal.hrOps.planInterview, { id, by });
 }
 
 /* ── An interview scheduled by hand, on the interviewer's Google Calendar ── */
@@ -513,9 +525,12 @@ export const _planContext = internalQuery({
     const booking = await ctx.db.query("bookingInvites").withIndex("by_interview", (q) => q.eq("interviewId", id)).first();
     const card = await interviewCard(ctx, row);
     const madeBy = ctx.db.normalizeId("users", text(row.fields, "calEventBy"));
+    const interviewer = interviewerId ? await ctx.db.get(interviewerId) : null;
     return {
       ...card,
       interviewerId,
+      /** An interviewer whose account has no email gets no emailed invite (sendInterviewInvite). */
+      unreachable: interviewer && !interviewer.email ? (interviewer.name ?? "The interviewer") : "",
       sealed: await calendarOf(interviewerId),
       candidateEmail: applied || typed,
       // A booking (convex/booking.ts) makes and moves its own event.
@@ -543,11 +558,12 @@ type PlannedEvent = { id?: string; hangoutLink?: string; conferenceData?: { entr
 /**
  * An interview HR scheduled by hand goes on its interviewer's Google Calendar with a Meet link, where they
  * have connected it, and moves there when its time changes. Then the interviewer's invite is emailed, with
- * the link. Without a connection, or for an interview in person or by phone, only the invite goes.
+ * the link, and the candidate's. Without a connection, or for an interview in person or by phone, only the
+ * invites go. `by` is whoever scheduled it: told when the candidate could not be emailed.
  */
 export const planInterview = internalAction({
-  args: { id: v.id("hrRecords") },
-  handler: async (ctx, { id }): Promise<void> => {
+  args: { id: v.id("hrRecords"), by: v.optional(v.id("users")) },
+  handler: async (ctx, { id, by }): Promise<void> => {
     const it = await ctx.runQuery(internal.hrOps._planContext, { id });
     const secret = process.env.ECHO_LINK_SECRET;
     const online = it && ["", "Google Meet"].includes(it.mode);
@@ -569,7 +585,7 @@ export const planInterview = internalAction({
                   ...times,
                   summary: `Interview: ${it.candidate}${it.role ? ` for ${it.role}` : ""}`,
                   description: [it.round, "The candidate's details and resume are in the task tracker, under Calendar."].filter(Boolean).join("\n"),
-                  // On the event so they are let straight in; Google sends them nothing (HR tells the candidate).
+                  // On the event so they are let straight in; Google sends them nothing: their invite is our own email (booking.tellCandidate).
                   ...(it.candidateEmail ? { attendees: [{ email: it.candidateEmail, displayName: it.candidate }] } : {}),
                   conferenceData: { createRequest: { requestId: `tt-interview-${id}`, conferenceSolutionKey: { type: "hangoutsMeet" } } },
                 },
@@ -580,7 +596,17 @@ export const planInterview = internalAction({
         }
       }
     }
-    await ctx.runAction(internal.hrOps.sendInterviewInvite, { id });
+    // The interviewer's invite failing must not keep the candidate's from going.
+    await ctx.runAction(internal.hrOps.sendInterviewInvite, { id }).catch((e) => console.error("interview invite failed", e));
+    if (it?.unreachable && by && it.status === "Planned") {
+      await ctx.runMutation(internal.booking._told, {
+        id,
+        by,
+        title: `No invite emailed to ${it.unreachable}`,
+        message: `Their account has no email, so the interview with ${it.candidate} was not emailed to them. It is on their dashboard and Calendar.`,
+      });
+    }
+    await ctx.runAction(internal.booking.tellCandidate, { id, ...(by ? { by } : {}) });
   },
 });
 

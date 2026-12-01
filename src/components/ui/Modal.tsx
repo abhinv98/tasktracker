@@ -4,6 +4,8 @@ import { useEffect, useRef } from "react";
 import { X, type LucideIcon } from "lucide-react";
 
 type ModalSize = "sm" | "md" | "lg";
+/** What a window's cursor starts on: something to type in or pick from, not a tick box or a file button. */
+const FIELD = "input:not([type=hidden],[type=file],[type=checkbox],[type=radio],:disabled,[readonly]), textarea:not(:disabled,[readonly]), select:not(:disabled)";
 
 interface ModalProps {
   open: boolean;
@@ -41,11 +43,18 @@ export function Modal({
   const ref = useRef<HTMLDialogElement>(null);
   const pressed = useRef<EventTarget | null>(null);
 
+  const body = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    if (open && !el.open) el.showModal();
     if (!open && el.open) el.close();
+    if (!open || el.open) return;
+    el.showModal();
+    // showModal() puts the cursor on the close button, so typing did nothing and Enter closed the window.
+    // It starts on the field marked data-autofocus, else the first thing to fill in. (A field's autoFocus
+    // cannot do it: it fires while the dialog is still closed, when nothing takes the cursor.)
+    (el.querySelector<HTMLElement>("[data-autofocus]") ?? body.current?.querySelector<HTMLElement>(FIELD))?.focus();
   }, [open]);
 
   // Escape fires `cancel` before `close`; route both through onClose so the
@@ -108,7 +117,7 @@ export function Modal({
           </button>
         </div>
 
-        <div className="px-6 py-5 max-h-[70vh] overflow-y-auto">{children}</div>
+        <div ref={body} className="px-6 py-5 max-h-[70vh] overflow-y-auto">{children}</div>
 
         {footer && (
           <div className="flex justify-end gap-2 px-6 py-4 border-t border-[var(--border-subtle)] bg-[var(--bg-primary)]">
