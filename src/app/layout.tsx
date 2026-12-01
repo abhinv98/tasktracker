@@ -19,6 +19,12 @@ export default function RootLayout({
     <html lang="en" style={{ colorScheme: "light" }}>
       <body className="antialiased bg-[#f6f6f5] text-[#171717]">
         <ConvexClientProvider>{children}</ConvexClientProvider>
+        {/* Only on the staging copy (NEXT_PUBLIC_STAGING in its .env.local), so nobody takes it for the live app. */}
+        {process.env.NEXT_PUBLIC_STAGING && (
+          <div className="pointer-events-none fixed bottom-2 left-1/2 z-[1000] -translate-x-1/2 rounded-full bg-[#171717] px-3 py-1 text-xs text-white">
+            Staging copy. Nothing here reaches the live app.
+          </div>
+        )}
       </body>
     </html>
   );
