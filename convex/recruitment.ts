@@ -727,6 +727,9 @@ export const getCandidate = query({
         // "" until they have said.
         verdict: row.fields.feedbackReceived || row.fields.feedback ? String(row.fields.recommendation ?? "") : "",
         feedback: String(row.fields.feedback ?? ""),
+        noShow: row.fields.status === "No Show",
+        /** Whoever gave it, or HR, may take it back (hrOps.clearFeedback). */
+        mayRemove: access.full || who === access.userId,
       });
     }
     interviews.sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`));

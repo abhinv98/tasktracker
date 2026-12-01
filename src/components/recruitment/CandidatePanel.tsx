@@ -7,6 +7,7 @@ import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
 import { Button, Textarea, useToast } from "@/components/ui";
 import { iconButtonClass } from "@/components/ui/classes";
+import { useConfirm } from "@/components/ui/ConfirmModal";
 import { POSITION_STATUSES, VERDICTS, positionStatus, stageMeta, type PositionStatus, type Stage, type Verdict } from "@/lib/recruitStages";
 import { DECISIONS, Decide, UNDATED, useLast, useMoveApplicants } from "./ApplicantsTable";
 import { MoveApplicants } from "./MoveApplicants";
@@ -78,6 +79,31 @@ export function CandidatePanel({
     } finally {
       setSending(false);
     }
+  }
+  const noShow = useMutation(api.hrOps.noShow);
+  const clearFeedback = useMutation(api.hrOps.clearFeedback);
+  const askConfirm = useConfirm();
+  function markNoShow() {
+    askConfirm({
+      title: `${c?.name ?? "They"} did not show up?`,
+      message: "Their interview is marked No show, and their row under Candidates says so.",
+      confirmLabel: "Mark",
+      onConfirm: async () => {
+        await noShow({ applicantId: candidateId });
+        toast("success", "Marked as no show");
+      },
+    });
+  }
+  function removeFeedback(id: Id<"hrRecords">, wasNoShow: boolean) {
+    askConfirm({
+      title: wasNoShow ? "Remove the no show?" : "Remove this feedback?",
+      message: wasNoShow ? "The no show is taken back." : "The verdict and what was written are removed. This cannot be undone.",
+      confirmLabel: "Remove",
+      onConfirm: async () => {
+        await clearFeedback({ id });
+        toast("success", wasNoShow ? "No show removed" : "Feedback removed");
+      },
+    });
   }
   const deleteActivity = useMutation(api.recruitment.deleteActivity);
   const { toast } = useToast();
@@ -311,10 +337,21 @@ export function CandidatePanel({
                           <li key={it._id} className="px-3 py-2">
                             <p className="flex flex-wrap items-center gap-x-2 text-[12px] text-[var(--text-muted)]">
                               <span>{[it.round || "Interview", it.date && fmtDay(it.date), it.time, it.mine ? "you" : it.by].filter(Boolean).join(" · ")}</span>
-                              {it.verdict in VERDICTS ? (
+                              {it.noShow ? (
+                                <span className="font-semibold text-[var(--danger)]">Did not show up</span>
+                              ) : it.verdict in VERDICTS ? (
                                 <span className={`font-semibold ${VERDICTS[it.verdict as Verdict].tone}`}>{VERDICTS[it.verdict as Verdict].label}</span>
                               ) : (
                                 <span>{it.mine ? "your feedback is awaited" : "no feedback yet"}</span>
+                              )}
+                              {it.mayRemove && (it.noShow || it.verdict in VERDICTS) && (
+                                <button
+                                  type="button"
+                                  onClick={() => removeFeedback(it._id, it.noShow)}
+                                  className="ml-auto rounded px-1 text-[12px] text-[var(--text-muted)] hover:text-[var(--danger)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-admin)]"
+                                >
+                                  Remove
+                                </button>
                               )}
                             </p>
                             {it.feedback && <p className="mt-0.5 whitespace-pre-wrap text-[13px] text-[var(--text-primary)]">{it.feedback}</p>}
@@ -324,7 +361,17 @@ export function CandidatePanel({
                     )}
                     {c.onCandidates.some((row) => row.active) && (
                       <div className={`flex flex-col gap-2 px-3 py-2.5 ${c.interviews.length ? "border-t border-[var(--border-subtle)]" : ""}`}>
-                        <p className="text-[12px] font-medium text-[var(--text-secondary)]">After you have met them, how was it?</p>
+                        <div className="flex items-baseline justify-between gap-2">
+                          <p className="text-[12px] font-medium text-[var(--text-secondary)]">After you have met them, how was it?</p>
+                          <button
+                            type="button"
+                            disabled={!ready}
+                            onClick={markNoShow}
+                            className="rounded px-1 text-[12px] text-[var(--text-muted)] hover:text-[var(--danger)] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-admin)]"
+                          >
+                            They did not show up
+                          </button>
+                        </div>
                         <div className="flex flex-wrap gap-1.5" role="group" aria-label="Your verdict">
                           {(Object.keys(VERDICTS) as Verdict[]).map((key) => (
                             <button

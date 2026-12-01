@@ -712,15 +712,32 @@ function written(feedback: string) {
   return text;
 }
 
+const NO_SHOW = "No show";
+const byName = (u: Doc<"users"> | null) => u?.name ?? u?.email ?? "The interviewer";
+/** The interview's own interviewer, by name: what its outcome line is written and matched with. */
+async function interviewerName(ctx: MutationCtx, fields: Fields) {
+  const id = ctx.db.normalizeId("users", text(fields, "interviewer"));
+  return byName(id ? await ctx.db.get(id) : null);
+}
+/** Interviews made from the applicant panel only to hold feedback or a no show: taking that back removes them. */
+const PANEL = "panel";
+const whenOf = (r: { fields: Fields }) => `${text(r.fields, "date")} ${text(r.fields, "time")}`;
+/** The line the candidate's row shows. Short enough to stay a valid value of its field, whatever the round is called. */
+const outcomeLine = (said: string, round: string, by: string) => [said, round.slice(0, 60), by.slice(0, 60)].filter(Boolean).join(" · ");
+/** What an interview row ended in, as the candidate's row puts it: a verdict, a no show, or nothing yet. */
+function saidOn(fields: Fields) {
+  if (text(fields, "status") === "No Show") return NO_SHOW;
+  const rec = text(fields, "recommendation");
+  return (fields.feedbackReceived || fields.feedback) && rec in VERDICT ? VERDICT[rec as keyof typeof VERDICT] : "";
+}
+
 /** Feedback is for HR to act on: the candidate's row says the latest, and HR is told (once, not for a correction). */
-async function feedbackGiven(ctx: MutationCtx, me: Doc<"users">, candidateId: unknown, round: string, verdict: keyof typeof VERDICT, tell = true) {
+async function feedbackGiven(ctx: MutationCtx, me: Doc<"users">, candidateId: unknown, round: string, said: string, tell = true, by = byName(me)) {
   const id = ctx.db.normalizeId("hrRecords", String(candidateId ?? ""));
   const candidate = id ? await ctx.db.get(id) : null;
   if (!candidate || candidate.tracker !== "pipeline") return;
-  const by = me.name ?? me.email ?? "The interviewer";
   await ctx.db.patch(candidate._id, {
-    // Short enough to stay a valid value of its field, whatever the round is called.
-    fields: { ...candidate.fields, latestOutcome: [VERDICT[verdict], round.slice(0, 60), by.slice(0, 60)].filter(Boolean).join(" · "), lastUpdate: today() },
+    fields: { ...candidate.fields, latestOutcome: outcomeLine(said, round, by), lastUpdate: today() },
     updatedAt: Date.now(),
   });
   if (!tell) return;
@@ -735,13 +752,25 @@ async function feedbackGiven(ctx: MutationCtx, me: Doc<"users">, candidateId: un
     await ctx.db.insert("notifications", {
       recipientId: u._id,
       type: "interview",
-      title: `${VERDICT[verdict]}: ${text(candidate.fields, "name") || "a candidate"}`,
+      title: `${said}: ${text(candidate.fields, "name") || "a candidate"}`,
       message: `${by} gave feedback${round ? ` after ${round.slice(0, 60)}` : ""}. Open them under Candidates to decide what happens next.`,
       triggeredBy: me._id,
       read: false,
       createdAt: Date.now(),
     });
   }
+}
+
+/** The applicant on Candidates, still in play and theirs to work on. */
+async function liveCandidates(ctx: MutationCtx, access: RecruitAccess, applicantId: Id<"recruitCandidates">) {
+  const applicant = await ctx.db.get(applicantId);
+  if (!applicant || !mayRecruitFor(access, applicant.jobSourceId)) throw new Error("Applicant not found");
+  const live = [];
+  for (const r of await rowsOf(ctx, "pipeline")) {
+    if (r.fields.applicantId === applicantId && standing(r.fields) === "Active" && (access.full || (await myCandidate(ctx, r._id, access)))) live.push(r);
+  }
+  if (live.length === 0) throw new Error("Shortlist them first. Feedback goes on someone who is shortlisted.");
+  return live;
 }
 
 /**
@@ -755,16 +784,9 @@ export const feedbackOn = mutation({
   args: { applicantId: v.id("recruitCandidates"), recommendation, feedback: v.string() },
   handler: async (ctx, args) => {
     const access = await requireAccess(ctx);
-    const applicant = await ctx.db.get(args.applicantId);
-    if (!applicant || !mayRecruitFor(access, applicant.jobSourceId)) throw new Error("Applicant not found");
+    const live = await liveCandidates(ctx, access, args.applicantId);
     const note = written(args.feedback);
     const me = access.user._id;
-    // Only someone still in play, and theirs to work on.
-    const live = [];
-    for (const r of await rowsOf(ctx, "pipeline")) {
-      if (r.fields.applicantId === args.applicantId && standing(r.fields) === "Active" && (access.full || (await myCandidate(ctx, r._id, access)))) live.push(r);
-    }
-    if (live.length === 0) throw new Error("Shortlist them first. Feedback goes on someone who is shortlisted.");
     const ids = new Set<string>(live.map((r) => r._id));
     const mine = (await rowsOf(ctx, "interviews")).filter((r) => ids.has(text(r.fields, "candidateId")) && r.fields.interviewer === me);
     // An interview of theirs that has come and still waits for it, earliest first. One still ahead is not it.
@@ -785,13 +807,83 @@ export const feedbackOn = mutation({
       await ctx.db.insert("hrRecords", {
         tracker: "interviews",
         code: await nextCode(ctx, "interviews"),
-        fields: { candidateId: candidate._id, round, interviewer: me, date: today(), ...said },
+        fields: { candidateId: candidate._id, round, interviewer: me, date: today(), ...said, madeFrom: PANEL },
         createdBy: me,
         createdAt: now,
         updatedAt: now,
       });
     }
-    await feedbackGiven(ctx, access.user, candidate._id, round, args.recommendation, !earlier);
+    await feedbackGiven(ctx, access.user, candidate._id, round, VERDICT[args.recommendation], !earlier);
+  },
+});
+
+/**
+ * They did not come. The latest of their interviews that has come and is still
+ * planned says so, whoever it was with; with none, one is made that does. HR is
+ * not told: it is usually HR marking it.
+ */
+export const noShow = mutation({
+  args: { applicantId: v.id("recruitCandidates") },
+  handler: async (ctx, { applicantId }) => {
+    const access = await requireAccess(ctx);
+    const live = await liveCandidates(ctx, access, applicantId);
+    const ids = new Set<string>(live.map((r) => r._id));
+    const me = access.user._id;
+    const theirs = (await rowsOf(ctx, "interviews")).filter((r) => ids.has(text(r.fields, "candidateId")));
+    // Undated ones and ones still ahead are not it; an earlier round still waiting on its feedback is not either.
+    const missed = theirs
+      .filter((r) => text(r.fields, "status") === "Planned" && !r.fields.feedbackReceived && text(r.fields, "date") && text(r.fields, "date") <= today())
+      .sort((a, b) => whenOf(b).localeCompare(whenOf(a)))[0];
+    if (!missed && theirs.some((r) => text(r.fields, "status") === "No Show" && text(r.fields, "date") === today())) throw new Error("Already marked as no show today");
+    const candidate = live.find((r) => r._id === missed?.fields.candidateId) ?? live.sort((a, b) => b.updatedAt - a.updatedAt)[0];
+    const round = missed ? text(missed.fields, "round") : text(candidate.fields, "stage");
+    const now = Date.now();
+    const fields: Fields = missed
+      ? { ...missed.fields, status: "No Show", lastUpdate: today() }
+      : { candidateId: candidate._id, round, interviewer: me, date: today(), status: "No Show", recommendation: "Pending", lastUpdate: today(), madeFrom: PANEL };
+    if (missed) await ctx.db.patch(missed._id, { fields, updatedAt: now });
+    else await ctx.db.insert("hrRecords", { tracker: "interviews", code: await nextCode(ctx, "interviews"), fields, createdBy: me, createdAt: now, updatedAt: now });
+    await feedbackGiven(ctx, access.user, candidate._id, round, NO_SHOW, false, await interviewerName(ctx, fields));
+  },
+});
+
+/**
+ * Takes back a verdict or a no show, for whoever gave it, or HR. An interview
+ * made from the applicant panel only to hold it goes with it; a scheduled one is
+ * back to waiting for feedback. The candidate's row stops showing it, falling
+ * back to the latest said before.
+ */
+export const clearFeedback = mutation({
+  args: { id: v.id("hrRecords") },
+  handler: async (ctx, { id }) => {
+    const access = await requireAccess(ctx);
+    const row = await ctx.db.get(id);
+    if (!row || row.tracker !== "interviews") throw new Error("Interview not found");
+    if (!access.full && row.fields.interviewer !== access.userId) throw new Error("Only whoever gave it, or HR, can remove it");
+    const said = saidOn(row.fields);
+    if (!said) throw new Error("There is no feedback on it to remove");
+    if (row.fields.madeFrom === PANEL) await ctx.db.delete(id);
+    else {
+      const rest = { ...row.fields };
+      delete rest.feedback;
+      delete rest.feedbackReceived;
+      const status = text(row.fields, "status") === "No Show" ? "Planned" : row.fields.status;
+      await ctx.db.patch(id, { fields: { ...rest, status, recommendation: "Pending", lastUpdate: today() }, updatedAt: Date.now() });
+    }
+    // The candidate's row showed this one: it shows the one before, or nothing.
+    const candidateId = ctx.db.normalizeId("hrRecords", text(row.fields, "candidateId"));
+    const candidate = candidateId ? await ctx.db.get(candidateId) : null;
+    if (!candidate || candidate.tracker !== "pipeline") return;
+    if (candidate.fields.latestOutcome !== outcomeLine(said, text(row.fields, "round"), await interviewerName(ctx, row.fields))) return;
+    const prior = (await rowsOf(ctx, "interviews"))
+      .filter((r) => r._id !== id && r.fields.candidateId === candidate._id && saidOn(r.fields))
+      .sort((a, b) => whenOf(b).localeCompare(whenOf(a)))[0];
+    const others = { ...candidate.fields };
+    delete others.latestOutcome;
+    await ctx.db.patch(candidate._id, {
+      fields: prior ? { ...others, latestOutcome: outcomeLine(saidOn(prior.fields), text(prior.fields, "round"), await interviewerName(ctx, prior.fields)) } : others,
+      updatedAt: Date.now(),
+    });
   },
 });
 
@@ -824,7 +916,7 @@ export const giveFeedback = mutation({
       updatedAt: Date.now(),
     });
     const user = await ctx.db.get(me);
-    if (user) await feedbackGiven(ctx, user, row.fields.candidateId, text(row.fields, "round"), recommendation);
+    if (user) await feedbackGiven(ctx, user, row.fields.candidateId, text(row.fields, "round"), VERDICT[recommendation]);
   },
 });
 
