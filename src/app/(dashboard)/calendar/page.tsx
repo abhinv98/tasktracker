@@ -542,7 +542,15 @@ function InterviewCard({ i, onClose }: { i: Interview; onClose: () => void }) {
         )}
         {!i.resume && <p className="text-[var(--text-muted)]">No resume is on file for this candidate.</p>}
         {!i.meetLink && <p className="text-[var(--text-muted)]">{i.mode && i.mode !== "Google Meet" ? "This interview is not on a call." : "No call link yet. One is made when the interviewer has connected Google Calendar."}</p>}
-        {i.mine && <p className="text-[var(--text-muted)]">Give your feedback from Your interviews on the dashboard once it is over.</p>}
+        {i.mine && (
+          <p className="text-[var(--text-muted)]">
+            Once it is over,{" "}
+            <Link href={`/interview/${i._id}`} className="font-medium text-[var(--accent-admin-text)] underline-offset-2 hover:underline">
+              give your feedback
+            </Link>
+            .
+          </p>
+        )}
       </div>
     </Modal>
   );

@@ -5,6 +5,7 @@ import { useAction, useQuery } from "convex/react";
 import { useEffect, useState } from "react";
 import { api } from "@/convex/_generated/api";
 import { Panel, PanelEmpty } from "@/components/ui";
+import { todayIST } from "@/lib/hrHealth";
 
 type Meeting = { id: string; title: string; start: number; end: number; joinUrl: string | null; people: number };
 
@@ -15,10 +16,13 @@ const clock = (ms: number) => new Date(ms).toLocaleTimeString("en-IN", { hour: "
  * profile page), each with a Join button. Joining a Google Meet call from here
  * is all Echo needs: it starts recording by itself once you are in the call.
  * Hidden altogether when Google Calendar is not set up on the server.
+ * A recruitment interview is left out: it is under Your interviews, with the candidate and the feedback.
  */
 export function TodayMeetings() {
   const calendar = useQuery(api.echo.calendarStatus, {});
   const load = useAction(api.echo.meetingsBetween);
+  const day = todayIST();
+  const interviews = useQuery(api.hrOps.calendarInterviews, { from: day, to: day });
   const [result, setResult] = useState<{ connected: boolean; reconnect?: boolean; events: Meeting[] } | "failed" | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const connectedAs = calendar?.email ?? null;
@@ -51,7 +55,7 @@ export function TodayMeetings() {
 
   if (!calendar?.available) return null;
 
-  const events = result && result !== "failed" ? result.events : [];
+  const events = (result && result !== "failed" ? result.events : []).filter((e) => !e.joinUrl || !(interviews ?? []).some((i) => i.meetLink === e.joinUrl));
   const connected = !!connectedAs && !(result && result !== "failed" && !result.connected);
 
   return (

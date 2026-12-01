@@ -1,49 +1,59 @@
 "use client";
 
-import { useMutation, useQuery } from "convex/react";
-import { useState } from "react";
+import Link from "next/link";
+import { useQuery } from "convex/react";
+import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
 import { api } from "@/convex/_generated/api";
-import type { Id } from "@/convex/_generated/dataModel";
-import { Button, Panel, PanelEmpty, useToast } from "@/components/ui";
-import { fieldBaseClass, fieldClass } from "@/components/ui/classes";
+import { Panel, PanelEmpty } from "@/components/ui";
 import { fmtDate } from "@/components/recruitment/hrShared";
 import { todayIST } from "@/lib/hrHealth";
-import { VERDICTS } from "@/lib/recruitStages";
 import { formatLpa, parseCtcLpa } from "@/lib/recruitParse";
 
-const DECISIONS = ["Proceed", "Hold", "Reject"] as const;
+const JOINED = "interviews-joined";
+/** Interviews whose call this person has opened from here, kept in the browser: after that the row asks for feedback. */
+const joinedOnes = (): string[] => {
+  try {
+    return JSON.parse(localStorage.getItem(JOINED) ?? "[]");
+  } catch {
+    return [];
+  }
+};
+const BUTTON = "inline-flex h-control shrink-0 items-center rounded-control px-3 text-[13px] font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-admin)]";
+const PRIMARY = "bg-[var(--text-primary)] text-white hover:bg-[#2a2a2a]";
+const QUIET = "border border-[var(--border)] bg-white text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]";
 
 /**
  * Interviews this person is taking: the ones coming up, and the ones done that
  * still need their written feedback. Shown to any staff member HR names as an
  * interviewer, whether or not they can open Recruitment. Hidden when there are none and no slots are set.
+ * A row has the resume and the way in. Join opens the call in a new tab and puts the feedback page
+ * (/interview/<id>) in this one, so it is what is there when the call ends. Once joined, or once the
+ * interview's time has passed, the row asks for the feedback instead.
  */
 export function MyInterviews() {
   const interviews = useQuery(api.hrOps.myInterviews, {});
   // Their free times for booking: with some set, the panel stays as the way back to them.
   const slots = useQuery(api.booking.slots, {});
-  const giveFeedback = useMutation(api.hrOps.giveFeedback);
-  const { toast } = useToast();
-  const [openId, setOpenId] = useState<string | null>(null);
-  const [decision, setDecision] = useState<(typeof DECISIONS)[number]>("Proceed");
-  const [feedback, setFeedback] = useState("");
-  const [saving, setSaving] = useState(false);
+  const router = useRouter();
+  const [now, setNow] = useState(() => Date.now());
+  const [joined, setJoined] = useState<string[]>([]);
+  useEffect(() => {
+    // Read once the page is in the browser: the server has no local storage.
+    queueMicrotask(() => setJoined(joinedOnes()));
+    const tick = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(tick);
+  }, []);
 
   if (!interviews || (interviews.length === 0 && !slots?.windows.length)) return null;
   const today = todayIST();
 
-  async function submit(id: Id<"hrRecords">) {
-    setSaving(true);
-    try {
-      await giveFeedback({ id, recommendation: decision, feedback });
-      toast("success", "Feedback sent to HR");
-      setOpenId(null);
-      setFeedback("");
-    } catch (err) {
-      toast("error", err instanceof Error ? err.message : "Could not save your feedback");
-    } finally {
-      setSaving(false);
-    }
+  function join(id: string) {
+    const next = [...new Set([...joinedOnes(), id])].slice(-50);
+    localStorage.setItem(JOINED, JSON.stringify(next));
+    setJoined(next);
+    // The call has opened in its own tab (the link's target); this tab waits with the feedback page.
+    router.push(`/interview/${id}`);
   }
 
   return (
@@ -51,105 +61,56 @@ export function MyInterviews() {
       {interviews.length === 0 && <PanelEmpty>No interviews coming up. Candidates book them in your free slots.</PanelEmpty>}
       <ul className="divide-y divide-[var(--border-subtle)]">
         {interviews.map((it) => {
-          // Feedback is asked for once the interview's day has come.
-          const due = it.status === "Completed" || (it.date !== "" && it.date <= today);
+          const start = it.date && /^\d\d:\d\d$/.test(it.time) ? Date.parse(`${it.date}T${it.time}:00+05:30`) : null;
+          // Over: marked completed, a day gone by, or 45 minutes past its start. With no time, its day having come.
+          const over = it.status === "Completed" || (it.date !== "" && it.date < today) || (start !== null ? now >= start + 45 * 60_000 : it.date !== "" && it.date <= today);
+          const soon = start !== null && !over && start - now <= 10 * 60_000;
           const late = it.feedbackDue !== "" && it.feedbackDue < today;
+          const canJoin = !!it.meetLink && !over;
+          const ask = over || joined.includes(it._id);
           return (
-            <li key={it._id} className="px-4 py-2.5">
-              <div className="flex items-center gap-3">
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-[14px] font-medium text-[var(--text-primary)]">
-                    {it.candidate}
-                    {it.role && <span className="font-normal text-[var(--text-muted)]"> · {it.role}</span>}
-                  </p>
-                  <p className="text-[12px] tabular-nums text-[var(--text-muted)]">
-                    {[it.date && fmtDate(it.date, today), it.time, it.round, it.mode].filter(Boolean).join(" · ")}
-                    {due && (
-                      <span className={late ? "font-medium text-[var(--danger)]" : ""}>
-                        {" · "}
-                        {late ? "feedback overdue" : "feedback due"}
-                      </span>
-                    )}
-                  </p>
-                  {/* Only sent to whoever HR lets see CTC. */}
-                  {"currentCtc" in it && (parseCtcLpa(it.currentCtc) !== null || parseCtcLpa(it.expectedCtc) !== null) && (
-                    <p className="text-[12px] tabular-nums text-[var(--text-muted)]">
-                      {[
-                        parseCtcLpa(it.currentCtc) !== null && `Current CTC ${formatLpa(parseCtcLpa(it.currentCtc))}`,
-                        parseCtcLpa(it.expectedCtc) !== null && `Expected CTC ${formatLpa(parseCtcLpa(it.expectedCtc))}`,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </p>
+            <li key={it._id} className="flex items-center gap-3 px-4 py-2.5">
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[14px] font-medium text-[var(--text-primary)]">
+                  {it.candidate}
+                  {it.role && <span className="font-normal text-[var(--text-muted)]"> · {it.role}</span>}
+                </p>
+                <p className="text-[12px] tabular-nums text-[var(--text-muted)]">
+                  {[it.date && fmtDate(it.date, today), it.time, it.round, it.mode].filter(Boolean).join(" · ")}
+                  {soon && !ask && " · starting soon"}
+                  {over && (
+                    <span className={late ? "font-medium text-[var(--danger)]" : ""}>
+                      {" · "}
+                      {late ? "feedback overdue" : "feedback due"}
+                    </span>
                   )}
-                </div>
-                {it.resume && (
-                  <a
-                    href={it.resume}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="shrink-0 text-[13px] font-medium text-[var(--accent-admin-text)] underline-offset-2 hover:underline"
-                  >
-                    Resume
-                  </a>
-                )}
-                {due && openId !== it._id && (
-                  <Button
-                    size="sm"
-                    variant={late ? "primary" : "secondary"}
-                    onClick={() => {
-                      setOpenId(it._id);
-                      setFeedback("");
-                      setDecision("Proceed");
-                    }}
-                  >
-                    Give feedback
-                  </Button>
+                </p>
+                {/* Only sent to whoever HR lets see CTC. */}
+                {"currentCtc" in it && (parseCtcLpa(it.currentCtc) !== null || parseCtcLpa(it.expectedCtc) !== null) && (
+                  <p className="text-[12px] tabular-nums text-[var(--text-muted)]">
+                    {[
+                      parseCtcLpa(it.currentCtc) !== null && `Current CTC ${formatLpa(parseCtcLpa(it.currentCtc))}`,
+                      parseCtcLpa(it.expectedCtc) !== null && `Expected CTC ${formatLpa(parseCtcLpa(it.expectedCtc))}`,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </p>
                 )}
               </div>
-              {openId === it._id && (
-                <form
-                  className="mt-2.5 flex flex-col gap-2"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void submit(it._id);
-                  }}
-                >
-                  <label className="text-[12px] font-medium text-[var(--text-secondary)]">
-                    Your recommendation
-                    <select
-                      value={decision}
-                      onChange={(e) => setDecision(e.target.value as (typeof DECISIONS)[number])}
-                      className={`${fieldClass} mt-1 block w-full sm:w-48`}
-                    >
-                      {DECISIONS.map((d) => (
-                        <option key={d} value={d}>
-                          {VERDICTS[d].label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="text-[12px] font-medium text-[var(--text-secondary)]">
-                    Feedback
-                    <textarea
-                      value={feedback}
-                      onChange={(e) => setFeedback(e.target.value)}
-                      required
-                      rows={3}
-                      maxLength={5000}
-                      placeholder="What stood out, any concerns, and why you recommend this"
-                      className={`${fieldBaseClass} mt-1 block w-full py-2`}
-                    />
-                  </label>
-                  <div className="flex justify-end gap-2">
-                    <Button type="button" size="sm" variant="secondary" onClick={() => setOpenId(null)}>
-                      Cancel
-                    </Button>
-                    <Button type="submit" size="sm" loading={saving}>
-                      Send to HR
-                    </Button>
-                  </div>
-                </form>
+              {it.resume && (
+                <a href={it.resume} target="_blank" rel="noopener noreferrer" className="shrink-0 text-[13px] font-medium text-[var(--accent-admin-text)] underline-offset-2 hover:underline">
+                  Resume
+                </a>
+              )}
+              {canJoin && (
+                <a href={it.meetLink} target="_blank" rel="noopener noreferrer" onClick={() => join(it._id)} className={`${BUTTON} ${ask ? QUIET : soon ? PRIMARY : QUIET}`}>
+                  {ask ? "Join again" : "Join"}
+                </a>
+              )}
+              {ask && (
+                <Link href={`/interview/${it._id}`} className={`${BUTTON} ${PRIMARY}`}>
+                  Give feedback
+                </Link>
               )}
             </li>
           );

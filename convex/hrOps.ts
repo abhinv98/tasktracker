@@ -692,29 +692,56 @@ export const calendarInterviews = query({
       const day = text(r.fields, "date");
       return day >= from && day <= to && ["Planned", "Completed"].includes(text(r.fields, "status"));
     });
-    const names = new Map<string, string>();
     const out = [];
     for (const r of rows) {
-      const mine = r.fields.interviewer === me._id;
-      const candidateId = ctx.db.normalizeId("hrRecords", text(r.fields, "candidateId"));
-      const theirs = candidateId && access ? await myCandidate(ctx, candidateId, access) : null;
-      // Someone else's interview shows only to whoever may work on that candidate.
-      if (!mine && !theirs) continue;
-      const interviewerId = ctx.db.normalizeId("users", text(r.fields, "interviewer"));
-      if (interviewerId && !names.has(interviewerId)) names.set(interviewerId, (await ctx.db.get(interviewerId))?.name ?? "");
-      const applicantId = theirs ? ctx.db.normalizeId("recruitCandidates", text(theirs.fields, "applicantId")) : null;
-      const a = applicantId ? await ctx.db.get(applicantId) : null;
-      out.push({
-        ...(await interviewCard(ctx, r)),
-        mine,
-        interviewer: interviewerId ? (names.get(interviewerId) ?? "") : "",
-        // The way to the candidate's own page, for whoever has one.
-        candidateId: theirs ? theirs._id : null,
-        ...(a ? { experience: a.experience, notice: a.noticePeriod } : {}),
-        ...(a && access?.pay ? { currentCtc: a.currentCtc, expectedCtc: a.expectedCtc } : {}),
-      });
+      const detail = await interviewDetail(ctx, r, me._id, access);
+      if (detail) out.push(detail);
     }
     return out;
+  },
+});
+
+/**
+ * One interview as its interviewer, or whoever may work on its candidate, sees it: who, for what, with whom,
+ * their resume and the way in; experience and notice for whoever may work on the candidate; pay only for
+ * someone who sees pay. Null for anyone else.
+ */
+async function interviewDetail(ctx: QueryCtx, r: Doc<"hrRecords">, me: Id<"users">, access: RecruitAccess | null) {
+  const mine = r.fields.interviewer === me;
+  const candidateId = ctx.db.normalizeId("hrRecords", text(r.fields, "candidateId"));
+  const theirs = candidateId && access ? await myCandidate(ctx, candidateId, access) : null;
+  // Someone else's interview shows only to whoever may work on that candidate.
+  if (!mine && !theirs) return null;
+  const interviewerId = ctx.db.normalizeId("users", text(r.fields, "interviewer"));
+  const applicantId = theirs ? ctx.db.normalizeId("recruitCandidates", text(theirs.fields, "applicantId")) : null;
+  const a = applicantId ? await ctx.db.get(applicantId) : null;
+  return {
+    ...(await interviewCard(ctx, r)),
+    mine,
+    interviewer: interviewerId ? ((await ctx.db.get(interviewerId))?.name ?? "") : "",
+    // The way to the candidate's own page, for whoever has one.
+    candidateId: theirs ? theirs._id : null,
+    /** Their application, for whoever may work on them: feedback and a no show are given on it (feedbackOn, noShow). */
+    applicantId: a && theirs && standing(theirs.fields) === "Active" ? a._id : null,
+    ...(a ? { experience: a.experience, notice: a.noticePeriod } : {}),
+    ...(a && access?.pay ? { currentCtc: a.currentCtc, expectedCtc: a.expectedCtc } : {}),
+  };
+}
+
+/**
+ * The page an interviewer lands on after the call (/interview/<id>): the interview and its candidate, and
+ * what was already said on it, so nobody is asked twice. `said` is the verdict or "No show"; "" while it waits.
+ */
+export const interviewAfter = query({
+  args: { id: v.string() },
+  handler: async (ctx, { id }) => {
+    const meId = await getAuthUserId(ctx);
+    const me = meId ? await ctx.db.get(meId) : null;
+    const rowId = ctx.db.normalizeId("hrRecords", id);
+    const row = rowId ? await ctx.db.get(rowId) : null;
+    if (!me || me.role === "client" || me.isReviewer === true || !row || row.tracker !== "interviews") return null;
+    const detail = await interviewDetail(ctx, row, me._id, await recruitAccess(ctx));
+    return detail && { ...detail, said: saidOn(row.fields), feedback: text(row.fields, "feedback") };
   },
 });
 
