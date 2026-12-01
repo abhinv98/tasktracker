@@ -39,6 +39,8 @@ import {
 const text = (fields: Fields, key: string) => (typeof fields[key] === "string" ? (fields[key] as string) : "");
 const firstName = (name: string | undefined) => (name ?? "").trim().split(/\s+/)[0] || "our team";
 const TOKEN = /^[A-Za-z0-9_-]{24}$/;
+/** Which booking a reminder belongs to: every change of its time, the candidate's or HR's, makes it another one, so A to B to A sends one set. */
+const seqOf = (i: { changes?: number; moves?: number }) => (i.changes ?? 0) + 1000 * (i.moves ?? 0);
 /** An interview in one of these is over: its link stops working. */
 const OVER = ["Completed", "Cancelled", "No Show"];
 
@@ -387,14 +389,15 @@ export const _book = internalMutation({
         false
       );
     }
-    const seq = (invite.changes ?? 0) + (row ? 1 : 0);
+    const changes = (invite.changes ?? 0) + (row ? 1 : 0);
+    const seq = seqOf({ changes, moves: invite.moves });
     await ctx.db.patch(invite._id, {
       interviewId,
       start,
       minutes: s.minutes,
       // The link keeps working up to the interview, for the reminders and for changing it.
       expiresAt: Math.max(invite.expiresAt, start),
-      ...(row ? { changes: seq, changedAt: now } : {}),
+      ...(row ? { changes, changedAt: now } : {}),
     });
     // The calendar event and Meet link, then the interviewer's invite and the candidate's confirmation.
     await ctx.scheduler.runAfter(0, internal.booking.afterBooking, { inviteId: invite._id, start, changed: !!row });
@@ -528,7 +531,7 @@ export const sendEmail = internalAction({
     const c = await contextOf(ctx, inviteId);
     if (!c) return;
     // Invited, and booked before this went: the confirmation says it all.
-    if (kind === "invite" ? !!c.invite.interviewId : !(c.standing && c.invite.start === start && (c.invite.changes ?? 0) === (seq ?? 0))) return;
+    if (kind === "invite" ? !!c.invite.interviewId : !(c.standing && c.invite.start === start && seqOf(c.invite) === (seq ?? 0))) return;
     await send(ctx, c, kind, start ?? 0);
   },
 });
@@ -608,28 +611,33 @@ async function send(ctx: ActionCtx, c: Context, kind: Kind, start: number) {
 
 type Position = Awaited<ReturnType<typeof positionOf>>;
 
-/** One email to a candidate through ZeptoMail, logged where Email activity reads it. Returns what went wrong, or "". */
-async function deliver(ctx: ActionCtx, m: { from: string; to: { email: string; name: string }; subject: string; body: string; ics: string | null; position: Position; template: string }) {
+type Mail = { from: string; fromName?: string; to: { email: string; name: string }; subject: string; body: string; ics: string | null };
+
+/** One email through ZeptoMail. Returns what went wrong, or "". */
+async function post(m: Mail) {
   const token = process.env.ZEPTO_API_TOKEN;
-  let error = token ? "" : "ZEPTO_API_TOKEN is not configured";
-  if (token) {
-    try {
-      const res = await fetch("https://api.zeptomail.com/v1.1/email", {
-        method: "POST",
-        headers: { Authorization: token, "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify({
-          from: { address: m.from, name: "Ecultify Recruitment" },
-          to: [{ email_address: { address: m.to.email, name: m.to.name } }],
-          subject: m.subject,
-          textbody: m.body,
-          ...(m.ics ? { attachments: [icsAttachment(m.ics)] } : {}),
-        }),
-      });
-      if (!res.ok) error = `HTTP ${res.status} | ${(await res.text()).slice(0, 300)}`;
-    } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
-    }
+  if (!token) return "ZEPTO_API_TOKEN is not configured";
+  try {
+    const res = await fetch("https://api.zeptomail.com/v1.1/email", {
+      method: "POST",
+      headers: { Authorization: token, "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({
+        from: { address: m.from, name: m.fromName ?? "Ecultify Recruitment" },
+        to: [{ email_address: { address: m.to.email, name: m.to.name } }],
+        subject: m.subject,
+        textbody: m.body,
+        ...(m.ics ? { attachments: [icsAttachment(m.ics)] } : {}),
+      }),
+    });
+    return res.ok ? "" : `HTTP ${res.status} | ${(await res.text()).slice(0, 300)}`;
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e);
   }
+}
+
+/** One email to a candidate through ZeptoMail, logged where Email activity reads it. Returns what went wrong, or "". */
+async function deliver(ctx: ActionCtx, m: Mail & { position: Position; template: string }) {
+  const error = await post(m);
   if (error) console.error("candidate email failed", m.template, error);
   // Email activity lists sends by position; one with none is not logged.
   if (m.position.jobSourceId !== undefined) {
@@ -682,8 +690,12 @@ export const _scheduled = internalQuery({
       to: { email: await emailOf(ctx, candidate), name: text(candidate.fields, "name") || "there" },
       interviewer: firstName(interviewer?.name),
       interviewerId: interviewerId ?? "",
+      /** Where the interviewer's own invite went (hrOps.sendInterviewInvite): "" when their account has no email. */
+      interviewerMail: interviewer?.email ? { email: interviewer.email, name: interviewer.name ?? interviewer.email } : null,
       position: await positionOf(ctx, candidate),
       told: text(row.fields, "candidateTold"),
+      /** The calendar entry the candidate already has, when they booked it and HR took it over since (_handEdit). */
+      inviteUid: text(row.fields, "inviteUid"),
     };
   },
 });
@@ -715,6 +727,51 @@ export const _told = internalMutation({
 });
 
 const OFF = "off";
+
+/**
+ * HR changed, by hand, an interview its candidate booked from their link.
+ * A new time with the same interviewer: the booking moves with it ("synced"), and afterBooking moves the
+ * Google event, emails the interviewer and the candidate the new time, and the reminders are set for it.
+ * The candidate's link still works; HR's change does not count against their own changes.
+ * Another interviewer, or a time already past: their slots and their calendar are not this booking's, so
+ * the interview becomes an ordinary one HR scheduled ("handed"): the booking and its link go, the row takes over the Google event (planInterview
+ * takes it off the old calendar and makes one on the new) and the calendar entry the candidate has
+ * (tellCandidate updates that one, not a second).
+ */
+export const _handEdit = internalMutation({
+  args: { id: v.id("hrRecords") },
+  handler: async (ctx, { id }): Promise<"none" | "synced" | "handed"> => {
+    const booking = await ctx.db.query("bookingInvites").withIndex("by_interview", (q) => q.eq("interviewId", id)).first();
+    const row = await ctx.db.get(id);
+    if (!booking || !row || text(row.fields, "status") !== "Planned") return "none";
+    const now = Date.now();
+    const timed = /^\d\d:\d\d$/.test(text(row.fields, "time"));
+    const start = timed ? fromIst(text(row.fields, "date"), text(row.fields, "time")) : NaN;
+    // Another interviewer, or a time already past (an interview being written down): no longer the booking's.
+    if (text(row.fields, "interviewer") !== booking.interviewerId || (timed && !(start > now))) {
+      await ctx.db.patch(id, {
+        fields: {
+          ...row.fields,
+          ...(booking.eventId ? { calEventId: booking.eventId, calEventBy: booking.interviewerId } : {}),
+          inviteUid: `booking-${booking._id}@tasktracker.ecultify.com`,
+          candidateTold: "booked",
+        },
+      });
+      // Gone, not kept: sent again for this round it would be a second interview under the calendar entry this one keeps.
+      await ctx.db.delete(booking._id);
+      return "handed";
+    }
+    if (!timed || booking.start === start) return "none";
+    const moves = (booking.moves ?? 0) + 1;
+    await ctx.db.patch(booking._id, { start, moves, expiresAt: Math.max(booking.expiresAt, start) });
+    const seq = seqOf({ changes: booking.changes, moves });
+    await ctx.scheduler.runAfter(0, internal.booking.afterBooking, { inviteId: booking._id, start, changed: true });
+    if (start - DAY > now) await ctx.scheduler.runAt(start - DAY, internal.booking.sendEmail, { inviteId: booking._id, kind: "day", start, seq });
+    // Moved to within the half hour: the email about the new time is the reminder.
+    if (start - 30 * 60_000 > now) await ctx.scheduler.runAt(start - 30 * 60_000, internal.booking.sendEmail, { inviteId: booking._id, kind: "soon", start, seq });
+    return "synced";
+  },
+});
 
 /** Someone's Google connection, sealed, if it may still change events. Read when it is needed, never passed along. */
 export const _sealedOf = internalQuery({
@@ -748,6 +805,49 @@ export const _released = internalMutation({
   },
 });
 
+/** The interviewer's own emailed invite (hrOps.sendInterviewInvite, the same uid) leaves their calendar. */
+async function cancelInterviewer(id: Id<"hrRecords">, to: { email: string; name: string }, title: string, date: string, time: string, what: string, word: string) {
+  const timed = /^\d\d:\d\d$/.test(time);
+  const when = timed ? whenIst(fromIst(date, time)) : date;
+  const hr = process.env.ZEPTO_FROM_EMAIL ?? "hr@ecultify.com";
+  const error = await post({
+    from: hr,
+    fromName: process.env.ZEPTO_FROM_NAME ?? "HR Team",
+    to,
+    subject: `${word}: ${title}, ${when}`,
+    body: `${title}\n${when}\n\nThis interview ${what}.\n\nOpen the attached file to take it out of your calendar.`,
+    ics: icsInvite({
+      uid: `${id}@tasktracker.ecultify.com`,
+      sequence: Math.floor(Date.now() / 1000),
+      when: timed ? { start: fromIst(date, time), minutes: 45 } : { day: date },
+      title,
+      details: `${word}.`,
+      organizer: { name: "Ecultify HR", email: hr },
+      attendee: to,
+      cancelled: true,
+    }),
+  });
+  if (error) console.error("interviewer cancellation failed", error);
+}
+
+export const _mailOf = internalQuery({
+  args: { userId: v.id("users") },
+  handler: async (ctx, { userId }) => {
+    const user = await ctx.db.get(userId);
+    return user?.email ? { email: user.email, name: user.name ?? user.email } : null;
+  },
+});
+
+/** An interview given to another interviewer: the one it was with has it taken out of their calendar, at the time it had then. */
+export const interviewerOff = internalAction({
+  args: { id: v.id("hrRecords"), userId: v.id("users"), title: v.string(), date: v.string(), time: v.string() },
+  handler: async (ctx, { id, userId, title, date, time }): Promise<void> => {
+    const to = await ctx.runQuery(internal.booking._mailOf, { userId });
+    if (!to || date < istDate(Date.now())) return;
+    await cancelInterviewer(id, to, title, date, time, "has been given to another interviewer", "No longer yours");
+  },
+});
+
 type Scheduled = NonNullable<Awaited<ReturnType<typeof scheduledOf>>>;
 const scheduledOf = (ctx: ActionCtx, id: Id<"hrRecords">) => ctx.runQuery(internal.booking._scheduled, { id });
 
@@ -761,8 +861,9 @@ const scheduledOf = (ctx: ActionCtx, id: Id<"hrRecords">) => ctx.runQuery(intern
  */
 export const calledOff = internalAction({
   // ponytail: `gone` is _scheduled's own answer passed back by hrOps.remove, so it is not validated field by field.
-  args: { id: v.id("hrRecords"), by: v.optional(v.id("users")), gone: v.optional(v.any()) },
-  handler: async (ctx, { id, by, gone }): Promise<void> => {
+  // `interviewer`: who it was with when called off, where the same save also gave it to someone else.
+  args: { id: v.id("hrRecords"), by: v.optional(v.id("users")), gone: v.optional(v.any()), interviewer: v.optional(v.id("users")) },
+  handler: async (ctx, { id, by, gone, interviewer }): Promise<void> => {
     const it = (gone as Scheduled | undefined) ?? (await scheduledOf(ctx, id));
     if (!it || !(gone ? it.status === "Planned" : ["Cancelled", "Rescheduled"].includes(it.status))) return;
     const moved = !gone && it.status === "Rescheduled";
@@ -778,6 +879,10 @@ export const calledOff = internalAction({
 
     const timed = /^\d\d:\d\d$/.test(it.time);
     const start = timed ? fromIst(it.date, it.time) : NaN;
+    const theirs = interviewer ? await ctx.runQuery(internal.booking._mailOf, { userId: interviewer }) : it.interviewerMail;
+    if (theirs) {
+      await cancelInterviewer(id, theirs, `Interview: ${it.to.name} for ${it.position.name}`, it.date, it.time, moved ? "is to be rescheduled and will not take place at this time" : gone ? "was removed" : "is cancelled", moved ? "To be rescheduled" : "Cancelled");
+    }
     // Told it was on: by booking it, or by our email since it was last called off.
     const knew = it.booked || (!!it.told && !it.told.startsWith(OFF));
     if (!knew || !it.to.email || !(start > Date.now())) return;
@@ -802,7 +907,7 @@ export const calledOff = internalAction({
       ].join("\n\n"),
       ics: icsInvite({
         // The same event they were sent: a booking's, or the one HR scheduled.
-        uid: it.bookingId ? `booking-${it.bookingId}@tasktracker.ecultify.com` : `interview-${id}@tasktracker.ecultify.com`,
+        uid: it.bookingId ? `booking-${it.bookingId}@tasktracker.ecultify.com` : it.inviteUid || `interview-${id}@tasktracker.ecultify.com`,
         sequence: Math.floor(Date.now() / 1000),
         when: { start, minutes: 45 },
         title: `Interview with Ecultify: ${position}`,
@@ -847,7 +952,8 @@ export const tellCandidate = internalAction({
     const from = process.env.MEET_FROM_EMAIL ?? "meet.bot@ecultify.com";
     const invite = (o: { details: string; location?: string }) =>
       icsInvite({
-        uid: `interview-${id}@tasktracker.ecultify.com`,
+        // The entry they already have, when they booked it themselves first.
+        uid: it.inviteUid || `interview-${id}@tasktracker.ecultify.com`,
         sequence: Math.floor(Date.now() / 1000),
         when: { start, minutes: 45 },
         title: `Interview with Ecultify: ${position}`,

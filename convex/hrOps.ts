@@ -500,11 +500,26 @@ export async function tellInterviewer(
   invite = true
 ) {
   // Called off: it leaves the interviewer's Google Calendar, and the candidate who was told of it is told this (booking.calledOff).
+  // Whoever it was with before this save: the one whose calendar it is on.
+  const had = ctx.db.normalizeId("users", text(before, "interviewer"));
   if (text(before, "status") === "Planned" && ["Cancelled", "Rescheduled"].includes(text(after, "status"))) {
     await offNote(ctx, before, by, text(after, "status") === "Rescheduled" ? "is to be rescheduled" : "is cancelled");
-    await ctx.scheduler.runAfter(0, internal.booking.calledOff, { id, by });
+    await ctx.scheduler.runAfter(0, internal.booking.calledOff, { id, by, ...(had ? { interviewer: had } : {}) });
   }
   if (text(after, "status") !== "Planned" || !text(after, "date")) return;
+  const candidateId = ctx.db.normalizeId("hrRecords", text(after, "candidateId"));
+  const candidate = candidateId ? await ctx.db.get(candidateId) : null;
+  // Given to someone else: whoever it was with hears so, and it leaves their calendar.
+  if (had && text(before, "status") === "Planned" && text(before, "date") && text(before, "interviewer") !== text(after, "interviewer")) {
+    await offNote(ctx, before, by, "has been given to another interviewer");
+    await ctx.scheduler.runAfter(0, internal.booking.interviewerOff, {
+      id,
+      userId: had,
+      title: `Interview: ${candidate ? text(candidate.fields, "name") : "a candidate"}`,
+      date: text(before, "date"),
+      time: text(before, "time"),
+    });
+  }
   // Back on after being called off: it is planned afresh, as a new one is.
   const revived = ["Cancelled", "Rescheduled"].includes(text(before, "status")) && text(after, "date") >= today();
   if (!revived && ["interviewer", "date", "time"].every((key) => text(before, key) === text(after, key))) {
@@ -513,8 +528,6 @@ export async function tellInterviewer(
     return;
   }
   const interviewer = ctx.db.normalizeId("users", text(after, "interviewer"));
-  const candidateId = ctx.db.normalizeId("hrRecords", text(after, "candidateId"));
-  const candidate = candidateId ? await ctx.db.get(candidateId) : null;
   if (interviewer) {
     await ctx.db.insert("notifications", {
       recipientId: interviewer,
@@ -579,6 +592,20 @@ export const _planned = internalMutation({
   },
 });
 
+export const _eventDropped = internalMutation({
+  args: { id: v.id("hrRecords"), eventId: v.string() },
+  handler: async (ctx, { id, eventId }) => {
+    const row = await ctx.db.get(id);
+    if (!row || text(row.fields, "calEventId") !== eventId) return;
+    const fields = { ...row.fields };
+    delete fields.calEventId;
+    delete fields.calEventBy;
+    // The Meet link was that event's. One typed in by hand to somewhere else stays.
+    if (/^https:\/\/meet\.google\.com\//.test(text(fields, "meetLink"))) delete fields.meetLink;
+    await ctx.db.patch(id, { fields });
+  },
+});
+
 type PlannedEvent = { id?: string; hangoutLink?: string; conferenceData?: { entryPoints?: { entryPointType?: string; uri?: string }[] } };
 
 /**
@@ -590,14 +617,18 @@ type PlannedEvent = { id?: string; hangoutLink?: string; conferenceData?: { entr
 export const planInterview = internalAction({
   args: { id: v.id("hrRecords"), by: v.optional(v.id("users")) },
   handler: async (ctx, { id, by }): Promise<void> => {
+    // One the candidate booked themselves and HR has now moved: its booking does the rest (booking._handEdit).
+    if ((await ctx.runMutation(internal.booking._handEdit, { id })) === "synced") return;
     const it = await ctx.runQuery(internal.hrOps._planContext, { id });
     const secret = process.env.ECHO_LINK_SECRET;
     const online = it && ["", "Google Meet"].includes(it.mode);
-    if (it && !it.booked && it.interviewerId && it.date && /^\d\d:\d\d$/.test(it.time) && online && it.status === "Planned" && secret) {
+    if (it && !it.booked && it.status === "Planned" && secret) {
       const open = (sealed: string | null) => (sealed ? unseal(sealed, secret).catch(() => null) : null);
+      // On someone else's calendar from before the interviewer changed: it comes off there, whatever this interview is now.
       const old = await open(it.oldSealed);
-      if (old && it.eventId) await calendarCall(old, `events/${encodeURIComponent(it.eventId)}?sendUpdates=none`, { method: "DELETE" });
-      const refresh = await open(it.sealed);
+      const dropped = !!old && !!it.eventId && (await calendarCall(old, `events/${encodeURIComponent(it.eventId)}?sendUpdates=none`, { method: "DELETE" })).status === "ok";
+      let made = false;
+      const refresh = it.interviewerId && it.date && /^\d\d:\d\d$/.test(it.time) && online ? await open(it.sealed) : null;
       if (refresh) {
         const start = fromIst(it.date, it.time);
         const when = (ms: number) => ({ dateTime: new Date(ms).toISOString() });
@@ -619,9 +650,12 @@ export const planInterview = internalAction({
               });
         if (got.status === "ok" && got.data.id) {
           const link = got.data.hangoutLink ?? got.data.conferenceData?.entryPoints?.find((e) => e.entryPointType === "video")?.uri ?? "";
-          await ctx.runMutation(internal.hrOps._planned, { id, eventId: got.data.id, by: it.interviewerId, meetLink: /^https:\/\/meet\.google\.com\//.test(link) ? link : "" });
+          await ctx.runMutation(internal.hrOps._planned, { id, eventId: got.data.id, by: it.interviewerId!, meetLink: /^https:\/\/meet\.google\.com\//.test(link) ? link : "" });
+          made = true;
         }
       }
+      // Taken off and not made anew (in person now, or the new interviewer has not connected Google): the row lets go of it and its link.
+      if (dropped && !made) await ctx.runMutation(internal.hrOps._eventDropped, { id, eventId: it.eventId });
     }
     // The interviewer's invite failing must not keep the candidate's from going.
     await ctx.runAction(internal.hrOps.sendInterviewInvite, { id }).catch((e) => console.error("interview invite failed", e));

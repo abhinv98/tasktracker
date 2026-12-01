@@ -1516,6 +1516,8 @@ export default defineSchema({
     /** Times the candidate changed the booked time, and when they last did (lib/slots.ts changeRefused). The first booking is not a change. */
     changes: v.optional(v.number()),
     changedAt: v.optional(v.number()),
+    /** Times HR moved the booked time by hand (booking._handEdit). Kept apart from `changes`: they do not use up the candidate's own. */
+    moves: v.optional(v.number()),
   })
     .index("by_token", ["token"])
     .index("by_candidate", ["candidateId"])
