@@ -57,4 +57,30 @@ crons.interval(
 // Recorded sound from our own meetings that never became notes (convex/meet.ts).
 crons.daily("sweep meeting audio", { hourUTC: 21, minuteUTC: 30 }, internal.meet.sweepAudio, {});
 
+// HRMS attendance and leave (convex/hrJobs.ts). UTC schedules; the company calendar is Asia/Kolkata.
+crons.daily(
+  "missing checkout - 19:30 IST",
+  { hourUTC: 14, minuteUTC: 0 },
+  internal.hrJobs.remindMissingCheckout,
+  {},
+);
+crons.daily(
+  "close attendance - 23:30 IST",
+  { hourUTC: 18, minuteUTC: 0 },
+  internal.hrJobs.autoMarkAbsent,
+  {},
+);
+crons.cron(
+  "monthly leave accrual",
+  "30 0 1 * *",
+  internal.hrJobs.accrueMonthly,
+  {},
+);
+crons.cron(
+  "yearly carry forward",
+  "15 0 1 1 *",
+  internal.hrJobs.carryForwardYearEnd,
+  {},
+);
+
 export default crons;

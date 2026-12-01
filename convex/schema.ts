@@ -1,6 +1,14 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 import { authTables } from "@convex-dev/auth/server";
+import {
+  attendanceStatusValidator,
+  employeeStatusValidator,
+  employmentTypeValidator,
+  halfDayValidator,
+  leaveStatusValidator,
+  workModeValidator,
+} from "./lib/hrValidators";
 
 export default defineSchema({
   ...authTables,
@@ -419,10 +427,14 @@ export default defineSchema({
       v.literal("deck_changes_requested"),
       v.literal("client_feedback"),
       v.literal("interview"),
-      v.literal("meeting_invite")
+      v.literal("meeting_invite"),
+      v.literal("hrms")
     ),
     title: v.string(),
     message: v.string(),
+    /** HRMS only (lib/hrNotify): which event this is, e.g. "leave.decided", and where it leads. */
+    kind: v.optional(v.string()),
+    href: v.optional(v.string()),
     briefId: v.optional(v.id("briefs")),
     taskId: v.optional(v.id("tasks")),
     triggeredBy: v.id("users"),
@@ -1596,6 +1608,16 @@ export default defineSchema({
     userId: v.id("users"),
     /** Reports to. Leave and other approvals go up this line. */
     managerId: v.optional(v.id("employees")),
+    // All optional: a row starts as just the account. Missing status reads as
+    // active, missing joiningDate as the day the row was made (lib/hrms joiningDateOf).
+    shiftId: v.optional(v.id("hrShifts")),
+    timezone: v.optional(v.string()), // IANA, e.g. "Asia/Kolkata"
+    workMode: v.optional(workModeValidator),
+    departmentId: v.optional(v.id("hrDepartments")),
+    status: v.optional(employeeStatusValidator),
+    joiningDate: v.optional(v.string()), // YYYY-MM-DD
+    exitDate: v.optional(v.string()),
+    employmentType: v.optional(employmentTypeValidator),
   })
     .index("by_user", ["userId"])
     .index("by_manager", ["managerId"]),
@@ -1612,4 +1634,189 @@ export default defineSchema({
     after: v.optional(v.any()),
     createdAt: v.number(),
   }),
+
+  // Attendance, leave and shifts, brought across from the HRMS app with an
+  // `hr` prefix. Same fields and indexes as there.
+  hrDepartments: defineTable({
+    name: v.string(),
+    code: v.string(),
+    description: v.optional(v.string()),
+    headId: v.optional(v.id("employees")),
+  }).index("by_code", ["code"]),
+
+  hrAttendance: defineTable({
+    employeeId: v.id("employees"),
+    date: v.string(), // YYYY-MM-DD
+    checkInAt: v.optional(v.number()),
+    checkOutAt: v.optional(v.number()),
+    workedMinutes: v.optional(v.number()),
+    status: attendanceStatusValidator,
+    leaveRequestId: v.optional(v.id("hrLeaveRequests")),
+    beforeLeave: v.optional(
+      v.object({
+        status: attendanceStatusValidator,
+        note: v.optional(v.string()),
+      }),
+    ),
+    note: v.optional(v.string()),
+    source: v.union(v.literal("web"), v.literal("manual")),
+    // Soft signals captured at check-in; never used to block.
+    ip: v.optional(v.string()),
+    geo: v.optional(
+      v.object({
+        lat: v.number(),
+        lng: v.number(),
+        accuracy: v.optional(v.number()),
+      }),
+    ),
+    mode: v.optional(workModeValidator),
+    lateMinutes: v.optional(v.number()),
+    overtimeMinutes: v.optional(v.number()),
+  })
+    .index("by_employee_and_date", ["employeeId", "date"])
+    .index("by_date", ["date"]),
+
+  hrHolidays: defineTable({
+    name: v.string(),
+    date: v.string(), // YYYY-MM-DD
+    year: v.number(),
+    optional: v.boolean(),
+  }).index("by_year", ["year"]),
+
+  hrLeaveTypes: defineTable({
+    name: v.string(),
+    code: v.string(),
+    annualQuota: v.number(),
+    paid: v.boolean(),
+    active: v.boolean(),
+    // Year-end handling: how many unused days roll into the next year.
+    carryForward: v.optional(v.boolean()),
+    maxCarryForward: v.optional(v.number()),
+    // Accrue quota/12 each month instead of granting it all on 1 Jan.
+    accrueMonthly: v.optional(v.boolean()),
+    // Comp-off style types are credited per event rather than by quota.
+    creditBased: v.optional(v.boolean()),
+    allowHalfDay: v.optional(v.boolean()),
+  }).index("by_code", ["code"]),
+
+  hrLeaveBalances: defineTable({
+    employeeId: v.id("employees"),
+    leaveTypeId: v.id("hrLeaveTypes"),
+    year: v.number(),
+    allocated: v.number(),
+    used: v.number(),
+    carriedForward: v.optional(v.number()),
+  })
+    .index("by_employee_and_year", ["employeeId", "year"])
+    .index("by_employee_type_year", ["employeeId", "leaveTypeId", "year"]),
+
+  hrLeaveRequests: defineTable({
+    employeeId: v.id("employees"),
+    leaveTypeId: v.id("hrLeaveTypes"),
+    startDate: v.string(),
+    endDate: v.string(),
+    days: v.number(),
+    reason: v.string(),
+    status: leaveStatusValidator,
+    halfDay: v.optional(halfDayValidator),
+    appliedAt: v.number(),
+    approverId: v.optional(v.id("employees")),
+    decidedAt: v.optional(v.number()),
+    decisionNote: v.optional(v.string()),
+    /** Whose turn it is while pending (lib/hrmsRole leaveDecision). */
+    stage: v.optional(v.union(v.literal("manager"), v.literal("hr"))),
+    /** The reporting manager's approval that sent it on to HR. */
+    managerApprovedBy: v.optional(v.id("employees")),
+    managerApprovedAt: v.optional(v.number()),
+    managerNote: v.optional(v.string()),
+  })
+    .index("by_employee", ["employeeId"])
+    .index("by_status", ["status"])
+    .index("by_startDate", ["startDate"]),
+  /** HRMS settings: one row. */
+  hrSettings: defineTable({
+    /** 2 (the default): the reporting manager approves leave, then HR. 1: the manager's approval is final. */
+    leaveApprovalSteps: v.optional(v.number()),
+  }),
+
+  /** "I forgot to check out": an employee's request to fix their own day. */
+  hrRegularizations: defineTable({
+    employeeId: v.id("employees"),
+    date: v.string(),
+    requestedCheckInAt: v.optional(v.number()),
+    requestedCheckOutAt: v.optional(v.number()),
+    requestedStatus: v.optional(v.string()),
+    reason: v.string(),
+    status: v.union(
+      v.literal("pending"),
+      v.literal("approved"),
+      v.literal("rejected"),
+      v.literal("cancelled"),
+    ),
+    decidedBy: v.optional(v.id("employees")),
+    decidedAt: v.optional(v.number()),
+    decisionNote: v.optional(v.string()),
+    createdAt: v.number(),
+    // Undo bookkeeping: the row as it was before approval patched it, or a
+    // flag saying approval created the row from nothing.
+    previous: v.optional(
+      v.object({
+        status: v.string(),
+        checkInAt: v.optional(v.number()),
+        checkOutAt: v.optional(v.number()),
+        workedMinutes: v.optional(v.number()),
+        lateMinutes: v.optional(v.number()),
+        overtimeMinutes: v.optional(v.number()),
+        note: v.optional(v.string()),
+        source: v.optional(v.string()),
+      }),
+    ),
+    createdRow: v.optional(v.boolean()),
+  })
+    .index("by_employee", ["employeeId", "date"])
+    .index("by_status", ["status"]),
+
+  /** Working pattern. Employees point at one through `employees.shiftId`. */
+  hrShifts: defineTable({
+    name: v.string(),
+    startTime: v.string(), // "09:30"
+    endTime: v.string(), // "18:30"
+    graceMinutes: v.number(),
+    fullDayMinutes: v.number(),
+    halfDayMinutes: v.number(),
+    workingDays: v.array(v.number()), // 0 = Sunday … 6 = Saturday
+    timezone: v.string(),
+    isDefault: v.boolean(),
+    active: v.boolean(),
+  }).index("by_default", ["isDefault"]),
+
+  /** Extra leave granted per event (comp-off for a weekend worked, etc.). */
+  hrLeaveCredits: defineTable({
+    employeeId: v.id("employees"),
+    leaveTypeId: v.id("hrLeaveTypes"),
+    year: v.number(),
+    days: v.number(),
+    reason: v.string(),
+    workedOn: v.optional(v.string()), // YYYY-MM-DD
+    status: v.union(
+      v.literal("pending"),
+      v.literal("approved"),
+      v.literal("rejected"),
+    ),
+    grantedBy: v.optional(v.id("employees")),
+    createdAt: v.number(),
+    decidedAt: v.optional(v.number()),
+    decisionNote: v.optional(v.string()),
+  })
+    .index("by_employee_year", ["employeeId", "year"])
+    .index("by_status", ["status"]),
+
+  /** Which optional holidays a person picked for the year. */
+  hrHolidayElections: defineTable({
+    employeeId: v.id("employees"),
+    holidayId: v.id("hrHolidays"),
+    year: v.number(),
+  })
+    .index("by_employee_year", ["employeeId", "year"])
+    .index("by_holiday", ["holidayId"]),
 });

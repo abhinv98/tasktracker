@@ -2,6 +2,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { getAuthUserId } from "./internalAuth";
 import { atLeast, cleanLine, hrmsRoleOf, type HrmsRole } from "./hrmsRole";
+import { toDateKey } from "./hrDates";
 
 // Access for every HRMS function. Pages are only guarded in the browser, so
 // each function asks here who is calling. The names follow the HRMS app's
@@ -33,6 +34,23 @@ export async function staffLine(ctx: Ctx): Promise<StaffRow[]> {
   }
   return cleanLine(rows);
 }
+
+/**
+ * One staff member's row from the line, or null when the row is gone or its
+ * account is no longer staff. Use instead of ctx.db.get on an employee.
+ */
+export async function staffOne(ctx: Ctx, id: Id<"employees">): Promise<StaffRow | null> {
+  // ponytail: reads the whole line for one person, so "reports to" is cleaned
+  // in one place. In a loop, read staffLine once and look people up from it.
+  return (await staffLine(ctx)).find((e) => e._id === id) ?? null;
+}
+
+/**
+ * The day someone joined: HR's date when set, else the day their HR record was
+ * made (India date), so nobody is absent for days before they were in HRMS.
+ */
+export const joiningDateOf = (e: Doc<"employees">) =>
+  e.joiningDate ?? toDateKey(e._creationTime + 19_800_000);
 
 /**
  * Who is calling, or null when they have no HRMS (signed out, portal client,
@@ -69,6 +87,33 @@ export async function requireRole(ctx: Ctx, minimum: HrmsRole): Promise<Viewer> 
   return viewer;
 }
 
+/** HR and admins see everyone; managers see their reports; everyone sees themselves. */
+export async function canViewEmployee(ctx: Ctx, viewer: Viewer, employeeId: Id<"employees">) {
+  if (atLeast(viewer.role, "hr")) return true;
+  if (viewer._id === employeeId) return true;
+  if (viewer.role === "manager") {
+    const target = await staffOne(ctx, employeeId);
+    return target?.managerId === viewer._id;
+  }
+  return false;
+}
+
+export async function requireCanViewEmployee(ctx: Ctx, viewer: Viewer, employeeId: Id<"employees">) {
+  if (!(await canViewEmployee(ctx, viewer, employeeId))) {
+    throw new Error("You do not have access to this employee's records.");
+  }
+}
+
+/** Used by attendance/leave screens to scope down to "my team". */
+export async function visibleEmployeeIds(ctx: Ctx, viewer: Viewer): Promise<Id<"employees">[] | "all"> {
+  if (atLeast(viewer.role, "hr")) return "all";
+  if (viewer.role === "manager") {
+    const reports = (await staffLine(ctx)).filter((e) => e.managerId === viewer._id);
+    return [viewer._id, ...reports.map((r) => r._id)];
+  }
+  return [viewer._id];
+}
+
 /**
  * One line in the HR audit log. Call from any mutation that changes something
  * a person would later ask "who did that?" about. Keep before and after to the
@@ -93,4 +138,23 @@ export async function logAudit(
     ...entry,
     createdAt: Date.now(),
   });
+}
+
+/** The subset of `next` whose values differ from `prev`, plus the old values. */
+export function diffFields<T extends Record<string, unknown>>(
+  prev: T,
+  next: Partial<T>,
+): { before: Partial<T>; after: Partial<T>; changed: (keyof T)[] } {
+  const before: Partial<T> = {};
+  const after: Partial<T> = {};
+  const changed: (keyof T)[] = [];
+  for (const key of Object.keys(next) as (keyof T)[]) {
+    if (next[key] === undefined) continue;
+    if (prev[key] !== next[key]) {
+      before[key] = prev[key];
+      after[key] = next[key];
+      changed.push(key);
+    }
+  }
+  return { before, after, changed };
 }

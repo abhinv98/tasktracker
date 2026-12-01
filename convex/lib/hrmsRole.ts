@@ -40,6 +40,32 @@ export function cleanLine<R extends { _id: unknown; managerId?: unknown }>(rows:
   return rows.map((r) => (r.managerId === undefined || ids.has(r.managerId) ? r : { ...r, managerId: undefined }));
 }
 
+/** Whose turn a pending leave request is. */
+export type LeaveStage = "manager" | "hr";
+
+/** A new request starts with the reporting manager, unless there is none or they are on leave today: then HR. */
+export const firstStage = (hasManager: boolean, managerAway: boolean): LeaveStage =>
+  hasManager && !managerAway ? "manager" : "hr";
+
+/**
+ * What a decision does. HR and super admins settle a request at any step. The
+ * reporting manager acts only while it is their turn: a rejection is final,
+ * an approval goes on to HR when there are two steps and is final when there
+ * is one.
+ */
+export function leaveDecision(d: {
+  stage: LeaveStage;
+  steps: number;
+  isManager: boolean;
+  isHR: boolean;
+  approve: boolean;
+}): { outcome: "final" | "forward" } | { error: string } {
+  if (d.isHR) return { outcome: "final" };
+  if (!d.isManager) return { error: "Only the reporting manager or HR can decide this." };
+  if (d.stage === "hr") return { error: "This request is with HR now." };
+  return { outcome: d.approve && d.steps >= 2 ? "forward" : "final" };
+}
+
 /**
  * Would `employee` reporting to `manager` close a loop (A reports to B who
  * reports to A)? `managerOf` is everyone's current "reports to".
