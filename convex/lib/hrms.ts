@@ -2,7 +2,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { getAuthUserId } from "./internalAuth";
 import { atLeast, cleanLine, hrmsRoleOf, type HrmsRole } from "./hrmsRole";
-import { toDateKey } from "./hrDates";
+import { indiaDate } from "./hrDates";
 
 // Access for every HRMS function. Pages are only guarded in the browser, so
 // each function asks here who is calling. The names follow the HRMS app's
@@ -50,7 +50,7 @@ export async function staffOne(ctx: Ctx, id: Id<"employees">): Promise<StaffRow 
  * made (India date), so nobody is absent for days before they were in HRMS.
  */
 export const joiningDateOf = (e: Doc<"employees">) =>
-  e.joiningDate ?? toDateKey(e._creationTime + 19_800_000);
+  e.joiningDate ?? indiaDate(e._creationTime);
 
 /**
  * Who is calling, or null when they have no HRMS (signed out, portal client,
@@ -102,6 +102,27 @@ export async function requireCanViewEmployee(ctx: Ctx, viewer: Viewer, employeeI
   if (!(await canViewEmployee(ctx, viewer, employeeId))) {
     throw new Error("You do not have access to this employee's records.");
   }
+}
+
+/** HRMS settings are one row. Read and write them only here, so there is never a second. */
+export async function readSettings(ctx: Ctx) {
+  return await ctx.db.query("hrSettings").first();
+}
+
+export async function writeSettings(ctx: MutationCtx, patch: Partial<Omit<Doc<"hrSettings">, "_id" | "_creationTime">>) {
+  const row = await readSettings(ctx);
+  if (row) await ctx.db.patch(row._id, patch);
+  else await ctx.db.insert("hrSettings", patch);
+}
+
+/**
+ * Name and avatar for history lists: from the line, else from the HR record and
+ * account of someone who left, else "Former employee". Display only.
+ */
+export async function displayPerson(ctx: Ctx, staff: Map<Id<"employees">, StaffRow>, id: Id<"employees">) {
+  const row = staff.get(id);
+  const user = row ? row.user : await ctx.db.get(id).then((e) => (e ? ctx.db.get(e.userId) : null));
+  return user ? { name: nameOf(user), avatarUrl: user.avatarUrl ?? null } : { name: "Former employee", avatarUrl: null };
 }
 
 /** Used by attendance/leave screens to scope down to "my team". */

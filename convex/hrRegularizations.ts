@@ -2,6 +2,7 @@ import { v } from "convex/values";
 import { mutation, query, MutationCtx, QueryCtx } from "./_generated/server";
 import { Doc, Id } from "./_generated/dataModel";
 import {
+  displayPerson,
   joiningDateOf,
   logAudit,
   nameOf,
@@ -67,31 +68,43 @@ async function canDecide(
   return employee.managerId === viewer._id;
 }
 
+/** Why `viewer` may not undo this decision now, or null. undoDecision and the Undo flag both ask here. */
+function undoError(
+  r: Doc<"hrRegularizations">,
+  viewer: Pick<Viewer, "_id" | "role">,
+  now: number,
+): string | null {
+  if (r.status !== "approved" && r.status !== "rejected") return "Only a decided request can be undone.";
+  if (r.decidedBy !== viewer._id && !atLeast(viewer.role, "hr")) return "Only the approver or HR can undo this.";
+  if (!r.decidedAt || now - r.decidedAt > UNDO_WINDOW_MS) return "The undo window has passed.";
+  return null;
+}
+
 async function decorate(
   ctx: QueryCtx,
   rows: Doc<"hrRegularizations">[],
+  // canUndo is for this viewer; without one it is false.
+  viewer?: Viewer,
 ) {
   const departments = new Map(
     (await ctx.db.query("hrDepartments").collect()).map((d) => [d._id, d.name]),
   );
   const staff = new Map((await staffLine(ctx)).map((e) => [e._id, e]));
+  const now = Date.now();
   return await Promise.all(
     rows.map(async (r) => {
       const employee = staff.get(r.employeeId) ?? null;
-      const decider = r.decidedBy ? (staff.get(r.decidedBy) ?? null) : null;
+      const person = await displayPerson(ctx, staff, r.employeeId);
       const current = await attendanceOn(ctx, r.employeeId, r.date);
       return {
         ...r,
-        employeeName: fullName(employee),
-        employeeAvatar: employee?.user.avatarUrl ?? null,
+        employeeName: person.name,
+        employeeAvatar: person.avatarUrl,
         departmentName: employee?.departmentId
           ? (departments.get(employee.departmentId) ?? null)
           : null,
-        decidedByName: decider ? fullName(decider) : null,
-        canUndo:
-          (r.status === "approved" || r.status === "rejected") &&
-          !!r.decidedAt &&
-          Date.now() - r.decidedAt < UNDO_WINDOW_MS,
+        decidedByName: r.decidedBy ? (await displayPerson(ctx, staff, r.decidedBy)).name : null,
+        canUndo: !!viewer && undoError(r, viewer, now) === null,
         current: current
           ? {
               status: current.status,
@@ -130,6 +143,8 @@ export const pending = query({
     const viewer = await requireViewer(ctx);
     if (!atLeast(viewer.role, "manager")) return [];
     const scope = await visibleEmployeeIds(ctx, viewer);
+    // Only people still on staff: a request from someone who left cannot be decided.
+    const onStaff = new Set((await staffLine(ctx)).map((e) => e._id));
     const rows = (
       await ctx.db
         .query("hrRegularizations")
@@ -138,10 +153,11 @@ export const pending = query({
     ).filter(
       (r) =>
         r.employeeId !== viewer._id &&
+        onStaff.has(r.employeeId) &&
         (scope === "all" || scope.includes(r.employeeId)),
     );
     rows.sort((a, b) => a.createdAt - b.createdAt);
-    return await decorate(ctx, rows);
+    return await decorate(ctx, rows, viewer);
   },
 });
 
@@ -163,7 +179,7 @@ export const history = query({
         (a, b) => (b.decidedAt ?? b.createdAt) - (a.decidedAt ?? a.createdAt),
       )
       .slice(0, args.limit ?? 20);
-    return await decorate(ctx, rows);
+    return await decorate(ctx, rows, viewer);
   },
 });
 
@@ -421,15 +437,8 @@ export const undoDecision = mutation({
     const viewer = await requireViewer(ctx);
     const req = await ctx.db.get(args.requestId);
     if (!req) throw new Error("Request not found.");
-    if (req.status !== "approved" && req.status !== "rejected") {
-      throw new Error("Only a decided request can be undone.");
-    }
-    if (req.decidedBy !== viewer._id && !atLeast(viewer.role, "hr")) {
-      throw new Error("Only the approver or HR can undo this.");
-    }
-    if (!req.decidedAt || Date.now() - req.decidedAt > UNDO_WINDOW_MS) {
-      throw new Error("The undo window has passed.");
-    }
+    const error = undoError(req, viewer, Date.now());
+    if (error) throw new Error(error);
 
     if (req.status === "approved") {
       const row = await attendanceOn(ctx, req.employeeId, req.date);
@@ -451,6 +460,9 @@ export const undoDecision = mutation({
           ip: row.ip,
           geo: row.geo,
           mode: row.mode,
+          // Approval never touched the leave on this day; keep it.
+          leaveRequestId: row.leaveRequestId,
+          beforeLeave: row.beforeLeave,
         });
       }
     }

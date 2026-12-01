@@ -5,6 +5,7 @@ import schema from "../convex/schema";
 import { api, internal } from "../convex/_generated/api";
 import type { Doc, Id } from "../convex/_generated/dataModel";
 import type { MutationCtx } from "../convex/_generated/server";
+import { decideRegularization } from "../convex/hrRegularizations";
 
 // Attendance, shifts, fixes and leave, brought across from the HRMS app's
 // tests/workflows.test.ts, then the adapter's own cases at the end.
@@ -65,6 +66,8 @@ async function setup() {
     t,
     ids,
     as,
+    /** HR switches the nightly attendance jobs on from this India date. */
+    start: (startsOn = "2026-01-01") => as(ids.hr).mutation(api.hrAttendance.setStartDate, { startsOn }),
     hr: as(ids.hr),
     manager: as(ids.manager),
     employee: as(ids.employee),
@@ -75,15 +78,19 @@ async function setup() {
 
 describe("role boundaries and reversible approvals", () => {
   it("scopes attendance fixes to the reporting manager, blocks self approval, and undoes the row", async () => {
-    const { t, ids, employee, manager, other } = await setup();
+    const { t, ids, employee, manager, other, hr } = await setup();
     const requestId = await employee.mutation(api.hrRegularizations.request, {
       date: "2026-09-14",
       requestedCheckInAt: Date.parse("2026-09-14T04:00:00Z"),
       requestedCheckOutAt: Date.parse("2026-09-14T13:00:00Z"),
       reason: "Forgot to record the day",
     });
-    await expect(employee.mutation(api.hrRegularizations.decide, { requestId, approve: true })).rejects.toThrow();
-    await expect(other.mutation(api.hrRegularizations.decide, { requestId, approve: true })).rejects.toThrow();
+    await expect(employee.mutation(api.hrRegularizations.decide, { requestId, approve: true })).rejects.toThrow(
+      /reporting manager or HR/,
+    );
+    await expect(other.mutation(api.hrRegularizations.decide, { requestId, approve: true })).rejects.toThrow(
+      /reporting manager or HR/,
+    );
     // The HRMS app asked its inbox here (inbox.list, inbox.decide). The inbox
     // is not brought across yet, so the module's own list and decide stand in.
     expect((await other.query(api.hrRegularizations.pending, {})).find((i) => i._id === requestId)).toBeUndefined();
@@ -96,8 +103,26 @@ describe("role boundaries and reversible approvals", () => {
         .unique(),
     );
     expect(row).toMatchObject({ status: "present", workedMinutes: 540, source: "manual" });
+    // Undo shows for the one who decided and for HR, never on the requester's own list.
+    const undoFor = async (who: typeof manager, id = requestId) =>
+      (await who.query(api.hrRegularizations.history, {})).find((r) => r._id === id)?.canUndo;
+    expect(await undoFor(manager)).toBe(true);
+    expect(await undoFor(hr)).toBe(true);
+    expect((await employee.query(api.hrRegularizations.mine, {}))[0].canUndo).toBe(false);
     await manager.mutation(api.hrRegularizations.undoDecision, { requestId });
     expect(await t.run((ctx) => ctx.db.query("hrAttendance").collect())).toHaveLength(0);
+
+    // HR's decision is HR's to undo: the manager sees no Undo and is refused.
+    const second = await employee.mutation(api.hrRegularizations.request, {
+      date: "2026-09-11",
+      requestedStatus: "present",
+      reason: "At a client site",
+    });
+    await hr.mutation(api.hrRegularizations.decide, { requestId: second, approve: false });
+    expect(await undoFor(manager, second)).toBe(false);
+    await expect(manager.mutation(api.hrRegularizations.undoDecision, { requestId: second })).rejects.toThrow(
+      /approver or HR/,
+    );
   });
 });
 
@@ -171,7 +196,8 @@ describe("leave accounting", () => {
 
 describe("scheduled work", () => {
   it("auto absence is idempotent and skips partners, future joiners and elected holidays", async () => {
-    const { t, ids } = await setup();
+    const { t, ids, start } = await setup();
+    await start();
     await t.run(async (ctx) => {
       await ctx.db.patch(ids.hr.employee, { employmentType: "partner" });
       await ctx.db.patch(ids.other.employee, { joiningDate: "2026-10-01" });
@@ -216,25 +242,38 @@ describe("release regression cases", () => {
 // ------------------------------------------------- the adapter's own cases
 
 describe("who has HRMS", () => {
-  it("refuses a freelancer and a portal client in every module", async () => {
-    const { t, as, hr } = await setup();
-    // Both keep an HR record from when they were staff; the account decides.
+  it("refuses a freelancer, a portal client, a reviewer and a signed-out caller in every module", async () => {
+    const { t, ids, as, hr, manager, employee, start } = await setup();
+    // They keep an HR record from when they were staff; the account decides.
     const outsiders = await t.run(async (ctx) => [
       await person(ctx, "freelancer", { isFreelancer: true }),
       await person(ctx, "client", { role: "client" }),
+      await person(ctx, "reviewer", { isReviewer: true }),
     ]);
-    for (const outsider of outsiders) {
-      const them = as(outsider);
+    // A real decided request, so a refusal is about the caller and not the id.
+    const requestId = await employee.mutation(api.hrLeaves.apply, {
+      leaveTypeId: ids.leaveType,
+      startDate: "2026-09-17",
+      endDate: "2026-09-17",
+      reason: "Personal",
+    });
+    await manager.mutation(api.hrLeaves.decide, { requestId, approve: false });
+    for (const them of [...outsiders.map((o) => as(o)), t]) {
       await expect(them.query(api.hrShifts.myShift, {})).rejects.toThrow("Not authorized");
       await expect(them.query(api.hrAttendance.today, {})).rejects.toThrow("Not authorized");
       await expect(them.mutation(api.hrAttendance.checkIn, {})).rejects.toThrow("Not authorized");
       await expect(them.query(api.hrLeaves.myBalances, {})).rejects.toThrow("Not authorized");
       await expect(them.query(api.hrRegularizations.mine, {})).rejects.toThrow("Not authorized");
+      await expect(them.query(api.hrDepartments.list, {})).rejects.toThrow("Not authorized");
+      await expect(them.mutation(api.hrLeaves.decide, { requestId, approve: true })).rejects.toThrow("Not authorized");
+      await expect(them.mutation(api.hrLeaves.undoDecision, { requestId })).rejects.toThrow("Not authorized");
     }
+    expect(await t.run((ctx) => ctx.db.get(requestId))).toMatchObject({ status: "rejected" });
     expect(await t.run((ctx) => ctx.db.query("hrAttendance").collect())).toHaveLength(0);
     // And they are nobody's colleague: not on HR's roster, not marked absent.
     const roster = await hr.query(api.hrAttendance.rosterForDay, { date: "2026-09-15" });
     expect(roster.rows.map((r) => r.name)).toEqual(["employee", "hr", "manager", "other", "peer"]);
+    await start();
     expect((await t.mutation(internal.hrJobs.autoMarkAbsent, { date: "2026-09-15" })).marked).toBe(5);
   });
 
@@ -269,7 +308,7 @@ describe("who has HRMS", () => {
     expect(await names(other)).toEqual(["other"]);
 
     // The manager leaves: the stored link still points at them, but it reads
-    // as not set, so the request goes to HR and the old manager is refused.
+    // as not set, so requests go to HR.
     await t.run((ctx) => ctx.db.patch(ids.manager.user, { isFreelancer: true }));
     const requestId = await employee.mutation(api.hrRegularizations.request, {
       date: "2026-09-14",
@@ -279,14 +318,31 @@ describe("who has HRMS", () => {
     expect((await t.run((ctx) => ctx.db.get(ids.employee.employee)))?.managerId).toBe(ids.manager.employee);
     const sent = await t.run((ctx) => ctx.db.query("notifications").collect());
     expect(sent.map((n) => n.recipientId)).toEqual([ids.hr.user]);
+    const leave = await employee.mutation(api.hrLeaves.apply, {
+      leaveTypeId: ids.leaveType,
+      startDate: "2026-09-17",
+      endDate: "2026-09-17",
+      reason: "Personal",
+    });
+    expect(await t.run((ctx) => ctx.db.get(leave))).toMatchObject({ stage: "hr" });
+    // Signing in is refused, being a freelancer now. And even handed in as the
+    // viewer, past sign-in, the cleaned line does not count them as the manager.
     await expect(manager.mutation(api.hrRegularizations.decide, { requestId, approve: true })).rejects.toThrow(
       "Not authorized",
     );
+    await expect(
+      t.run(async (ctx) => {
+        const row = (await ctx.db.get(ids.manager.employee))!;
+        const user = (await ctx.db.get(ids.manager.user))!;
+        await decideRegularization(ctx, { ...row, user, name: "manager", role: "manager" }, requestId, true);
+      }),
+    ).rejects.toThrow(/reporting manager or HR/);
     await hr.mutation(api.hrRegularizations.decide, { requestId, approve: true });
   });
 
   it("nobody is absent for days before their HR record existed", async () => {
-    const { t, as } = await setup();
+    const { t, as, start } = await setup();
+    await start();
     // Made today (Tue 15 Sep 2026, India time) with no joining date from HR.
     const fresh = await t.run((ctx) => person(ctx, "fresh", {}, { joiningDate: undefined }));
     const rowsFor = async () =>
@@ -358,6 +414,7 @@ describe("hrNotify", () => {
     expect((await all()).filter((n) => n.kind === "leave.cancelled")).toEqual([]);
 
     // A job has no actor: the notification is from the person themselves.
+    await hr.mutation(api.hrAttendance.setStartDate, { startsOn: "2026-09-15" });
     await t.mutation(internal.hrJobs.autoMarkAbsent, { date: "2026-09-15" });
     const absent = (await all()).filter((n) => n.kind === "attendance.auto_absent");
     expect(absent.map((n) => n.recipientId).sort()).toEqual(
@@ -367,7 +424,8 @@ describe("hrNotify", () => {
   });
 
   it("reminds about a missing check-out once a day, whatever else is in the bell", async () => {
-    const { t, ids, employee, peer } = await setup();
+    const { t, ids, employee, peer, start } = await setup();
+    await start();
     await employee.mutation(api.hrAttendance.checkIn, {});
     await peer.mutation(api.hrAttendance.checkIn, {});
     await peer.mutation(api.hrAttendance.checkOut, {});
@@ -406,7 +464,15 @@ describe("shifts", () => {
       timezone: "Asia/Kolkata",
     };
     await expect(manager.mutation(api.hrShifts.create, shift)).rejects.toThrow("Not authorized");
+    // Real times of day and real weekdays only.
+    for (const bad of [{ startTime: "24:00" }, { endTime: "18:60" }, { startTime: "7:00" }]) {
+      await expect(hr.mutation(api.hrShifts.create, { ...shift, ...bad })).rejects.toThrow(/00:00 to 23:59/);
+    }
+    for (const workingDays of [[1, 7], [-1, 2], [1.5]]) {
+      await expect(hr.mutation(api.hrShifts.create, { ...shift, workingDays })).rejects.toThrow(/0 \(Sunday\) to 6/);
+    }
     const shiftId = await hr.mutation(api.hrShifts.create, shift);
+    await expect(hr.mutation(api.hrShifts.update, { shiftId, endTime: "25:00" })).rejects.toThrow(/00:00 to 23:59/);
     await hr.mutation(api.hrShifts.assign, { employeeId: ids.employee.employee, shiftId });
     expect(await employee.query(api.hrShifts.myShift, {})).toMatchObject({ name: "Early", assigned: true });
     expect((await hr.query(api.hrShifts.list, {})).map((s) => [s.name, s.headcount])).toEqual([["Early", 5]]);
@@ -497,13 +563,19 @@ describe("leave approval chain", () => {
     await hr.mutation(api.hrLeaves.decide, { requestId, approve: true });
     expect(await stored()).toMatchObject({ status: "approved", approverId: ids.hr.employee });
     expect(await used()).toBe(1);
+    // HR decided, so only HR sees Undo now: not the manager, not the requester.
+    const row = async (who: typeof hr) => (await who.query(api.hrLeaves.teamRequests, {})).find((r) => r._id === requestId);
+    expect((await row(manager))?.canUndo).toBe(false);
+    await expect(manager.mutation(api.hrLeaves.undoDecision, { requestId })).rejects.toThrow(/approver or HR/);
+    expect((await row(hr))?.canUndo).toBe(true);
+    expect((await employee.query(api.hrLeaves.myRequests, {})).find((r) => r._id === requestId)?.canUndo).toBe(false);
     // HR's undo puts it back where it was: pending, still with HR.
     await hr.mutation(api.hrLeaves.undoDecision, { requestId });
     expect(await stored()).toMatchObject({ status: "pending", stage: "hr" });
     expect(await used()).toBe(0);
   });
 
-  it("lets the manager take back their yes, and makes their no final", async () => {
+  it("lets the manager take back their yes for 15 minutes, and makes their no final", async () => {
     const { t, ids, employee, manager } = await setup();
     const one = await employee.mutation(api.hrLeaves.apply, { leaveTypeId: ids.leaveType, ...day("2026-09-17") });
     await manager.mutation(api.hrLeaves.decide, { requestId: one, approve: true });
@@ -511,8 +583,24 @@ describe("leave approval chain", () => {
     const row = await t.run((ctx) => ctx.db.get(one));
     expect(row).toMatchObject({ status: "pending", stage: "manager" });
     expect(row?.managerApprovedBy).toBeUndefined();
-    await manager.mutation(api.hrLeaves.decide, { requestId: one, approve: false, note: "Launch week" });
-    expect(await t.run((ctx) => ctx.db.get(one))).toMatchObject({ status: "rejected", approverId: ids.manager.employee });
+    // The employee hears it is back with their manager.
+    const told = (await t.run((ctx) => ctx.db.query("notifications").collect())).filter(
+      (n) => n.recipientId === ids.employee.user && n.title === "Your Casual for 2026-09-17 is back with your reporting manager",
+    );
+    expect(told).toHaveLength(1);
+
+    // Fifteen minutes on, the yes stands: no Undo, and taking it back is refused.
+    await manager.mutation(api.hrLeaves.decide, { requestId: one, approve: true });
+    const mine = async () => (await manager.query(api.hrLeaves.teamRequests, {})).find((r) => r._id === one);
+    vi.advanceTimersByTime(15 * 60_000);
+    expect((await mine())?.canUndo).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect((await mine())?.canUndo).toBe(false);
+    await expect(manager.mutation(api.hrLeaves.undoDecision, { requestId: one })).rejects.toThrow(/undo window/);
+
+    const two = await employee.mutation(api.hrLeaves.apply, { leaveTypeId: ids.leaveType, ...day("2026-09-18") });
+    await manager.mutation(api.hrLeaves.decide, { requestId: two, approve: false, note: "Launch week" });
+    expect(await t.run((ctx) => ctx.db.get(two))).toMatchObject({ status: "rejected", approverId: ids.manager.employee });
   });
 
   it("skips the manager when there is none or they are on leave, and HR may settle at any step", async () => {
@@ -520,13 +608,22 @@ describe("leave approval chain", () => {
     // The manager has nobody above them: straight to HR.
     const own = await manager.mutation(api.hrLeaves.apply, { leaveTypeId: ids.leaveType, ...day("2026-09-15") });
     expect(await t.run((ctx) => ctx.db.get(own))).toMatchObject({ stage: "hr" });
-    await expect(manager.mutation(api.hrLeaves.decide, { requestId: own, approve: true })).rejects.toThrow();
+    await expect(manager.mutation(api.hrLeaves.decide, { requestId: own, approve: true })).rejects.toThrow(
+      /reporting manager or HR/,
+    );
     await hr.mutation(api.hrLeaves.decide, { requestId: own, approve: true });
     // Today the manager is away, so their report's request goes to HR.
     const away = await employee.mutation(api.hrLeaves.apply, { leaveTypeId: ids.leaveType, ...day("2026-09-17") });
     expect(await t.run((ctx) => ctx.db.get(away))).toMatchObject({ stage: "hr" });
     // Once they are back, a new one waits with them, and HR can still settle it there.
+    // A half day off does not count as away.
     vi.setSystemTime(new Date("2026-09-16T10:00:00Z"));
+    const half = await manager.mutation(api.hrLeaves.apply, {
+      leaveTypeId: ids.leaveType,
+      ...day("2026-09-16"),
+      halfDay: "second_half",
+    });
+    await hr.mutation(api.hrLeaves.decide, { requestId: half, approve: true });
     const back = await employee.mutation(api.hrLeaves.apply, { leaveTypeId: ids.leaveType, ...day("2026-09-18") });
     expect(await t.run((ctx) => ctx.db.get(back))).toMatchObject({ stage: "manager" });
     await hr.mutation(api.hrLeaves.decide, { requestId: back, approve: true });
@@ -538,12 +635,256 @@ describe("leave approval chain", () => {
 
   it("with one step, the manager's yes is final; only HR changes the setting", async () => {
     const { t, ids, employee, manager, hr } = await setup();
-    await expect(manager.mutation(api.hrLeaves.setApprovalSteps, { steps: 1 })).rejects.toThrow();
+    await expect(manager.mutation(api.hrLeaves.setApprovalSteps, { steps: 1 })).rejects.toThrow("Not authorized");
     expect(await employee.query(api.hrLeaves.approval, {})).toEqual({ steps: 2 });
     await hr.mutation(api.hrLeaves.setApprovalSteps, { steps: 1 });
     expect(await employee.query(api.hrLeaves.approval, {})).toEqual({ steps: 1 });
     const requestId = await employee.mutation(api.hrLeaves.apply, { leaveTypeId: ids.leaveType, ...day("2026-09-17") });
     await manager.mutation(api.hrLeaves.decide, { requestId, approve: true });
     expect(await t.run((ctx) => ctx.db.get(requestId))).toMatchObject({ status: "approved", approverId: ids.manager.employee });
+  });
+
+  it("does not ask an HR requester to approve their own leave", async () => {
+    const { t, ids, hr, manager } = await setup();
+    const admin = await t.run((ctx) => person(ctx, "admin", { role: "admin", isSuperAdmin: true }));
+    await t.run((ctx) => ctx.db.patch(ids.hr.employee, { managerId: ids.manager.employee }));
+    const requestId = await hr.mutation(api.hrLeaves.apply, { leaveTypeId: ids.leaveType, ...day("2026-09-17") });
+    await manager.mutation(api.hrLeaves.decide, { requestId, approve: true });
+    const sent = await t.run((ctx) => ctx.db.query("notifications").collect());
+    expect(sent.filter((n) => n.title.endsWith("needs HR approval")).map((n) => n.recipientId)).toEqual([admin.user]);
+    expect(sent.filter((n) => n.recipientId === ids.hr.user).map((n) => n.title)).toEqual([
+      "Your Casual for 2026-09-17 was approved by manager and is with HR now",
+    ]);
+  });
+
+  it("follows the reporting line as it is now when the manager changes mid-request", async () => {
+    const { t, ids, employee, manager, other, hr } = await setup();
+    const requestId = await employee.mutation(api.hrLeaves.apply, { leaveTypeId: ids.leaveType, ...day("2026-09-17") });
+    await hr.mutation(api.hrms.setManager, { employeeId: ids.employee.employee, managerId: ids.other.employee });
+    await expect(manager.mutation(api.hrLeaves.decide, { requestId, approve: true })).rejects.toThrow(
+      /reporting manager or HR/,
+    );
+    expect((await other.query(api.hrLeaves.teamRequests, {})).find((r) => r._id === requestId)).toMatchObject({ myTurn: true });
+    await other.mutation(api.hrLeaves.decide, { requestId, approve: true });
+    expect(await t.run((ctx) => ctx.db.get(requestId))).toMatchObject({
+      status: "pending",
+      stage: "hr",
+      managerApprovedBy: ids.other.employee,
+    });
+  });
+
+  it("tells only the person, their manager and HR why someone is off", async () => {
+    const { ids, employee, manager, hr, peer, other } = await setup();
+    const requestId = await employee.mutation(api.hrLeaves.apply, {
+      leaveTypeId: ids.leaveType,
+      ...day("2026-09-17"),
+      reason: "Medical",
+    });
+    await manager.mutation(api.hrLeaves.decide, { requestId, approve: true, note: "Get well" });
+    await hr.mutation(api.hrLeaves.decide, { requestId, approve: true, note: "Approved" });
+    const seen = async (who: typeof hr) => (await who.query(api.hrLeaves.upcoming, {})).find((r) => r._id === requestId);
+    for (const who of [employee, manager, hr]) {
+      expect(await seen(who)).toMatchObject({ reason: "Medical", managerNote: "Get well", decisionNote: "Approved" });
+    }
+    // A colleague, and a manager who is not theirs, see that they are off and nothing more.
+    for (const who of [peer, other]) {
+      const r = await seen(who);
+      expect(r).toMatchObject({ employeeName: "employee", reason: "" });
+      expect(r?.managerNote).toBeUndefined();
+      expect(r?.decisionNote).toBeUndefined();
+    }
+    const calendar = await peer.query(api.hrLeaves.teamCalendar, { start: "2026-09-17", end: "2026-09-17" });
+    expect(calendar.days[0].people.map((p) => p.name)).toEqual(["employee"]);
+    expect(JSON.stringify(calendar)).not.toMatch(/Medical|Get well|Approved/);
+  });
+
+  it("asks for one request per year when leave runs into January", async () => {
+    const { ids, employee } = await setup();
+    const args = { leaveTypeId: ids.leaveType, startDate: "2026-12-30", endDate: "2027-01-02" };
+    expect((await employee.query(api.hrLeaves.previewRequest, args)).errors).toEqual([
+      "Leave cannot run into a new year. Make one request up to 31 December and another from 1 January.",
+    ]);
+    await expect(employee.mutation(api.hrLeaves.apply, { ...args, reason: "Holiday" })).rejects.toThrow(/new year/);
+  });
+});
+
+describe("people who left", () => {
+  it("keep their names in history, and their open requests leave every queue", async () => {
+    const { t, ids, employee, manager, hr } = await setup();
+    const compOff = await t.run((ctx) =>
+      ctx.db.insert("hrLeaveTypes", { name: "Comp off", code: "CO", annualQuota: 0, paid: true, active: true, creditBased: true }),
+    );
+    const claim = (workedOn: string) =>
+      employee.mutation(api.hrLeaves.requestCredit, { leaveTypeId: compOff, workedOn, days: 1, reason: "Launch weekend" });
+    const granted = await claim("2026-09-12");
+    await manager.mutation(api.hrLeaves.decideCredit, { creditId: granted, approve: true });
+    await claim("2026-09-13");
+    const fix = (date: string) =>
+      employee.mutation(api.hrRegularizations.request, { date, requestedStatus: "present", reason: "At a client site" });
+    const fixed = await fix("2026-09-14");
+    await manager.mutation(api.hrRegularizations.decide, { requestId: fixed, approve: true });
+    await fix("2026-09-11");
+    const leave = await employee.mutation(api.hrLeaves.apply, {
+      leaveTypeId: ids.leaveType,
+      startDate: "2026-09-17",
+      endDate: "2026-09-17",
+      reason: "Personal",
+    });
+    await manager.mutation(api.hrLeaves.decide, { requestId: leave, approve: false });
+
+    // The manager leaves: the employee still sees who granted and who decided.
+    await t.run((ctx) => ctx.db.patch(ids.manager.user, { isFreelancer: true }));
+    expect((await employee.query(api.hrLeaves.myCredits, { year: 2026 })).find((c) => c._id === granted)?.grantedByName).toBe(
+      "manager",
+    );
+    expect((await employee.query(api.hrLeaves.myRequests, {})).find((r) => r._id === leave)?.approverName).toBe("manager");
+    expect(await hr.query(api.hrLeaves.pendingCredits, {})).toHaveLength(1);
+    expect(await hr.query(api.hrRegularizations.pending, {})).toHaveLength(1);
+
+    // The employee leaves: HR's history keeps their name, and their open items go.
+    await t.run((ctx) => ctx.db.patch(ids.employee.user, { isFreelancer: true }));
+    const leaveRow = async () => (await hr.query(api.hrLeaves.teamRequests, {})).find((r) => r._id === leave);
+    expect((await leaveRow())?.employeeName).toBe("employee");
+    expect((await hr.query(api.hrRegularizations.history, {})).find((r) => r._id === fixed)?.employeeName).toBe("employee");
+    expect(await hr.query(api.hrLeaves.pendingCredits, {})).toEqual([]);
+    expect(await hr.query(api.hrRegularizations.pending, {})).toEqual([]);
+    // Only an account that is gone reads as a former employee.
+    await t.run((ctx) => ctx.db.delete(ids.employee.user));
+    expect((await leaveRow())?.employeeName).toBe("Former employee");
+  });
+});
+
+describe("attendance start date", () => {
+  it("marks and reminds nobody until HR sets it, and nobody for days before it", async () => {
+    const { t, employee, hr } = await setup();
+    await employee.mutation(api.hrAttendance.checkIn, {});
+    expect(await employee.query(api.hrAttendance.startDate, {})).toEqual({ startsOn: null });
+    expect((await t.mutation(internal.hrJobs.autoMarkAbsent, { date: "2026-09-14" })).marked).toBe(0);
+    expect((await t.mutation(internal.hrJobs.remindMissingCheckout, {})).reminded).toBe(0);
+
+    await expect(employee.mutation(api.hrAttendance.setStartDate, { startsOn: "2026-09-15" })).rejects.toThrow(
+      "Not authorized",
+    );
+    for (const bad of ["2026-9-15", "2026-02-30", "2026-13-01", "soon"]) {
+      await expect(hr.mutation(api.hrAttendance.setStartDate, { startsOn: bad })).rejects.toThrow(/YYYY-MM-DD/);
+    }
+    await hr.mutation(api.hrAttendance.setStartDate, { startsOn: "2026-09-15" });
+    expect(await employee.query(api.hrAttendance.startDate, {})).toEqual({ startsOn: "2026-09-15" });
+    expect((await t.mutation(internal.hrJobs.autoMarkAbsent, { date: "2026-09-14" })).marked).toBe(0);
+    // From the start date: everyone but the one who checked in, who is reminded instead.
+    expect((await t.mutation(internal.hrJobs.autoMarkAbsent, { date: "2026-09-15" })).marked).toBe(4);
+    expect((await t.mutation(internal.hrJobs.remindMissingCheckout, {})).reminded).toBe(1);
+
+    // One settings row, shared with the approval steps; clearing it stops the jobs again.
+    await hr.mutation(api.hrLeaves.setApprovalSteps, { steps: 1 });
+    await hr.mutation(api.hrAttendance.setStartDate, { startsOn: null });
+    const settings = await t.run((ctx) => ctx.db.query("hrSettings").collect());
+    expect(settings).toHaveLength(1);
+    expect(settings[0]).toMatchObject({ leaveApprovalSteps: 1 });
+    expect(settings[0].attendanceStartsOn).toBeUndefined();
+    expect((await t.mutation(internal.hrJobs.autoMarkAbsent, { date: "2026-09-16" })).marked).toBe(0);
+  });
+});
+
+describe("brought across from the HRMS app, fixed", () => {
+  it("undoing a fix on a leave day keeps the leave on the row", async () => {
+    const { t, ids, employee, manager, hr } = await setup();
+    await employee.mutation(api.hrAttendance.checkIn, {});
+    const leave = await employee.mutation(api.hrLeaves.apply, {
+      leaveTypeId: ids.leaveType,
+      startDate: "2026-09-15",
+      endDate: "2026-09-15",
+      halfDay: "second_half",
+      reason: "Personal",
+    });
+    await hr.mutation(api.hrLeaves.decide, { requestId: leave, approve: true });
+    const fix = await employee.mutation(api.hrRegularizations.request, {
+      date: "2026-09-15",
+      requestedCheckInAt: Date.parse("2026-09-15T04:00:00Z"),
+      requestedCheckOutAt: Date.parse("2026-09-15T08:00:00Z"),
+      reason: "In at 09:30 for the first half",
+    });
+    await manager.mutation(api.hrRegularizations.decide, { requestId: fix, approve: true });
+    await manager.mutation(api.hrRegularizations.undoDecision, { requestId: fix });
+    const day = () =>
+      t.run((ctx) =>
+        ctx.db
+          .query("hrAttendance")
+          .withIndex("by_employee_and_date", (q) => q.eq("employeeId", ids.employee.employee).eq("date", "2026-09-15"))
+          .unique(),
+      );
+    expect(await day()).toMatchObject({ status: "half_day", leaveRequestId: leave, beforeLeave: { status: "present" } });
+    // So cancelling the leave still finds its day and puts it back.
+    await employee.mutation(api.hrLeaves.cancel, { requestId: leave });
+    const after = await day();
+    expect(after).toMatchObject({ status: "present" });
+    expect(after?.leaveRequestId).toBeUndefined();
+  });
+
+  it("takes this year and month from the India date, not UTC", async () => {
+    const { t, ids, employee } = await setup();
+    const earned = await t.run((ctx) =>
+      ctx.db.insert("hrLeaveTypes", { name: "Earned", code: "EL", annualQuota: 12, paid: true, active: true, accrueMonthly: true }),
+    );
+    // 01:30 on 1 October in India, still 30 September in UTC.
+    vi.setSystemTime(new Date("2026-09-30T20:00:00Z"));
+    expect((await employee.query(api.hrLeaves.myBalances, {})).find((b) => b.leaveTypeId === earned)?.allocated).toBe(10);
+    await t.mutation(internal.hrJobs.accrueMonthly, {});
+    const row = await t.run((ctx) =>
+      ctx.db
+        .query("hrLeaveBalances")
+        .withIndex("by_employee_type_year", (q) =>
+          q.eq("employeeId", ids.employee.employee).eq("leaveTypeId", earned).eq("year", 2026),
+        )
+        .unique(),
+    );
+    expect(row?.allocated).toBe(10);
+    // 01:30 on 1 January in India: the new year's holidays.
+    vi.setSystemTime(new Date("2026-12-31T20:00:00Z"));
+    await t.run(async (ctx) => {
+      await ctx.db.insert("hrHolidays", { name: "Christmas", date: "2026-12-25", year: 2026, optional: false });
+      await ctx.db.insert("hrHolidays", { name: "Republic Day", date: "2027-01-26", year: 2027, optional: false });
+    });
+    expect((await employee.query(api.hrLeaves.listHolidays, {})).map((h) => h.name)).toEqual(["Republic Day"]);
+  });
+
+  it("takes working days from each person's shift in every view, the leave count and the absence job", async () => {
+    const { t, ids, employee, hr, start } = await setup();
+    const shift = {
+      startTime: "09:30",
+      endTime: "18:30",
+      graceMinutes: 15,
+      fullDayMinutes: 480,
+      halfDayMinutes: 240,
+      timezone: "Asia/Kolkata",
+    };
+    await hr.mutation(api.hrShifts.create, { ...shift, name: "General", workingDays: [1, 2, 3, 4, 5] });
+    const sundayFirst = await hr.mutation(api.hrShifts.create, { ...shift, name: "Sunday to Thursday", workingDays: [0, 1, 2, 3, 4] });
+    await hr.mutation(api.hrShifts.assign, { employeeId: ids.employee.employee, shiftId: sundayFirst });
+
+    // Friday 18 to Sunday 20 September: only the Sunday is a working day for them.
+    const preview = await employee.query(api.hrLeaves.previewRequest, {
+      leaveTypeId: ids.leaveType,
+      startDate: "2026-09-18",
+      endDate: "2026-09-20",
+    });
+    expect(preview).toMatchObject({ days: 1, workingDates: ["2026-09-20"] });
+
+    // Friday 11 to Sunday 13 September, nobody checked in.
+    const month = await employee.query(api.hrAttendance.forEmployeeMonth, { year: 2026, month: 9 });
+    expect(["2026-09-11", "2026-09-12", "2026-09-13"].map((d) => month.days.find((x) => x.date === d)?.status)).toEqual([
+      "weekend",
+      "weekend",
+      "absent",
+    ]);
+    const matrix = await hr.query(api.hrAttendance.rangeMatrix, { start: "2026-09-11", end: "2026-09-13" });
+    const cells = (name: string) => matrix.rows.find((r) => r.name === name)?.cells.map((c) => c.status);
+    expect(cells("employee")).toEqual(["weekend", "weekend", "absent"]);
+    expect(cells("peer")).toEqual(["absent", "weekend", "weekend"]);
+    const sunday = await hr.query(api.hrAttendance.rosterForDay, { date: "2026-09-13" });
+    expect(sunday.rows.filter((r) => r.status === "absent").map((r) => r.name)).toEqual(["employee"]);
+
+    await start();
+    expect((await t.mutation(internal.hrJobs.autoMarkAbsent, { date: "2026-09-13" })).marked).toBe(1);
   });
 });

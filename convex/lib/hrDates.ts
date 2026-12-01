@@ -7,6 +7,11 @@ export function toDateKey(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
+/** The India (IST) calendar date at `ms`, default now. "Today" for HRMS. */
+export function indiaDate(ms = Date.now()): string {
+  return toDateKey(ms + 19_800_000);
+}
+
 export function toPeriodKey(year: number, month: number): string {
   return `${year}-${String(month).padStart(2, "0")}`;
 }

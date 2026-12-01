@@ -1737,6 +1737,8 @@ export default defineSchema({
   hrSettings: defineTable({
     /** 2 (the default): the reporting manager approves leave, then HR. 1: the manager's approval is final. */
     leaveApprovalSteps: v.optional(v.number()),
+    /** First India date (YYYY-MM-DD) the nightly attendance jobs act on. Unset: attendance has not started. */
+    attendanceStartsOn: v.optional(v.string()),
   }),
 
   /** "I forgot to check out": an employee's request to fix their own day. */

@@ -1,29 +1,32 @@
 import { v } from "convex/values";
-import { mutation, query } from "./_generated/server";
+import { mutation, query, type QueryCtx } from "./_generated/server";
 import { Doc } from "./_generated/dataModel";
 import {
   diffFields,
   joiningDateOf,
   logAudit,
   nameOf,
+  readSettings,
   requireRole,
   requireViewer,
   staffLine,
   staffOne,
   visibleEmployeeIds,
+  writeSettings,
 } from "./lib/hrms";
 import { atLeast } from "./lib/hrmsRole";
 import {
   attendanceStatusValidator,
   workModeValidator,
 } from "./lib/hrValidators";
-import { eachDay, isWeekend, monthRange, toDateKey } from "./lib/hrDates";
+import { eachDay, isWeekend, monthRange, parseDateKey, toDateKey } from "./lib/hrDates";
 import {
   ensureDefaultShift,
   isWorkingDayOn,
   lateMinutesFor,
   overtimeMinutesFor,
   resolveShift,
+  type ShiftLike,
 } from "./hrShifts";
 
 const geoValidator = v.object({
@@ -59,6 +62,40 @@ export const today = query({
         workingToday: isWorkingDayOn(shift, date),
       },
     };
+  },
+});
+
+/** The first India date the nightly jobs mark absence on; null until HR starts attendance. */
+export const startDate = query({
+  args: {},
+  handler: async (ctx) => {
+    await requireViewer(ctx);
+    return { startsOn: (await readSettings(ctx))?.attendanceStartsOn ?? null };
+  },
+});
+
+/** HR starts attendance from a date (YYYY-MM-DD, India), or stops it with null. */
+export const setStartDate = mutation({
+  args: { startsOn: v.union(v.string(), v.null()) },
+  handler: async (ctx, { startsOn }) => {
+    const viewer = await requireRole(ctx, "hr");
+    if (startsOn !== null) {
+      const ms = parseDateKey(startsOn).getTime();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(startsOn) || Number.isNaN(ms) || toDateKey(ms) !== startsOn) {
+        throw new Error("Give the start date as YYYY-MM-DD.");
+      }
+    }
+    const before = (await readSettings(ctx))?.attendanceStartsOn ?? null;
+    if (before === startsOn) return;
+    await writeSettings(ctx, { attendanceStartsOn: startsOn ?? undefined });
+    await logAudit(ctx, viewer, {
+      action: "attendance.startDate",
+      entityTable: "hrSettings",
+      entityId: "attendanceStartsOn",
+      summary: startsOn ? `Attendance is counted from ${startsOn}` : "Attendance is not counted yet",
+      before: { startsOn: before },
+      after: { startsOn },
+    });
   },
 });
 
@@ -179,6 +216,8 @@ export const forEmployeeMonth = query({
     const byDate = new Map(records.map((r) => [r.date, r]));
     const todayKey = toDateKey(Date.now() + 19_800_000);
     const employee = await staffOne(ctx, employeeId);
+    // Their shift says which days they work; Saturday and Sunday when they left.
+    const shift = employee ? await resolveShift(ctx, employee) : null;
 
     const days = eachDay(start, end).map((date) => {
       const record = byDate.get(date);
@@ -191,7 +230,7 @@ export const forEmployeeMonth = query({
 
       let status = record?.status;
       if (!status) {
-        if (isWeekend(date)) status = "weekend";
+        if (!workingOn(shift, date)) status = "weekend";
         else if (holiday) status = "holiday";
         else if (date <= todayKey && employed) status = "absent";
       }
@@ -232,6 +271,16 @@ export const forEmployeeMonth = query({
 });
 
 type AttendanceStatus = Doc<"hrAttendance">["status"];
+
+/** A working day on this shift; with no shift, Monday to Friday. */
+function workingOn(shift: ShiftLike | null | undefined, date: string) {
+  return shift ? isWorkingDayOn(shift, date) : !isWeekend(date);
+}
+
+/** Each person's shift, for working out their off days. */
+async function shiftsOf(ctx: QueryCtx, people: Doc<"employees">[]) {
+  return new Map(await Promise.all(people.map(async (e) => [e._id, await resolveShift(ctx, e)] as const)));
+}
 
 /**
  * Whether someone should appear on the roster for a given day. Tenure decides,
@@ -276,18 +325,19 @@ export const rosterForDay = query({
     const weekend = isWeekend(date);
     const todayKey = toDateKey(Date.now() + 19_800_000);
 
-    const rows = employees
-      .filter(
-        (e) =>
-          (scope === "all" || scope.includes(e._id)) &&
-          (!args.departmentId || e.departmentId === args.departmentId) &&
-          employedOn(e, date),
-      )
+    const people = employees.filter(
+      (e) =>
+        (scope === "all" || scope.includes(e._id)) &&
+        (!args.departmentId || e.departmentId === args.departmentId) &&
+        employedOn(e, date),
+    );
+    const shiftOf = await shiftsOf(ctx, people);
+    const rows = people
       .map((e) => {
         const record = byEmployee.get(e._id);
         let status: AttendanceStatus | null = record?.status ?? null;
         if (!status) {
-          if (weekend) status = "weekend";
+          if (!workingOn(shiftOf.get(e._id), date)) status = "weekend";
           else if (holiday) status = "holiday";
           else if (date <= todayKey) status = "absent";
         }
@@ -385,15 +435,16 @@ export const rangeMatrix = query({
       isFuture: date > todayKey,
     }));
 
-    const rows = employees
-      .filter(
-        (e) =>
-          (scope === "all" || scope.includes(e._id)) &&
-          (!args.employeeId || e._id === args.employeeId) &&
-          (!args.departmentId || e.departmentId === args.departmentId) &&
-          // Show anyone employed on at least one day of the range.
-          dates.some((d) => employedOn(e, d)),
-      )
+    const people = employees.filter(
+      (e) =>
+        (scope === "all" || scope.includes(e._id)) &&
+        (!args.employeeId || e._id === args.employeeId) &&
+        (!args.departmentId || e.departmentId === args.departmentId) &&
+        // Show anyone employed on at least one day of the range.
+        dates.some((d) => employedOn(e, d)),
+    );
+    const shiftOf = await shiftsOf(ctx, people);
+    const rows = people
       .sort((a, b) => nameOf(a.user).localeCompare(nameOf(b.user)))
       .map((e) => {
         const cells = dates.map((date) => {
@@ -401,7 +452,7 @@ export const rangeMatrix = query({
           const employed = employedOn(e, date);
           let status: AttendanceStatus | null = record?.status ?? null;
           if (!status) {
-            if (isWeekend(date)) status = "weekend";
+            if (!workingOn(shiftOf.get(e._id), date)) status = "weekend";
             else if (holidayByDate.has(date)) status = "holiday";
             else if (date <= todayKey && employed) status = "absent";
           }
@@ -489,6 +540,7 @@ export const dayRoster = query({
         e.status !== "terminated" &&
         (scope === "all" || scope.includes(e._id)),
     );
+    const shiftOf = await shiftsOf(ctx, employees);
 
     return employees
       .map((e) => {
@@ -498,7 +550,7 @@ export const dayRoster = query({
           name: nameOf(e.user),
           designation: e.user.designation ?? "",
           avatarUrl: e.user.avatarUrl ?? null,
-          status: record?.status ?? (isWeekend(date) ? "weekend" : "absent"),
+          status: record?.status ?? (workingOn(shiftOf.get(e._id), date) ? "absent" : "weekend"),
           checkInAt: record?.checkInAt ?? null,
           checkOutAt: record?.checkOutAt ?? null,
           workedMinutes: record?.workedMinutes ?? null,

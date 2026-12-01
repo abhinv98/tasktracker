@@ -2,18 +2,24 @@ import { v } from "convex/values";
 import { mutation, query, MutationCtx, QueryCtx } from "./_generated/server";
 import { Doc, Id } from "./_generated/dataModel";
 import {
+  canViewEmployee,
   diffFields,
+  displayPerson,
   logAudit,
   nameOf,
+  readSettings,
   requireRole,
   requireViewer,
   staffLine,
   staffOne,
   visibleEmployeeIds,
+  writeSettings,
   type StaffRow,
+  type Viewer,
 } from "./lib/hrms";
 import { atLeast, firstStage, leaveDecision } from "./lib/hrmsRole";
-import { eachDay, isWeekend, toDateKey } from "./lib/hrDates";
+import { eachDay, indiaDate, isWeekend } from "./lib/hrDates";
+import { isWorkingDayOn, resolveShift } from "./hrShifts";
 import { halfDayValidator } from "./lib/hrValidators";
 import { hrRecipients, notify, notifyMany } from "./lib/hrNotify";
 
@@ -41,11 +47,11 @@ function round2(n: number) {
  * current year defaults to this month.
  */
 export function accruedToDate(quota: number, year: number, month?: number) {
-  const now = new Date();
-  const currentYear = now.getUTCFullYear();
+  const today = indiaDate();
+  const currentYear = Number(today.slice(0, 4));
   const m =
     month ??
-    (year < currentYear ? 12 : year > currentYear ? 0 : now.getUTCMonth() + 1);
+    (year < currentYear ? 12 : year > currentYear ? 0 : Number(today.slice(5, 7)));
   return Math.min(quota, round2((quota * m) / 12));
 }
 
@@ -208,7 +214,7 @@ export const myBalances = query({
   args: { year: v.optional(v.number()) },
   handler: async (ctx, args) => {
     const viewer = await requireViewer(ctx);
-    const year = args.year ?? new Date().getUTCFullYear();
+    const year = args.year ?? Number(indiaDate().slice(0, 4));
 
     const types = (await ctx.db.query("hrLeaveTypes").collect()).filter(
       (t) => t.active,
@@ -298,7 +304,7 @@ async function holidaysBetween(ctx: Ctx, start: string, end: string) {
   );
 }
 
-/** Dates in the range that count as leave: not weekends, not holidays. */
+/** Dates in the range that count as leave: the person's working days, not holidays. */
 async function leaveDates(
   ctx: Ctx,
   start: string,
@@ -317,11 +323,16 @@ async function leaveDates(
         holidays.set(holiday.date, holiday.name);
     }
   }
+  // Working days come from the person's shift (the HR record is read only for
+  // it); Saturday and Sunday are off only when there is no person to ask.
+  const employee = employeeId ? await ctx.db.get(employeeId) : null;
+  const shift = employee ? await resolveShift(ctx, employee) : null;
+  const working = (d: string) => (shift ? isWorkingDayOn(shift, d) : !isWeekend(d));
   const dates = eachDay(start, end).filter(
-    (d) => !isWeekend(d) && !holidays.has(d),
+    (d) => working(d) && !holidays.has(d),
   );
   const skipped = eachDay(start, end)
-    .filter((d) => holidays.has(d) && !isWeekend(d))
+    .filter((d) => holidays.has(d) && working(d))
     .map((d) => ({ date: d, name: holidays.get(d)! }));
   return { dates, holidays: skipped };
 }
@@ -492,6 +503,8 @@ async function computeRequest(
 
   if (args.endDate < args.startDate)
     errors.push("The end date cannot be before the start date.");
+  else if (args.startDate.slice(0, 4) !== args.endDate.slice(0, 4))
+    errors.push("Leave cannot run into a new year. Make one request up to 31 December and another from 1 January.");
   const { dates, holidays } = await leaveDates(
     ctx,
     args.startDate,
@@ -549,7 +562,7 @@ async function computeRequest(
       `${pendingDays} day${pendingDays === 1 ? "" : "s"} already pending would take this below zero.`,
     );
   }
-  if (args.startDate < toDateKey(Date.now() + 19_800_000))
+  if (args.startDate < indiaDate())
     warnings.push("This starts in the past.");
   if (holidays.length > 0) {
     warnings.push(
@@ -615,6 +628,7 @@ export const myRequests = query({
       .withIndex("by_employee", (q) => q.eq("employeeId", viewer._id))
       .order("desc")
       .collect();
+    // No viewer: nobody undoes a decision on their own request from here.
     return await decorateRequests(ctx, requests);
   },
 });
@@ -638,26 +652,17 @@ export const teamRequests = query({
       requests = requests.filter((r) => r.status === args.status);
     }
     const isHR = atLeast(viewer.role, "hr");
-    return (await decorateRequests(ctx, requests, { conflicts: true })).map((r) => {
-      const forwardedByMe =
-        r.status === "pending" &&
-        r.stage === "hr" &&
-        r.managerApprovedBy === viewer._id &&
-        !!r.managerApprovedAt &&
-        Date.now() - r.managerApprovedAt < UNDO_WINDOW_MS;
-      return {
-        ...r,
-        // HR settles a request at any step; the manager only while it is with them.
-        myTurn: r.status === "pending" && (isHR || r.stage !== "hr"),
-        canUndo: r.canUndo || forwardedByMe,
-      };
-    });
+    return (await decorateRequests(ctx, requests, { conflicts: true, viewer })).map((r) => ({
+      ...r,
+      // HR settles a request at any step; the manager only while it is with them.
+      myTurn: r.status === "pending" && (isHR || r.stage !== "hr"),
+    }));
   },
 });
 
 /** How many approvals leave needs: 2 is the reporting manager then HR, 1 is the manager alone. */
 async function approvalSteps(ctx: Ctx): Promise<1 | 2> {
-  return (await ctx.db.query("hrSettings").first())?.leaveApprovalSteps === 1 ? 1 : 2;
+  return (await readSettings(ctx))?.leaveApprovalSteps === 1 ? 1 : 2;
 }
 
 export const approval = query({
@@ -674,9 +679,7 @@ export const setApprovalSteps = mutation({
     const viewer = await requireRole(ctx, "hr");
     const before = await approvalSteps(ctx);
     if (before === steps) return;
-    const row = await ctx.db.query("hrSettings").first();
-    if (row) await ctx.db.patch(row._id, { leaveApprovalSteps: steps });
-    else await ctx.db.insert("hrSettings", { leaveApprovalSteps: steps });
+    await writeSettings(ctx, { leaveApprovalSteps: steps });
     await logAudit(ctx, viewer, {
       action: "leave.approvalSteps",
       entityTable: "hrSettings",
@@ -688,27 +691,49 @@ export const setApprovalSteps = mutation({
   },
 });
 
-/** Is this person on approved leave on `date`? */
+/** Is this person away on approved full-day leave on `date`? A half day is not away. */
 async function onLeave(ctx: Ctx, employeeId: Id<"employees">, date: string) {
   const requests = await ctx.db
     .query("hrLeaveRequests")
     .withIndex("by_employee", (q) => q.eq("employeeId", employeeId))
     .collect();
-  return requests.some((r) => r.status === "approved" && r.startDate <= date && date <= r.endDate);
+  return requests.some((r) => r.status === "approved" && !r.halfDay && r.startDate <= date && date <= r.endDate);
+}
+
+/**
+ * What `viewer` may undo on this request now, within 15 minutes: the manager
+ * their own forward while it waits with HR, the approver or HR a decision.
+ * undoDecision and the Undo flag both ask here.
+ */
+function undoRule(
+  r: Doc<"hrLeaveRequests">,
+  viewer: Pick<Viewer, "_id" | "role">,
+  now: number,
+): { undo: "forward" | "decision" } | { error: string } {
+  const late = "The undo window has passed. Ask HR to adjust it.";
+  if (r.status === "pending" && r.stage === "hr" && r.managerApprovedBy === viewer._id) {
+    return r.managerApprovedAt && now - r.managerApprovedAt <= UNDO_WINDOW_MS ? { undo: "forward" } : { error: late };
+  }
+  if (r.status !== "approved" && r.status !== "rejected") return { error: "Only a decided request can be undone." };
+  if (r.approverId !== viewer._id && !atLeast(viewer.role, "hr")) return { error: "Only the approver or HR can undo this." };
+  if (!r.decidedAt || now - r.decidedAt > UNDO_WINDOW_MS) return { error: late };
+  return { undo: "decision" };
 }
 
 async function decorateRequests(
   ctx: QueryCtx,
   requests: Doc<"hrLeaveRequests">[],
-  options: { conflicts?: boolean } = {},
+  // canUndo is for this viewer; without one it is false.
+  options: { conflicts?: boolean; viewer?: Viewer } = {},
 ) {
   const line = await staffLine(ctx);
   const staff = new Map(line.map((e) => [e._id, e]));
+  const now = Date.now();
   return await Promise.all(
     requests.map(async (r) => {
       const employee = staff.get(r.employeeId) ?? null;
+      const person = await displayPerson(ctx, staff, r.employeeId);
       const type = await ctx.db.get(r.leaveTypeId);
-      const approver = r.approverId ? (staff.get(r.approverId) ?? null) : null;
       // Conflicts only matter while a decision is still open.
       const conflicts =
         options.conflicts && employee && r.status === "pending"
@@ -723,18 +748,15 @@ async function decorateRequests(
           : [];
       return {
         ...r,
-        employeeName: fullName(employee),
-        employeeAvatar: employee?.user.avatarUrl ?? null,
+        employeeName: person.name,
+        employeeAvatar: person.avatarUrl,
         leaveTypeName: type?.name ?? "Leave",
         leaveTypeCode: type?.code ?? "",
-        approverName: approver ? fullName(approver) : null,
+        approverName: r.approverId ? (await displayPerson(ctx, staff, r.approverId)).name : null,
         // Legacy rows without a stage read as waiting for the manager.
         stage: r.stage ?? ("manager" as const),
-        managerApprovedName: r.managerApprovedBy ? fullName(staff.get(r.managerApprovedBy)) : null,
-        canUndo:
-          (r.status === "approved" || r.status === "rejected") &&
-          !!r.decidedAt &&
-          Date.now() - r.decidedAt < UNDO_WINDOW_MS,
+        managerApprovedName: r.managerApprovedBy ? (await displayPerson(ctx, staff, r.managerApprovedBy)).name : null,
+        canUndo: !!options.viewer && "undo" in undoRule(r, options.viewer, now),
         conflicts,
       };
     }),
@@ -760,7 +782,7 @@ export const apply = mutation({
     // With the reporting manager first; straight to HR when there is none or
     // they are on leave today, so a request never waits on someone away.
     const managerAway = viewer.managerId
-      ? await onLeave(ctx, viewer.managerId, toDateKey(Date.now() + 19_800_000))
+      ? await onLeave(ctx, viewer.managerId, indiaDate())
       : false;
     const stage = firstStage(!!viewer.managerId, managerAway);
     const id = await ctx.db.insert("hrLeaveRequests", {
@@ -849,7 +871,9 @@ export const decide = mutation({
         employeeId: request.employeeId,
         summary: `Approved ${fullName(employee)}'s ${type?.name ?? "leave"} (${dates}) as reporting manager; it is with HR now`,
       });
-      await notifyMany(ctx, await hrRecipients(ctx), {
+      // A requester who is HR hears below as the requester, not as an approver.
+      const hr = (await hrRecipients(ctx)).filter((id) => id !== request.employeeId);
+      await notifyMany(ctx, hr, {
         actorId: viewer._id,
         kind: "leave.requested",
         title: `${fullName(employee)}'s ${type?.name ?? "leave"} needs HR approval`,
@@ -931,10 +955,9 @@ export const undoDecision = mutation({
     const viewer = await requireViewer(ctx);
     const request = await ctx.db.get(args.requestId);
     if (!request) throw new Error("Request not found.");
-    if (request.status === "pending" && request.stage === "hr" && request.managerApprovedBy === viewer._id) {
-      if (!request.managerApprovedAt || Date.now() - request.managerApprovedAt > UNDO_WINDOW_MS) {
-        throw new Error("The undo window has passed. Ask HR to adjust it.");
-      }
+    const rule = undoRule(request, viewer, Date.now());
+    if ("error" in rule) throw new Error(rule.error);
+    if (rule.undo === "forward") {
       await ctx.db.patch(args.requestId, {
         stage: "manager",
         managerApprovedBy: undefined,
@@ -948,17 +971,17 @@ export const undoDecision = mutation({
         employeeId: request.employeeId,
         summary: "Took back the reporting manager's approval before HR decided",
       });
+      const type = await ctx.db.get(request.leaveTypeId);
+      const dates =
+        request.startDate === request.endDate ? request.startDate : `${request.startDate} – ${request.endDate}`;
+      await notify(ctx, {
+        recipientId: request.employeeId,
+        actorId: viewer._id,
+        kind: "leave.decided",
+        title: `Your ${type?.name ?? "leave"} for ${dates} is back with your reporting manager`,
+        href: LEAVES_HREF,
+      });
       return;
-    }
-    if (request.status !== "approved" && request.status !== "rejected") {
-      throw new Error("Only a decided request can be undone.");
-    }
-    const mine = request.approverId === viewer._id;
-    if (!mine && !atLeast(viewer.role, "hr")) {
-      throw new Error("Only the approver or HR can undo this.");
-    }
-    if (!request.decidedAt || Date.now() - request.decidedAt > UNDO_WINDOW_MS) {
-      throw new Error("The undo window has passed. Ask HR to adjust it.");
     }
 
     const leaveType = await ctx.db.get(request.leaveTypeId);
@@ -1057,8 +1080,8 @@ export const cancel = mutation({
 export const upcoming = query({
   args: {},
   handler: async (ctx) => {
-    await requireViewer(ctx);
-    const today = toDateKey(Date.now() + 19_800_000);
+    const viewer = await requireViewer(ctx);
+    const today = indiaDate();
     const requests = await ctx.db
       .query("hrLeaveRequests")
       .withIndex("by_status", (q) => q.eq("status", "approved"))
@@ -1068,7 +1091,14 @@ export const upcoming = query({
       .filter((r) => r.endDate >= today)
       .sort((a, b) => a.startDate.localeCompare(b.startDate))
       .slice(0, 8);
-    return await decorateRequests(ctx, soon);
+    // Why someone is off is for them, their reporting manager and HR only.
+    return await Promise.all(
+      (await decorateRequests(ctx, soon, { viewer })).map(async (r) =>
+        (await canViewEmployee(ctx, viewer, r.employeeId))
+          ? r
+          : { ...r, reason: "", decisionNote: undefined, managerNote: undefined },
+      ),
+    );
   },
 });
 
@@ -1163,15 +1193,14 @@ async function decorateCredits(ctx: QueryCtx, rows: Doc<"hrLeaveCredits">[]) {
   const staff = new Map((await staffLine(ctx)).map((e) => [e._id, e]));
   return await Promise.all(
     rows.map(async (c) => {
-      const employee = staff.get(c.employeeId) ?? null;
+      const person = await displayPerson(ctx, staff, c.employeeId);
       const type = await ctx.db.get(c.leaveTypeId);
-      const granter = c.grantedBy ? (staff.get(c.grantedBy) ?? null) : null;
       return {
         ...c,
-        employeeName: fullName(employee),
-        employeeAvatar: employee?.user.avatarUrl ?? null,
+        employeeName: person.name,
+        employeeAvatar: person.avatarUrl,
         leaveTypeName: type?.name ?? "Leave",
-        grantedByName: granter ? fullName(granter) : null,
+        grantedByName: c.grantedBy ? (await displayPerson(ctx, staff, c.grantedBy)).name : null,
       };
     }),
   );
@@ -1181,7 +1210,7 @@ export const myCredits = query({
   args: { year: v.optional(v.number()) },
   handler: async (ctx, args) => {
     const viewer = await requireViewer(ctx);
-    const year = args.year ?? new Date().getUTCFullYear();
+    const year = args.year ?? Number(indiaDate().slice(0, 4));
     const rows = await ctx.db
       .query("hrLeaveCredits")
       .withIndex("by_employee_year", (q) =>
@@ -1200,6 +1229,8 @@ export const pendingCredits = query({
     const viewer = await requireViewer(ctx);
     if (!atLeast(viewer.role, "manager")) return [];
     const scope = await visibleEmployeeIds(ctx, viewer);
+    // Only people still on staff: a claim from someone who left cannot be decided.
+    const onStaff = new Set((await staffLine(ctx)).map((e) => e._id));
     const rows = (
       await ctx.db
         .query("hrLeaveCredits")
@@ -1208,6 +1239,7 @@ export const pendingCredits = query({
     ).filter(
       (c) =>
         c.employeeId !== viewer._id &&
+        onStaff.has(c.employeeId) &&
         (scope === "all" || scope.includes(c.employeeId)),
     );
     rows.sort((a, b) => a.createdAt - b.createdAt);
@@ -1237,7 +1269,7 @@ export const requestCredit = mutation({
         "Credits come in half-day steps, up to two days per request.",
       );
     }
-    if (args.workedOn > toDateKey(Date.now() + 19_800_000)) {
+    if (args.workedOn > indiaDate()) {
       throw new Error("You can only claim a day you have already worked.");
     }
     const reason = args.reason.trim();
@@ -1350,7 +1382,7 @@ export const listHolidays = query({
   args: { year: v.optional(v.number()) },
   handler: async (ctx, args) => {
     await requireViewer(ctx);
-    const year = args.year ?? new Date().getUTCFullYear();
+    const year = args.year ?? Number(indiaDate().slice(0, 4));
     return (
       await ctx.db
         .query("hrHolidays")
@@ -1410,7 +1442,7 @@ export const myHolidayElections = query({
   args: { year: v.optional(v.number()) },
   handler: async (ctx, args) => {
     const viewer = await requireViewer(ctx);
-    const year = args.year ?? new Date().getUTCFullYear();
+    const year = args.year ?? Number(indiaDate().slice(0, 4));
     const [holidays, elections] = await Promise.all([
       ctx.db
         .query("hrHolidays")
@@ -1424,7 +1456,7 @@ export const myHolidayElections = query({
         .collect(),
     ]);
     const elected = new Set(elections.map((e) => e.holidayId));
-    const today = toDateKey(Date.now() + 19_800_000);
+    const today = indiaDate();
     return {
       year,
       cap: OPTIONAL_HOLIDAY_CAP,
@@ -1448,7 +1480,7 @@ export const electHoliday = mutation({
     if (!holiday) throw new Error("Holiday not found.");
     if (!holiday.optional)
       throw new Error("That holiday applies to everyone already.");
-    if (holiday.date < toDateKey(Date.now() + 19_800_000))
+    if (holiday.date < indiaDate())
       throw new Error("That holiday has passed.");
     const mine = await ctx.db
       .query("hrHolidayElections")
@@ -1483,7 +1515,7 @@ export const unelectHoliday = mutation({
     const viewer = await requireViewer(ctx);
     const holiday = await ctx.db.get(args.holidayId);
     if (!holiday) throw new Error("Holiday not found.");
-    if (holiday.date < toDateKey(Date.now() + 19_800_000))
+    if (holiday.date < indiaDate())
       throw new Error("That holiday has passed.");
     const mine = await ctx.db
       .query("hrHolidayElections")

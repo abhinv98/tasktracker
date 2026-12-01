@@ -1,14 +1,16 @@
 import { v } from "convex/values";
 import { internalMutation, MutationCtx } from "./_generated/server";
 import { Doc, Id } from "./_generated/dataModel";
-import { isWeekend, parseDateKey, toDateKey } from "./lib/hrDates";
-import { joiningDateOf, logAudit, staffLine, type StaffRow } from "./lib/hrms";
+import { indiaDate, isWeekend, parseDateKey } from "./lib/hrDates";
+import { joiningDateOf, logAudit, readSettings, staffLine, type StaffRow } from "./lib/hrms";
 import { notify } from "./lib/hrNotify";
 import { accruedToDate } from "./hrLeaves";
 
 /**
  * The "nobody remembered" attendance events. Both are idempotent: run them
- * twice and the second run finds nothing left to do.
+ * twice and the second run finds nothing left to do. Both do nothing until HR
+ * sets the date attendance starts (hrSettings.attendanceStartsOn), and nothing
+ * for days before it.
  *
  * Suggested crons (IST → UTC):
  *   remindMissingCheckout  19:30 IST = 14:00 UTC, Mon–Sat
@@ -16,11 +18,6 @@ import { accruedToDate } from "./hrLeaves";
  */
 
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
-
-/** Today's calendar date in Asia/Kolkata as YYYY-MM-DD. */
-function istDateKey(ms = Date.now()) {
-  return toDateKey(ms + IST_OFFSET_MS);
-}
 
 /** Instant at which the given IST calendar day began. */
 function istDayStart(key: string) {
@@ -58,7 +55,11 @@ async function notifiedSince(
 export const autoMarkAbsent = internalMutation({
   args: { date: v.optional(v.string()) },
   handler: async (ctx, args) => {
-    const date = args.date ?? istDateKey();
+    const date = args.date ?? indiaDate();
+    const startsOn = (await readSettings(ctx))?.attendanceStartsOn;
+    if (!startsOn || date < startsOn) {
+      return { date, marked: 0, skipped: "attendance has not started" };
+    }
     const year = Number(date.slice(0, 4));
     const weekday = parseDateKey(date).getUTCDay();
 
@@ -154,7 +155,9 @@ export const autoMarkAbsent = internalMutation({
 export const remindMissingCheckout = internalMutation({
   args: { date: v.optional(v.string()) },
   handler: async (ctx, args) => {
-    const date = args.date ?? istDateKey();
+    const date = args.date ?? indiaDate();
+    const startsOn = (await readSettings(ctx))?.attendanceStartsOn;
+    if (!startsOn || date < startsOn) return { date, reminded: 0 };
     const since = istDayStart(date);
 
     const rows = await ctx.db
@@ -206,7 +209,7 @@ function activeEmployees(rows: StaffRow[]) {
       e.status !== "resigned" &&
       e.status !== "terminated" &&
       e.employmentType !== "partner" &&
-      joiningDateOf(e) <= new Date().toISOString().slice(0, 10),
+      joiningDateOf(e) <= indiaDate(),
   );
 }
 
@@ -217,9 +220,9 @@ function activeEmployees(rows: StaffRow[]) {
 export const accrueMonthly = internalMutation({
   args: { year: v.optional(v.number()), month: v.optional(v.number()) },
   handler: async (ctx, args) => {
-    const now = new Date();
-    const year = args.year ?? now.getUTCFullYear();
-    const month = args.month ?? now.getUTCMonth() + 1;
+    const today = indiaDate();
+    const year = args.year ?? Number(today.slice(0, 4));
+    const month = args.month ?? Number(today.slice(5, 7));
 
     const types = (await ctx.db.query("hrLeaveTypes").collect()).filter(
       (t) => t.active && t.accrueMonthly,
@@ -279,7 +282,7 @@ export const accrueMonthly = internalMutation({
 export const carryForwardYearEnd = internalMutation({
   args: { year: v.optional(v.number()) },
   handler: async (ctx, args) => {
-    const year = args.year ?? new Date().getUTCFullYear();
+    const year = args.year ?? Number(indiaDate().slice(0, 4));
     const previous = year - 1;
 
     const types = (await ctx.db.query("hrLeaveTypes").collect()).filter(

@@ -229,11 +229,10 @@ function validateShift(input: {
   workingDays: number[];
 }) {
   if (!input.name.trim()) throw new Error("Give the shift a name.");
-  if (
-    !/^\d{2}:\d{2}$/.test(input.startTime) ||
-    !/^\d{2}:\d{2}$/.test(input.endTime)
-  ) {
-    throw new Error("Times must be HH:MM.");
+  // A real time of day, 00:00 to 23:59.
+  const time = /^([01]\d|2[0-3]):[0-5]\d$/;
+  if (!time.test(input.startTime) || !time.test(input.endTime)) {
+    throw new Error("Times must be HH:MM, from 00:00 to 23:59.");
   }
   if (
     input.graceMinutes < 0 ||
@@ -247,6 +246,8 @@ function validateShift(input: {
   }
   if (input.workingDays.length === 0)
     throw new Error("Pick at least one working day.");
+  if (input.workingDays.some((d) => !Number.isInteger(d) || d < 0 || d > 6))
+    throw new Error("Working days run from 0 (Sunday) to 6 (Saturday).");
 }
 
 export const create = mutation({
