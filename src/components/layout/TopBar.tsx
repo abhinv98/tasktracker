@@ -2,6 +2,7 @@
 
 import { useAuthActions } from "@convex-dev/auth/react";
 import { useQuery, useMutation } from "convex/react";
+import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState, useEffect, useRef } from "react";
 import { Bell, Menu, X, Search, Square } from "lucide-react";
@@ -10,6 +11,7 @@ import { Doc } from "@/convex/_generated/dataModel";
 import { Badge } from "@/components/ui";
 import { formatMinutes } from "@/components/ui/TaskTimeSection";
 import { getDisplayRole } from "@/lib/roles";
+import { atLeast, hrmsRoleOf } from "@/convex/lib/hrmsRole";
 
 interface TopBarProps {
   user: Doc<"users">;
@@ -54,6 +56,9 @@ const PATH_TO_TITLE: Record<string, string> = {
   "/history": "History",
   "/my-brands": "My Brands",
   "/reports": "Reports",
+  "/hrms": "HRMS",
+  "/hrms/me": "My HR",
+  "/hrms/people": "People",
 };
 
 function getPageTitle(pathname: string): string {
@@ -94,6 +99,14 @@ export function TopBar({ user, onMenuToggle, onSearchClick }: TopBarProps) {
   const roleVariant =
     role === "admin" ? "admin" : "employee";
   const pageTitle = getPageTitle(pathname);
+  // HR and super admins work in both places: one switch takes them across.
+  const hrmsRole = hrmsRoleOf(user, false);
+  const switchTo =
+    hrmsRole && atLeast(hrmsRole, "hr")
+      ? pathname.startsWith("/hrms")
+        ? { href: "/dashboard", label: "Workspace" }
+        : { href: "/hrms", label: "HRMS" }
+      : null;
   const notifications = notificationsData?.notifications ?? [];
 
   function formatTimeAgo(ts: number) {
@@ -135,6 +148,14 @@ export function TopBar({ user, onMenuToggle, onSearchClick }: TopBarProps) {
       </div>
 
       <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
+        {switchTo && (
+          <Link
+            href={switchTo.href}
+            className="inline-flex items-center h-control px-3 rounded-control text-[13px] font-medium border border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors whitespace-nowrap"
+          >
+            Go to {switchTo.label}
+          </Link>
+        )}
         <RunningTimerPill />
         {/* Notifications */}
         <div className="relative" ref={panelRef}>

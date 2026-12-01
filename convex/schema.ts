@@ -1586,4 +1586,30 @@ export default defineSchema({
     byId: v.id("users"),
     at: v.number(),
   }).index("by_room", ["roomId"]),
+
+  // ─── HRMS ─────────────────────────────────────
+  /** The HR side of a person: one row per staff account. Work access stays on
+   *  `users`; HR facts live here, so they never ride along with a user record
+   *  sent to the browser. Who someone is in HRMS is worked out, not stored
+   *  (lib/hrmsRole). The row is made when HRMS is first opened (hrms.enter). */
+  employees: defineTable({
+    userId: v.id("users"),
+    /** Reports to. Leave and other approvals go up this line. */
+    managerId: v.optional(v.id("employees")),
+  })
+    .index("by_user", ["userId"])
+    .index("by_manager", ["managerId"]),
+  /** Who changed what in HRMS (lib/hrms logAudit). Same shape as the HRMS app's auditLog. */
+  hrAuditLog: defineTable({
+    actorId: v.optional(v.id("employees")),
+    actorName: v.string(),
+    action: v.string(), // "employee.manager", later "leave.approve", "salary.set" …
+    entityTable: v.string(),
+    entityId: v.string(),
+    employeeId: v.optional(v.id("employees")),
+    summary: v.string(),
+    before: v.optional(v.any()),
+    after: v.optional(v.any()),
+    createdAt: v.number(),
+  }),
 });

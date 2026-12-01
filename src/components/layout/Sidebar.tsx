@@ -41,12 +41,14 @@ import {
   Wallet,
   ArrowLeft,
   Users2,
+  IdCard,
   type LucideIcon,
 } from "lucide-react";
 import { Doc } from "@/convex/_generated/dataModel";
 import { getDisplayRole } from "@/lib/roles";
 import { canAccessPettyCash } from "@/lib/pettyCash";
 import { RECRUIT_SECTIONS, inSection } from "@/lib/recruitNav";
+import { atLeast, hrmsRoleOf } from "@/convex/lib/hrmsRole";
 
 interface SidebarProps {
   user: Doc<"users">;
@@ -92,6 +94,8 @@ const ROUTE_ICONS: Record<string, LucideIcon> = {
   "/petty-cash": Wallet,
   "/meetings": AudioLines,
   "/calendar": CalendarDays,
+  "/hrms/me": IdCard,
+  "/hrms/people": Users,
 };
 
 interface NavCategory {
@@ -106,6 +110,10 @@ interface NavCategory {
     recruitOnly?: boolean;
     /** Inside recruitment: HR and super admins only, not delegates. */
     recruitFullOnly?: boolean;
+    /** Staff with an HR side (not freelancers or reviewers). */
+    hrmsOnly?: boolean;
+    /** Inside HRMS: HR and super admins only. */
+    hrmsFullOnly?: boolean;
     /** Is this the current place? For an item that stands for several pages (its tabs). */
     active?: (path: string) => boolean;
     /** Active on its own address only, not on the pages beneath it. */
@@ -157,6 +165,7 @@ const ADMIN_NAV: NavCategory[] = [
     items: [
       { href: "/notebook", label: "My Notebook" },
       { href: "/my-requests", label: "My Requests" },
+      { href: "/hrms/me", label: "My HR", hrmsOnly: true },
     ],
   },
   {
@@ -199,6 +208,7 @@ const HR_NAV: NavCategory[] = [
       { href: "/notebook", label: "My Notebook" },
       { href: "/calendar", label: "Calendar" },
       { href: "/meetings", label: "Meetings" },
+      { href: "/hrms/me", label: "My HR", hrmsOnly: true },
     ],
   },
   {
@@ -241,7 +251,10 @@ const EMPLOYEE_NAV: NavCategory[] = [
   },
   {
     category: "Personal",
-    items: [{ href: "/my-requests", label: "My Requests" }],
+    items: [
+      { href: "/my-requests", label: "My Requests" },
+      { href: "/hrms/me", label: "My HR", hrmsOnly: true },
+    ],
   },
   {
     category: "Account",
@@ -277,6 +290,17 @@ const RECRUITMENT_NAV: NavCategory[] = [
   },
 ];
 
+/** HRMS is a workspace of its own too, with the same way out at the top. */
+const HRMS_NAV: NavCategory[] = [
+  {
+    category: "HRMS",
+    items: [
+      { href: "/hrms/me", label: "My HR" },
+      { href: "/hrms/people", label: "People", hrmsFullOnly: true },
+    ],
+  },
+];
+
 const isCurrent = (item: NavCategory["items"][number], path: string) =>
   item.active ? item.active(path) : path === item.href || (!item.exact && path.startsWith(item.href + "/"));
 
@@ -297,10 +321,18 @@ export function Sidebar({ user, open, onClose }: SidebarProps) {
   // (recruitJobs) sees those positions only. The backend checks the same.
   const recruitFull = user.isHR === true || user.isSuperAdmin === true;
   const canRecruit = recruitFull || !!user.recruitJobs?.length;
+  // Whether they report to anyone or lead anyone does not change the menu, so
+  // the account alone answers it here. The backend works out the full role.
+  const hrmsRole = hrmsRoleOf(user, false);
+  const hrmsFull = !!hrmsRole && atLeast(hrmsRole, "hr");
+  const inHrms = pathname.startsWith("/hrms") && !!hrmsRole;
+  const inArea = (inRecruitment && canRecruit) || inHrms;
   // Oversight lives as a tab inside Work Log (no standalone nav item).
   const baseNav: NavCategory[] =
     inRecruitment && canRecruit
       ? RECRUITMENT_NAV
+      : inHrms
+        ? HRMS_NAV
       : user.isReviewer === true
         ? REVIEWER_NAV
         : user.isHR === true ? HR_NAV : role === "admin" ? ADMIN_NAV : EMPLOYEE_NAV;
@@ -312,7 +344,9 @@ export function Sidebar({ user, open, onClose }: SidebarProps) {
           (!i.superAdminOnly || user.isSuperAdmin === true) &&
           (!i.pettyCashOnly || canAccessPettyCash(user)) &&
           (!i.recruitOnly || canRecruit) &&
-          (!i.recruitFullOnly || recruitFull)
+          (!i.recruitFullOnly || recruitFull) &&
+          (!i.hrmsOnly || !!hrmsRole) &&
+          (!i.hrmsFullOnly || hrmsFull)
       ),
     }))
     .filter((cat) => cat.items.length > 0);
@@ -367,7 +401,7 @@ export function Sidebar({ user, open, onClose }: SidebarProps) {
         {/* Nav with categories */}
         <nav className="flex flex-1 flex-col py-1 overflow-y-auto px-2.5">
           {/* Leaving the workspace has to be the first thing you see. */}
-          {inRecruitment && canRecruit && (
+          {inArea && (
             <Link
               href="/dashboard"
               onClick={onClose}

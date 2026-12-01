@@ -43,6 +43,12 @@ export default function DashboardLayout({
     setSidebarOpen(false);
   }, [pathname]);
 
+  // Which side they were last on, so a super admin signing in again lands
+  // there (src/app/page.tsx).
+  useEffect(() => {
+    localStorage.setItem("area", pathname.startsWith("/hrms") ? "hrms" : "work");
+  }, [pathname]);
+
   // Track in-app navigation so back buttons know whether history holds one of
   // our pages (forward navs increment, back/forward traversals decrement,
   // full page load resets).
