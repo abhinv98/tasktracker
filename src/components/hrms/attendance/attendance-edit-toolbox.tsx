@@ -100,6 +100,8 @@ function EditForm({
   const [saving, setSaving] = useState(false);
 
   const hasTimes = status === "present" || status === "half_day";
+  // HH:MM compares as text; the server refuses the same (upsertManual).
+  const outBeforeIn = hasTimes && !!checkIn && !!checkOut && checkOut <= checkIn;
 
   async function save() {
     setSaving(true);
@@ -147,7 +149,7 @@ function EditForm({
           <div className="grid grid-cols-2 gap-2">
             <div className="space-y-1">
               <Label htmlFor={`in-${date}`} className="text-xs">
-                In
+                In (IST)
               </Label>
               <Input
                 id={`in-${date}`}
@@ -158,16 +160,22 @@ function EditForm({
             </div>
             <div className="space-y-1">
               <Label htmlFor={`out-${date}`} className="text-xs">
-                Out
+                Out (IST)
               </Label>
               <Input
                 id={`out-${date}`}
                 type="time"
                 value={checkOut}
                 onChange={(e) => setCheckOut(e.target.value)}
+                aria-invalid={outBeforeIn || undefined}
               />
             </div>
           </div>
+        )}
+        {outBeforeIn && (
+          <p className="text-xs text-danger-ink" role="alert">
+            Check-out must be after check-in.
+          </p>
         )}
         <div className="space-y-1">
           <Label htmlFor={`note-${date}`} className="text-xs">
@@ -185,7 +193,7 @@ function EditForm({
         <Button variant="ghost" size="sm" onClick={close}>
           Cancel
         </Button>
-        <Button size="sm" onClick={save} disabled={saving}>
+        <Button size="sm" onClick={save} disabled={saving || outBeforeIn}>
           {saving && <Loader2 className="animate-spin" aria-hidden />}
           Save
         </Button>

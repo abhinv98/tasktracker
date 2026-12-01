@@ -268,8 +268,10 @@ export function CompOff() {
           <Field
             label="Days"
             type="number"
+            // What requestCredit takes: half-day steps, up to two days.
             min="0.5"
-            max="1"
+            max="2"
+            step="0.5"
             value={days}
             onChange={setDays}
             required

@@ -115,16 +115,18 @@ export function tenureLabel(from: string, to: string): string {
   return rest === 0 ? `${years}y` : `${years}y ${rest}m`;
 }
 
-/** Build a timestamp for `HH:MM` on a given day, in the viewer's local zone. */
+/**
+ * The instant of `HH:MM` India time on a given day. HRMS times are India's
+ * whatever zone the laptop is in, as the server counts days and lateness.
+ */
 export function timeOnDate(key: string, hhmm: string): number | undefined {
   if (!hhmm) return undefined;
-  const ms = new Date(`${key}T${hhmm}:00`).getTime();
+  const ms = Date.parse(`${key}T${hhmm}:00+05:30`);
   return Number.isFinite(ms) ? ms : undefined;
 }
 
-/** Inverse of `timeOnDate`, for pre-filling a `<input type="time">`. */
+/** Inverse of `timeOnDate`: India `HH:MM`, for pre-filling a `<input type="time">`. */
 export function toTimeInput(ms: number | null | undefined): string {
   if (!ms) return "";
-  const d = new Date(ms);
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return new Date(ms + 19_800_000).toISOString().slice(11, 16);
 }

@@ -654,11 +654,23 @@ export const teamRequests = query({
       requests = requests.filter((r) => r.status === args.status);
     }
     const isHR = atLeast(viewer.role, "hr");
-    return (await decorateRequests(ctx, requests, { conflicts: true, viewer })).map((r) => ({
-      ...r,
-      // HR settles a request at any step; the manager only while it is with them.
-      myTurn: r.status === "pending" && (isHR || r.stage !== "hr"),
-    }));
+    const managerOf = new Map((await staffLine(ctx)).map((e) => [e._id, e.managerId]));
+    return (await decorateRequests(ctx, requests, { conflicts: true, viewer })).map((r) => {
+      const pending = r.status === "pending";
+      const managerId = managerOf.get(r.employeeId);
+      const viewerIsManager = managerId === viewer._id;
+      return {
+        ...r,
+        // The viewer is this person's reporting manager now: their yes tells
+        // HR and the super admins (decide).
+        viewerIsManager,
+        // HR settles a request at any step; the manager only while it is with them.
+        canDecide: pending && (isHR || r.stage !== "hr"),
+        // Waiting for this viewer: with HR, HR's; with the reporting manager,
+        // theirs, or HR's when the person has nobody to report to.
+        myTurn: pending && (r.stage === "hr" ? isHR : viewerIsManager || (isHR && !managerId)),
+      };
+    });
   },
 });
 
@@ -828,6 +840,11 @@ export const apply = mutation({
   },
 });
 
+/** HR and the super admins, less the person asking and whoever acted. */
+async function hrOthers(ctx: MutationCtx, request: Doc<"hrLeaveRequests">, actorId: Id<"employees">) {
+  return (await hrRecipients(ctx)).filter((id) => id !== request.employeeId && id !== actorId);
+}
+
 export const decide = mutation({
   args: {
     requestId: v.id("hrLeaveRequests"),
@@ -944,11 +961,12 @@ export const decide = mutation({
       href: LEAVES_HREF,
     });
     // A reporting manager's approval settles it in one click; HR and the
-    // super admins are told, so they know who is off.
-    if (args.approve && !atLeast(viewer.role, "hr")) {
+    // super admins are told, so they know who is off. That holds whatever the
+    // manager's own role: a super admin or HR person can manage people too.
+    if (args.approve && employee?.managerId === viewer._id) {
       await notifyMany(
         ctx,
-        (await hrRecipients(ctx)).filter((id) => id !== request.employeeId),
+        await hrOthers(ctx, request, viewer._id),
         {
           actorId: viewer._id,
           kind: "leave.approved_by_manager",
@@ -1039,6 +1057,21 @@ export const undoDecision = mutation({
       title: `The decision on your ${leaveType?.name ?? "leave"} request was reopened`,
       href: LEAVES_HREF,
     });
+    // HR and the super admins were told about a reporting manager's approval
+    // (decide); tell them it was taken back. The line is read as it is now:
+    // the undo window is 15 minutes, so it is the line the approval went up.
+    const employee = await staffOne(ctx, request.employeeId);
+    if (wasApproved && request.approverId && employee?.managerId === request.approverId) {
+      const span =
+        request.startDate === request.endDate ? request.startDate : `${request.startDate} – ${request.endDate}`;
+      await notifyMany(ctx, await hrOthers(ctx, request, viewer._id), {
+        actorId: viewer._id,
+        kind: "leave.approval_taken_back",
+        title: `${fullName(viewer)} took back the approval of ${fullName(employee)}'s ${leaveType?.name ?? "leave"}`,
+        body: `${span} · it is waiting for a decision again`,
+        href: APPROVALS_HREF,
+      });
+    }
   },
 });
 

@@ -449,22 +449,21 @@ function TeamRequests({
 
   async function handleDecide(request: TeamRow, approve: boolean) {
     setBusy(request._id);
-    // A reporting manager's yes is not the end when leave needs two steps:
-    // the request stays pending and moves to HR.
-    const goesToHR =
-      approve && !isHR && request.stage === "manager" && approval?.steps !== 1;
+    // A reporting manager's yes (not HR's) is final with one step and goes on
+    // to HR with two. Until the setting has loaded, say only that it is approved.
+    const managersYes = approve && !isHR && request.stage === "manager";
+    const message = !approve
+      ? "Leave rejected."
+      : managersYes && approval === undefined
+        ? "Approved."
+        : managersYes && approval?.steps === 2
+          ? "Sent to HR for the final approval."
+          : request.viewerIsManager
+            ? "Leave approved. HR and the super admins have been told."
+            : "Leave approved.";
     try {
       await decide({ requestId: request._id, approve });
-      toastUndo(
-        goesToHR
-          ? "Sent to HR for the final approval."
-          : approve
-            ? isHR
-              ? "Leave approved."
-              : "Leave approved. HR and the super admins have been told."
-            : "Leave rejected.",
-        () => undo({ requestId: request._id }),
-      );
+      toastUndo(message, () => undo({ requestId: request._id }));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Action failed.");
     } finally {
@@ -538,7 +537,7 @@ function TeamRequests({
                     <Button
                       size="sm"
                       variant="outline"
-                      disabled={!request.myTurn || busy === request._id}
+                      disabled={!request.canDecide || busy === request._id}
                       onClick={() => handleDecide(request, false)}
                     >
                       <X className="size-4" />
@@ -546,7 +545,7 @@ function TeamRequests({
                     </Button>
                     <Button
                       size="sm"
-                      disabled={!request.myTurn || busy === request._id}
+                      disabled={!request.canDecide || busy === request._id}
                       onClick={() => handleDecide(request, true)}
                     >
                       {busy === request._id ? (
@@ -557,7 +556,7 @@ function TeamRequests({
                       Approve
                     </Button>
                   </div>
-                  {!request.myTurn && (
+                  {!request.canDecide && (
                     <p className="text-xs text-muted-foreground">
                       HR decides this now.
                     </p>

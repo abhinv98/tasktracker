@@ -39,11 +39,14 @@ export function WeekMatrix({
   end,
   departmentId,
   canEdit,
+  ownId,
 }: {
   start: string;
   end: string;
   departmentId: Id<"hrDepartments"> | "";
   canEdit: boolean;
+  /** The viewer's own row, which they may not edit; null when they may. */
+  ownId: Id<"employees"> | null;
 }) {
   const data = useQuery(api.hrAttendance.rangeMatrix, {
     start,
@@ -115,7 +118,7 @@ export function WeekMatrix({
                         cell={cell}
                         day={data.days[i]}
                         row={row}
-                        canEdit={canEdit}
+                        canEdit={canEdit && row.employeeId !== ownId}
                       />
                     </TableCell>
                   ))}

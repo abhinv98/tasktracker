@@ -574,6 +574,9 @@ export const upsertManual = mutation({
   handler: async (ctx, args) => {
     const viewer = await requireRole(ctx, "hr");
     refuseOwn(viewer, args.employeeId, "attendance");
+    if (args.checkInAt && args.checkOutAt && args.checkOutAt <= args.checkInAt) {
+      throw new Error("Check-out must be after check-in.");
+    }
     const employee = await staffOne(ctx, args.employeeId);
     if (!employee) throw new Error("Employee not found.");
     const shift = await resolveShift(ctx, employee);

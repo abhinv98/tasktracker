@@ -33,10 +33,13 @@ export function DayRoster({
   date,
   departmentId,
   canEdit,
+  ownId,
 }: {
   date: string;
   departmentId: Id<"hrDepartments"> | "";
   canEdit: boolean;
+  /** The viewer's own row, which they may not edit; null when they may. */
+  ownId: Id<"employees"> | null;
 }) {
   const data = useQuery(api.hrAttendance.rosterForDay, {
     date,
@@ -167,7 +170,7 @@ export function DayRoster({
                       {row.departmentName ?? "-"}
                     </TableCell>
                     <TableCell>
-                      {canEdit && !data.isFuture ? (
+                      {canEdit && !data.isFuture && row.employeeId !== ownId ? (
                         <AttendanceEditToolbox
                           employeeId={row.employeeId}
                           employeeName={row.name}

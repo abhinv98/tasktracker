@@ -9,6 +9,7 @@ import {
   perform,
   SelectField,
 } from "@/components/hrms/workflows/shared";
+import { timeOnDate } from "@/lib/hrms/dates";
 import { formatDate, formatTime, titleCase, todayKey } from "@/lib/hrms/format";
 import { toastUndo } from "@/lib/hrms/toast-undo";
 import { useIntentParam } from "@/lib/hrms/url-state";
@@ -104,12 +105,8 @@ export function RegularizationPanel({ canDecide }: { canDecide: boolean }) {
                 request({
                   date,
                   requestedStatus: status,
-                  requestedCheckInAt: checkIn
-                    ? Date.parse(`${date}T${checkIn}:00+05:30`)
-                    : undefined,
-                  requestedCheckOutAt: checkOut
-                    ? Date.parse(`${date}T${checkOut}:00+05:30`)
-                    : undefined,
+                  requestedCheckInAt: timeOnDate(date, checkIn),
+                  requestedCheckOutAt: timeOnDate(date, checkOut),
                   reason,
                 }),
               "Correction requested.",

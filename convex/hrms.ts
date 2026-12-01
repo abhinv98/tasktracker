@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
-import { logAudit, nameOf, requireRole, staffLine, whoIs, type StaffRow } from "./lib/hrms";
+import { logAudit, nameOf, refuseOwn, requireRole, staffLine, whoIs, type StaffRow } from "./lib/hrms";
 import { atLeast, closesLoop, hrmsRoleOf, maySetManager } from "./lib/hrmsRole";
 
 // HRMS inside the task tracker: people and who they report to. Every function
@@ -81,7 +81,8 @@ export const people = query({
           managerId: e.managerId ?? null,
           reports: reports.get(e._id) ?? 0,
           suggestedManagerId: !e.managerId && mine?.size === 1 ? [...mine][0] : null,
-          canEdit: maySetManager(who.role, user),
+          // HR does not pick their own reporting manager: a super admin does.
+          canEdit: maySetManager(who.role, user) && (who.role === "admin" || e._id !== who.employee?._id),
         };
       })
       .sort((a, b) => a.name.localeCompare(b.name));
@@ -96,6 +97,7 @@ export const setManager = mutation({
     const line = await staffLine(ctx);
     const employee = line.find((e) => e._id === employeeId);
     if (!employee) throw new Error("This person is no longer in the list. Refresh the page.");
+    refuseOwn(viewer, employeeId, "reporting manager");
     if (!maySetManager(viewer.role, employee.user)) {
       throw new Error("Only a super admin can change who a super admin reports to.");
     }

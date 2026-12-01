@@ -19,11 +19,15 @@ export function formatDayMonth(monthDay: string) {
   );
 }
 
+/** HRMS times are India's, whatever zone the laptop is in (dates.ts timeOnDate). */
+const INDIA_TZ = "Asia/Kolkata";
+
 export function formatTime(ms: number | null | undefined) {
   if (!ms) return "-";
   return new Date(ms).toLocaleTimeString("en-IN", {
     hour: "numeric",
     minute: "2-digit",
+    timeZone: INDIA_TZ,
   });
 }
 
@@ -34,6 +38,7 @@ export function formatDateTime(ms: number | null | undefined) {
     month: "short",
     hour: "numeric",
     minute: "2-digit",
+    timeZone: INDIA_TZ,
   });
 }
 
@@ -45,7 +50,7 @@ export function formatRelative(ms: number) {
   if (Math.abs(hours) < 24) return `${hours}h ago`;
   const days = Math.round(hours / 24);
   if (Math.abs(days) < 30) return `${days}d ago`;
-  return formatDate(new Date(ms).toISOString().slice(0, 10));
+  return formatDate(new Date(ms + 19_800_000).toISOString().slice(0, 10));
 }
 
 export function formatCurrency(amount: number, currency = "INR") {

@@ -326,10 +326,9 @@ function LeaveTypesPanel() {
 }
 
 function HolidaysPanel() {
-  const year = new Date().getUTCFullYear();
-  const holidays = useQuery(api.hrLeaves.listHolidays, { year });
+  // This India year and the next, so next year's calendar can be set up in December.
+  const year = Number(todayKey().slice(0, 4));
   const add = useMutation(api.hrLeaves.addHoliday);
-  const remove = useMutation(api.hrLeaves.removeHoliday);
 
   const [name, setName] = useState("");
   const [date, setDate] = useState(todayKey());
@@ -354,65 +353,14 @@ function HolidaysPanel() {
     <div className="grid gap-6 lg:grid-cols-3">
       <Card className="lg:col-span-2">
         <CardHeader>
-          <CardTitle className="text-base">Holiday calendar {year}</CardTitle>
+          <CardTitle className="text-base">Holiday calendar</CardTitle>
           <CardDescription>
             Holidays are excluded from absence marking on the attendance grid.
           </CardDescription>
         </CardHeader>
-        <CardContent className="px-0">
-          {holidays === undefined ? (
-            <Skeleton className="mx-6 h-40" />
-          ) : holidays.length === 0 ? (
-            <p className="py-8 text-center text-sm text-muted-foreground">
-              No holidays set for {year} yet.
-            </p>
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Holiday</TableHead>
-                  <TableHead>Date</TableHead>
-                  <TableHead>Type</TableHead>
-                  <TableHead />
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {holidays.map((holiday) => (
-                  <TableRow key={holiday._id}>
-                    <TableCell className="font-medium">
-                      {holiday.name}
-                    </TableCell>
-                    <TableCell className="text-sm">
-                      {formatDate(holiday.date)}
-                    </TableCell>
-                    <TableCell className="text-sm text-muted-foreground">
-                      {holiday.optional ? "Optional" : "Public"}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        onClick={async () => {
-                          try {
-                            await remove({ holidayId: holiday._id });
-                            toast.success("Holiday removed.");
-                          } catch (error) {
-                            toast.error(
-                              error instanceof Error
-                                ? error.message
-                                : "Remove failed.",
-                            );
-                          }
-                        }}
-                      >
-                        <Trash2 className="size-4" />
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
+        <CardContent className="space-y-6 px-0">
+          <HolidayYear year={year} />
+          <HolidayYear year={year + 1} />
         </CardContent>
       </Card>
 
@@ -437,6 +385,9 @@ function HolidaysPanel() {
               <Input
                 id="hdate"
                 type="date"
+                // Only the two years listed alongside, so a holiday never lands out of sight.
+                min={`${year}-01-01`}
+                max={`${year + 1}-12-31`}
                 value={date}
                 onChange={(e) => setDate(e.target.value)}
                 required
@@ -464,5 +415,62 @@ function HolidaysPanel() {
         </CardContent>
       </Card>
     </div>
+  );
+}
+
+/** One year's holidays, with a way to remove each. */
+function HolidayYear({ year }: { year: number }) {
+  const holidays = useQuery(api.hrLeaves.listHolidays, { year });
+  const remove = useMutation(api.hrLeaves.removeHoliday);
+  return (
+    <section>
+      <h3 className="px-6 pb-2 text-sm font-medium">{year}</h3>
+      {holidays === undefined ? (
+        <Skeleton className="mx-6 h-24" />
+      ) : holidays.length === 0 ? (
+        <p className="px-6 text-sm text-muted-foreground">
+          No holidays set for {year} yet.
+        </p>
+      ) : (
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Holiday</TableHead>
+              <TableHead>Date</TableHead>
+              <TableHead>Type</TableHead>
+              <TableHead />
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {holidays.map((holiday) => (
+              <TableRow key={holiday._id}>
+                <TableCell className="font-medium">{holiday.name}</TableCell>
+                <TableCell className="text-sm">
+                  {formatDate(holiday.date)}
+                </TableCell>
+                <TableCell className="text-sm text-muted-foreground">
+                  {holiday.optional ? "Optional" : "Public"}
+                </TableCell>
+                <TableCell className="text-right">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label={`Remove ${holiday.name}`}
+                    onClick={() =>
+                      void perform(
+                        () => remove({ holidayId: holiday._id }),
+                        "Holiday removed.",
+                      )
+                    }
+                  >
+                    <Trash2 className="size-4" />
+                  </Button>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      )}
+    </section>
   );
 }

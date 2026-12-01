@@ -63,6 +63,7 @@ export function Field({
   required = false,
   min,
   max,
+  step,
 }: {
   label: string;
   value: string;
@@ -71,6 +72,7 @@ export function Field({
   required?: boolean;
   min?: string | number;
   max?: string | number;
+  step?: string | number;
 }) {
   return (
     <Label className="grid gap-2 text-sm">
@@ -82,6 +84,7 @@ export function Field({
         required={required}
         min={min}
         max={max}
+        step={step}
       />
     </Label>
   );

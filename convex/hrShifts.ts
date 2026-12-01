@@ -5,6 +5,7 @@ import {
   diffFields,
   logAudit,
   nameOf,
+  refuseOwn,
   requireRole,
   requireViewer,
   staffLine,
@@ -367,6 +368,9 @@ export const assign = mutation({
   args: { employeeId: v.id("employees"), shiftId: v.optional(v.id("hrShifts")) },
   handler: async (ctx, args) => {
     const viewer = await requireRole(ctx, "hr");
+    // A shift decides lateness, half days and which days count: HR's own is
+    // set by another HR person or a super admin.
+    refuseOwn(viewer, args.employeeId, "shift");
     const employee = await staffOne(ctx, args.employeeId);
     if (!employee) throw new Error("Employee not found.");
     const shift = args.shiftId ? await ctx.db.get(args.shiftId) : null;

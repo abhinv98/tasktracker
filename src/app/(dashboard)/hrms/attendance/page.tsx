@@ -42,6 +42,9 @@ export default function AttendancePage() {
   const me = viewer?.employeeId ?? null;
   const canSeeTeam = role === "manager" || role === "hr" || role === "admin";
   const canEdit = role === "hr" || role === "admin";
+  // HR's own row is another HR person's or a super admin's to edit (the
+  // server refuses it); a super admin may edit their own.
+  const ownId = role === "admin" ? null : me;
   const scope: Scope = canSeeTeam ? scopePref : "me";
 
   const week = weekRange(date);
@@ -69,7 +72,12 @@ export default function AttendancePage() {
       );
   } else if (view === "day") {
     content = (
-      <DayRoster date={date} departmentId={departmentId} canEdit={canEdit} />
+      <DayRoster
+        date={date}
+        departmentId={departmentId}
+        canEdit={canEdit}
+        ownId={ownId}
+      />
     );
   } else if (view === "week") {
     content = (
@@ -78,6 +86,7 @@ export default function AttendancePage() {
         end={week.end}
         departmentId={departmentId}
         canEdit={canEdit}
+        ownId={ownId}
       />
     );
   } else {
