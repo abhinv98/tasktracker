@@ -473,7 +473,7 @@ export const afterBooking = internalAction({
               summary: `Interview: ${c.to.name} for ${c.position.name}`,
               description: [c.invite.round, "Booked by the candidate from the Ecultify booking page."].filter(Boolean).join("\n"),
               attendees: [{ email: c.to.email, displayName: c.to.name }],
-              conferenceData: { createRequest: { requestId: `${inviteId}-${start}`, conferenceSolutionKey: { type: "hangoutsMeet" } } },
+              conferenceData: { createRequest: { requestId: `${inviteId}-${start}-${Date.now()}`, conferenceSolutionKey: { type: "hangoutsMeet" } } },
             },
           });
       if (got.status === "ok") {
@@ -661,9 +661,17 @@ export const _scheduled = internalQuery({
     const interviewerId = ctx.db.normalizeId("users", text(row.fields, "interviewer"));
     const interviewer = interviewerId ? await ctx.db.get(interviewerId) : null;
     const booking = await ctx.db.query("bookingInvites").withIndex("by_interview", (q) => q.eq("interviewId", id)).first();
+    const eventBy = booking ? booking.interviewerId : ctx.db.normalizeId("users", text(row.fields, "calEventBy"));
+    const eventId = booking ? (booking.eventId ?? "") : text(row.fields, "calEventId");
     return {
       // A booking tells its own candidate (afterBooking).
       booked: !!booking,
+      bookingId: booking?._id ?? null,
+      /** Their own link to pick a time, where they booked this one. */
+      link: booking && process.env.SITE_URL ? `${process.env.SITE_URL}/book/${booking.token}` : "",
+      /** Its event on Google Calendar, and whose calendar it is on. */
+      eventId,
+      eventBy: eventBy ?? null,
       status: text(row.fields, "status"),
       date: text(row.fields, "date"),
       time: text(row.fields, "time"),
@@ -680,13 +688,17 @@ export const _scheduled = internalQuery({
   },
 });
 
-/** Marks what the candidate is about to be told, so two runs at once send one email. `fresh` is false when they were told just this already. */
+/**
+ * Marks what the candidate is about to be told, so two runs at once send one email. `fresh` is false when
+ * they were told just this already, or when the interview is no longer in the state the email is about
+ * (`planned`: still on, or still off), as when a cancel is undone within the second.
+ */
 export const _claim = internalMutation({
-  args: { id: v.id("hrRecords"), key: v.string() },
-  handler: async (ctx, { id, key }) => {
+  args: { id: v.id("hrRecords"), key: v.string(), planned: v.boolean() },
+  handler: async (ctx, { id, key, planned }) => {
     const row = await ctx.db.get(id);
     const was = row ? text(row.fields, "candidateTold") : "";
-    if (!row || was === key) return { fresh: false, was };
+    if (!row || was === key || (text(row.fields, "status") === "Planned") !== planned) return { fresh: false, was };
     await ctx.db.patch(id, { fields: { ...row.fields, candidateTold: key } });
     return { fresh: true, was };
   },
@@ -704,10 +716,119 @@ export const _told = internalMutation({
 
 const OFF = "off";
 
+/** Someone's Google connection, sealed, if it may still change events. Read when it is needed, never passed along. */
+export const _sealedOf = internalQuery({
+  args: { userId: v.id("users") },
+  handler: async (ctx, { userId }) => {
+    const calendar = await calendarOf(ctx, userId);
+    return calendar && canWriteCalendar(calendar.scope) ? calendar.refreshTokenEnc : null;
+  },
+});
+
+/**
+ * An interview that is off lets go of what it held. Its Google event, once deleted (`eventId`, and only if
+ * the row still points at that one: it may have been planned afresh meanwhile). And the candidate's booking:
+ * the interview is from then on an ordinary one, which HR can put back on like any other. The link is dead
+ * for a cancelled or deleted interview; for one to be rescheduled it works again, for a fresh 14 days.
+ */
+export const _released = internalMutation({
+  args: { id: v.id("hrRecords"), eventId: v.string(), bookingId: v.union(v.id("bookingInvites"), v.null()), again: v.boolean() },
+  handler: async (ctx, { id, eventId, bookingId, again }) => {
+    const booking = bookingId ? await ctx.db.get(bookingId) : null;
+    const now = Date.now();
+    if (booking?.interviewId === id) {
+      await ctx.db.patch(booking._id, { interviewId: undefined, start: undefined, eventId: undefined, expiresAt: again ? Math.max(booking.expiresAt, now + HORIZON_DAYS * DAY) : now });
+    }
+    const row = await ctx.db.get(id);
+    if (!row || !eventId || text(row.fields, "calEventId") !== eventId) return;
+    const fields = { ...row.fields };
+    delete fields.calEventId;
+    delete fields.calEventBy;
+    await ctx.db.patch(id, { fields });
+  },
+});
+
+type Scheduled = NonNullable<Awaited<ReturnType<typeof scheduledOf>>>;
+const scheduledOf = (ctx: ActionCtx, id: Id<"hrRecords">) => ctx.runQuery(internal.booking._scheduled, { id });
+
+/**
+ * An interview that was planned is off: cancelled, marked rescheduled, or deleted (`gone` is then what
+ * _scheduled read before the row went). Its event leaves the interviewer's Google Calendar, and a candidate
+ * who was told of it (by our email, or by booking it themselves) is emailed that it is off, with a file
+ * that takes it out of their calendar. Only for a day not yet past (an old interview keeps its event, and
+ * nobody is emailed about it); once for a given time. One they booked themselves is let go by its booking
+ * (_released), and when it is to be rescheduled their email carries their link to pick the new time.
+ */
+export const calledOff = internalAction({
+  // ponytail: `gone` is _scheduled's own answer passed back by hrOps.remove, so it is not validated field by field.
+  args: { id: v.id("hrRecords"), by: v.optional(v.id("users")), gone: v.optional(v.any()) },
+  handler: async (ctx, { id, by, gone }): Promise<void> => {
+    const it = (gone as Scheduled | undefined) ?? (await scheduledOf(ctx, id));
+    if (!it || !(gone ? it.status === "Planned" : ["Cancelled", "Rescheduled"].includes(it.status))) return;
+    const moved = !gone && it.status === "Rescheduled";
+
+    if (it.date < istDate(Date.now())) return;
+
+    const secret = process.env.ECHO_LINK_SECRET;
+    const sealed = it.eventId && it.eventBy ? await ctx.runQuery(internal.booking._sealedOf, { userId: it.eventBy }) : null;
+    const refresh = sealed && secret ? await unseal(sealed, secret).catch(() => null) : null;
+    // sendUpdates=none: the candidate hears from our own email below.
+    const deleted = refresh ? (await calendarCall(refresh, `events/${encodeURIComponent(it.eventId)}?sendUpdates=none`, { method: "DELETE" })).status === "ok" : false;
+    await ctx.runMutation(internal.booking._released, { id, eventId: deleted ? it.eventId : "", bookingId: it.bookingId, again: moved });
+
+    const timed = /^\d\d:\d\d$/.test(it.time);
+    const start = timed ? fromIst(it.date, it.time) : NaN;
+    // Told it was on: by booking it, or by our email since it was last called off.
+    const knew = it.booked || (!!it.told && !it.told.startsWith(OFF));
+    if (!knew || !it.to.email || !(start > Date.now())) return;
+    const key = [OFF, it.date, it.time].join(" ");
+    const was = gone ? it.told : await ctx.runMutation(internal.booking._claim, { id, key, planned: false });
+    if (typeof was !== "string" && !was.fresh) return;
+    const position = it.position.name;
+    const when = `${whenIst(start)} (India time)`;
+    const from = process.env.MEET_FROM_EMAIL ?? "meet.bot@ecultify.com";
+    const error = await deliver(ctx, {
+      from,
+      to: it.to,
+      subject: `${moved ? "Interview to be rescheduled" : "Interview cancelled"}: ${whenIst(start)}`,
+      body: [
+        `Hi ${firstName(it.to.name)},`,
+        moved
+          ? `Your interview for ${position}${it.round ? ` (${it.round})` : ""} at Ecultify on ${when} will not take place at that time. ${it.link ? `Please pick a new time here:\n${it.link}` : "We will send you the new time."}`
+          : `Your interview for ${position}${it.round ? ` (${it.round})` : ""} at Ecultify on ${when} has been cancelled.`,
+        "The attached file takes it out of your calendar.",
+        "Regards,\nEcultify Recruitment",
+        FOOTER,
+      ].join("\n\n"),
+      ics: icsInvite({
+        // The same event they were sent: a booking's, or the one HR scheduled.
+        uid: it.bookingId ? `booking-${it.bookingId}@tasktracker.ecultify.com` : `interview-${id}@tasktracker.ecultify.com`,
+        sequence: Math.floor(Date.now() / 1000),
+        when: { start, minutes: 45 },
+        title: `Interview with Ecultify: ${position}`,
+        details: moved ? "To be rescheduled." : "Cancelled.",
+        organizer: { name: "Ecultify Recruitment", email: from },
+        attendee: { name: it.to.name, email: it.to.email },
+        cancelled: true,
+      }),
+      position: it.position,
+      template: moved ? "Interview: to be rescheduled" : "Interview: cancelled",
+    });
+    if (!error) return;
+    await ctx.runMutation(internal.booking._told, {
+      id,
+      ...(typeof was === "string" ? {} : { told: was.was }),
+      ...(by ? { by } : {}),
+      title: `${it.to.name} was not told`,
+      message: `The email saying their interview on ${when} is ${moved ? "being rescheduled" : "cancelled"} did not go (${it.to.email}). Tell them yourself.`,
+    });
+  },
+});
+
 /**
  * The candidate's own email for an interview HR scheduled by hand: when it is, with whom, how to join, and
- * an invite for their calendar; again when its time, interviewer, mode or link changes, and once more when
- * it is cancelled or marked rescheduled, which takes it out of their calendar. Only for a time still ahead:
+ * an invite for their calendar; again when its time, interviewer, mode or link changes (calledOff tells
+ * them when it is cancelled). Only for a time still ahead:
  * an interview written down afterwards emails nobody. Whoever scheduled it is told when the candidate could
  * not be reached (no email on record, no time set, a send that failed) and when an online interview went
  * out with no link to join.
@@ -724,7 +845,7 @@ export const tellCandidate = internalAction({
     const start = timed ? fromIst(it.date, it.time) : NaN;
     const when = `${timed ? whenIst(start) : it.date} (India time)`;
     const from = process.env.MEET_FROM_EMAIL ?? "meet.bot@ecultify.com";
-    const invite = (o: { details: string; location?: string; cancelled?: boolean }) =>
+    const invite = (o: { details: string; location?: string }) =>
       icsInvite({
         uid: `interview-${id}@tasktracker.ecultify.com`,
         sequence: Math.floor(Date.now() / 1000),
@@ -736,31 +857,6 @@ export const tellCandidate = internalAction({
       });
     const letter = (...lines: string[]) => [`Hi ${firstName(it.to.name)},`, ...lines, "Regards,\nEcultify Recruitment", FOOTER].filter(Boolean).join("\n\n");
 
-    // Called off: only someone who was told it was on, and only while it was still ahead.
-    if (["Cancelled", "Rescheduled"].includes(it.status)) {
-      if (!it.told || it.told === OFF || !it.to.email || !(start > Date.now())) return;
-      const { fresh, was } = await ctx.runMutation(internal.booking._claim, { id, key: OFF });
-      if (!fresh) return;
-      const moved = it.status === "Rescheduled";
-      const body = letter(
-        moved
-          ? `Your interview for ${position}${round} at Ecultify on ${when} will not take place at that time. We will send you the new time.`
-          : `Your interview for ${position}${round} at Ecultify on ${when} has been cancelled.`,
-        "The attached file takes it out of your calendar."
-      );
-      const error = await deliver(ctx, {
-        from,
-        to: it.to,
-        subject: `${moved ? "Interview to be rescheduled" : "Interview cancelled"}: ${whenIst(start)}`,
-        body,
-        ics: invite({ details: moved ? "To be rescheduled." : "Cancelled.", cancelled: true }),
-        position: it.position,
-        template: moved ? "Interview: to be rescheduled" : "Interview: cancelled",
-      });
-      if (error) await tell(`${it.to.name} was not told`, `The email saying their interview on ${when} is ${moved ? "being rescheduled" : "cancelled"} did not go (${it.to.email}). Tell them yourself.`, was);
-      return;
-    }
-
     if (it.status !== "Planned") return;
     if (!timed) {
       // A day with no time is not an invitation. Said only for a day still to come: an old interview being written down needs no reminder.
@@ -771,7 +867,7 @@ export const tellCandidate = internalAction({
     if (!it.to.email) {
       return void (await tell(`No invite sent: ${it.to.name} has no email`, `Their interview for ${position} on ${when} could not be emailed to them: there is no email on their application or under Contact. Tell them yourself.`));
     }
-    const { fresh, was } = await ctx.runMutation(internal.booking._claim, { id, key: [it.date, it.time, it.interviewerId, it.mode, it.meetLink].join(" ") });
+    const { fresh, was } = await ctx.runMutation(internal.booking._claim, { id, key: [it.date, it.time, it.interviewerId, it.mode, it.meetLink].join(" "), planned: true });
     if (!fresh) return;
     // In person or by phone there is nothing to join; anything else (Google Meet, a Zoom link under Other) is joined from its link.
     const remote = !["In Person", "Phone"].includes(it.mode);

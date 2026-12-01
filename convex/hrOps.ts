@@ -315,7 +315,7 @@ export const save = mutation({
 
 export const remove = mutation({
   args: { id: v.id("hrRecords") },
-  handler: async (ctx, { id }) => {
+  handler: async (ctx, { id }): Promise<void> => {
     const access = await requireAccess(ctx);
     const { full } = access;
     const row = await ctx.db.get(id);
@@ -344,7 +344,13 @@ export const remove = mutation({
     for (const brief of await ctx.db.query("briefs").withIndex("by_type_brand", (q) => q.eq("briefType", "recruitment")).collect()) {
       if (brief.hiringRoundId === id) await ctx.db.patch(brief._id, { hiringRoundId: undefined });
     }
+    // A planned interview that is deleted is called off like a cancelled one. What that needs is read now: afterwards the row is gone.
+    const off = row.tracker === "interviews" && text(row.fields, "status") === "Planned" ? await ctx.runQuery(internal.booking._scheduled, { id }) : null;
     await ctx.db.delete(id);
+    if (off) {
+      await offNote(ctx, row.fields, access.userId, "was removed");
+      await ctx.scheduler.runAfter(0, internal.booking.calledOff, { id, by: access.userId, gone: off });
+    }
     if (row.tracker === "rounds") await ctx.db.insert("hrRecords", { tracker: `${GONE}rounds`, code: row.code, fields: {}, createdAt: row.createdAt, updatedAt: Date.now() });
   },
 });
@@ -461,6 +467,23 @@ function whenText(date: string, time: string) {
   return time ? `${day}, ${d.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", timeZone: "UTC" })}` : day;
 }
 
+/** The interviewer hears in the app that an interview of theirs still ahead is off, unless they called it off themselves. */
+async function offNote(ctx: MutationCtx, fields: Fields, by: Id<"users">, what: string) {
+  const interviewer = ctx.db.normalizeId("users", text(fields, "interviewer"));
+  if (!interviewer || interviewer === by || !text(fields, "date") || text(fields, "date") < today()) return;
+  const candidateId = ctx.db.normalizeId("hrRecords", text(fields, "candidateId"));
+  const candidate = candidateId ? await ctx.db.get(candidateId) : null;
+  await ctx.db.insert("notifications", {
+    recipientId: interviewer,
+    type: "interview",
+    title: `Interview off: ${candidate ? text(candidate.fields, "name") : "a candidate"}`,
+    message: `Your interview on ${whenText(text(fields, "date"), text(fields, "time"))} ${what}.`,
+    triggeredBy: by,
+    read: false,
+    createdAt: Date.now(),
+  });
+}
+
 /**
  * A planned interview that is new, or whose interviewer, date or time changed,
  * goes to its interviewer: a notification now, and a calendar invite by email.
@@ -476,12 +499,15 @@ export async function tellInterviewer(
   by: Id<"users">,
   invite = true
 ) {
-  // Called off after the candidate was emailed about it: they are told, and it leaves their calendar.
-  if (invite && text(before, "status") === "Planned" && ["Cancelled", "Rescheduled"].includes(text(after, "status")) && text(before, "candidateTold")) {
-    await ctx.scheduler.runAfter(0, internal.booking.tellCandidate, { id, by });
+  // Called off: it leaves the interviewer's Google Calendar, and the candidate who was told of it is told this (booking.calledOff).
+  if (text(before, "status") === "Planned" && ["Cancelled", "Rescheduled"].includes(text(after, "status"))) {
+    await offNote(ctx, before, by, text(after, "status") === "Rescheduled" ? "is to be rescheduled" : "is cancelled");
+    await ctx.scheduler.runAfter(0, internal.booking.calledOff, { id, by });
   }
   if (text(after, "status") !== "Planned" || !text(after, "date")) return;
-  if (["interviewer", "date", "time"].every((key) => text(before, key) === text(after, key))) {
+  // Back on after being called off: it is planned afresh, as a new one is.
+  const revived = ["Cancelled", "Rescheduled"].includes(text(before, "status")) && text(after, "date") >= today();
+  if (!revived && ["interviewer", "date", "time"].every((key) => text(before, key) === text(after, key))) {
     // Only how to join changed (a link typed in, in person now): the candidate is told that.
     if (invite && ["meetLink", "mode"].some((key) => text(before, key) !== text(after, key))) await ctx.scheduler.runAfter(0, internal.booking.tellCandidate, { id, by });
     return;
@@ -587,7 +613,8 @@ export const planInterview = internalAction({
                   description: [it.round, "The candidate's details and resume are in the task tracker, under Calendar."].filter(Boolean).join("\n"),
                   // On the event so they are let straight in; Google sends them nothing: their invite is our own email (booking.tellCandidate).
                   ...(it.candidateEmail ? { attendees: [{ email: it.candidateEmail, displayName: it.candidate }] } : {}),
-                  conferenceData: { createRequest: { requestId: `tt-interview-${id}`, conferenceSolutionKey: { type: "hangoutsMeet" } } },
+                  // A new id each time: Google ignores a request whose id it has seen, and an interview put back on needs a fresh link.
+                  conferenceData: { createRequest: { requestId: `tt-interview-${id}-${Date.now()}`, conferenceSolutionKey: { type: "hangoutsMeet" } } },
                 },
               });
         if (got.status === "ok" && got.data.id) {
