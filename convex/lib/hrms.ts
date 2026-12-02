@@ -111,6 +111,34 @@ export async function requireRole(ctx: Ctx, minimum: HrmsRole): Promise<Viewer> 
   return viewer;
 }
 
+/**
+ * Payroll people: super admins, HR and the accountant (all ride on the admin
+ * role). They see and run pay; nobody else sees anyone's pay but their own.
+ */
+export const mayPayroll = (user: Pick<Doc<"users">, "role" | "isSuperAdmin" | "isHR" | "isAccountant">) =>
+  user.role === "admin" && (user.isSuperAdmin === true || user.isHR === true || user.isAccountant === true);
+
+/** The payroll people on staff, to tell them something needs a decision. */
+export async function payrollPeople(ctx: Ctx) {
+  return (await staffLine(ctx)).filter((e) => mayPayroll(e.user));
+}
+
+export async function requirePayroll(ctx: Ctx): Promise<Viewer> {
+  const viewer = await requireViewer(ctx);
+  if (!mayPayroll(viewer.user)) throw new Error("Not authorized");
+  return viewer;
+}
+
+/**
+ * Nobody decides their own pay: salary, loan, claim or declaration check.
+ * Unlike refuseOwn, a super admin is refused too.
+ */
+export function refuseOwnPay(viewer: Pick<Viewer, "_id">, employeeId: Id<"employees">, what: string) {
+  if (viewer._id === employeeId) {
+    throw new Error(`You cannot ${what}. Ask another payroll person or a super admin.`);
+  }
+}
+
 /** HR and admins see everyone; managers see their reports; everyone sees themselves. */
 export async function canViewEmployee(ctx: Ctx, viewer: Viewer, employeeId: Id<"employees">) {
   if (atLeast(viewer.role, "hr")) return true;

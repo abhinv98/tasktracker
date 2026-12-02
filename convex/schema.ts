@@ -10,6 +10,9 @@ import {
   employmentTypeValidator,
   halfDayValidator,
   leaveStatusValidator,
+  payLineValidator,
+  paySettingsFields,
+  salaryParts,
   workModeValidator,
 } from "./lib/hrValidators";
 
@@ -1868,6 +1871,8 @@ export default defineSchema({
     leaveApprovalSteps: v.optional(v.number()),
     /** First India date (YYYY-MM-DD) the nightly attendance jobs act on. Unset: attendance has not started. */
     attendanceStartsOn: v.optional(v.string()),
+    /** Payroll: organisation, pay day, statutory lines and windows (hrPayroll.settings). */
+    payroll: v.optional(v.object(paySettingsFields)),
   }),
 
   /** "I forgot to check out": an employee's request to fix their own day. */
@@ -1950,4 +1955,205 @@ export default defineSchema({
   })
     .index("by_employee_year", ["employeeId", "year"])
     .index("by_holiday", ["holidayId"]),
+
+  // Payroll, brought across from the HRMS app the same way, then extended:
+  // employer contributions, loans, revisions, templates.
+  hrSalaryStructures: defineTable({
+    employeeId: v.id("employees"),
+    effectiveFrom: v.string(), // YYYY-MM-DD
+    currency: v.string(),
+    ...salaryParts,
+    /** The latest decision. Older rows stay so old payslips still reconcile. */
+    active: v.boolean(),
+  })
+    .index("by_employee", ["employeeId"])
+    .index("by_employee_and_active", ["employeeId", "active"]),
+
+  /** How a CTC is split when nobody types the parts in. */
+  hrSalaryTemplates: defineTable({
+    name: v.string(),
+    basicPercent: v.number(), // of monthly CTC
+    hraPercent: v.number(), // of basic
+    conveyanceCap: v.number(), // a month; the rest goes to special allowance
+    active: v.boolean(),
+  }),
+
+  /** A proposed salary change. A super admin's yes makes it the structure. */
+  hrSalaryRevisions: defineTable({
+    employeeId: v.id("employees"),
+    ...salaryParts,
+    effectiveFrom: v.string(), // YYYY-MM-DD
+    reason: v.string(),
+    status: v.union(
+      v.literal("pending"),
+      v.literal("approved"),
+      v.literal("rejected"),
+      v.literal("cancelled"),
+    ),
+    proposedBy: v.id("employees"),
+    createdAt: v.number(),
+    decidedBy: v.optional(v.id("employees")),
+    decidedAt: v.optional(v.number()),
+    decisionNote: v.optional(v.string()),
+    /** Back pay for months already locked, added to this period as an adjustment. */
+    arrears: v.optional(
+      v.object({ periodKey: v.string(), months: v.number(), amount: v.number() }),
+    ),
+  })
+    .index("by_employee", ["employeeId"])
+    .index("by_status", ["status"]),
+
+  hrPayrollRuns: defineTable({
+    periodKey: v.string(), // YYYY-MM
+    month: v.number(), // 1-12
+    year: v.number(),
+    status: v.union(
+      v.literal("draft"),
+      v.literal("approved"),
+      v.literal("paid"),
+    ),
+    employeeCount: v.number(),
+    totalGross: v.number(),
+    totalDeductions: v.number(),
+    totalNet: v.number(),
+    /** Employer PF and ESI: a cost, not part of anyone's pay. */
+    totalEmployer: v.optional(v.number()),
+    currency: v.string(),
+    createdBy: v.id("employees"),
+    createdAt: v.number(),
+    approvedAt: v.optional(v.number()),
+    paidAt: v.optional(v.number()),
+    /** A draft whose salaries or adjustments changed after it was generated: generate again before approving. */
+    stale: v.optional(v.boolean()),
+  }).index("by_periodKey", ["periodKey"]),
+
+  hrPayslips: defineTable({
+    runId: v.id("hrPayrollRuns"),
+    employeeId: v.id("employees"),
+    periodKey: v.string(),
+    month: v.number(),
+    year: v.number(),
+    /** The pay-day base the month was measured against (settings payDaysBasis). */
+    workingDays: v.number(),
+    paidDays: v.number(),
+    lopDays: v.number(),
+    earnings: v.array(payLineValidator),
+    deductions: v.array(payLineValidator),
+    employerContributions: v.optional(v.array(payLineValidator)),
+    /** Which loan each loan deduction is for, so paying the run can record it. */
+    loans: v.optional(
+      v.array(v.object({ loanId: v.id("hrLoans"), amount: v.number() })),
+    ),
+    notes: v.optional(v.array(v.string())),
+    gross: v.number(),
+    totalDeductions: v.number(),
+    net: v.number(),
+    currency: v.string(),
+  })
+    .index("by_run", ["runId"])
+    .index("by_employee", ["employeeId"])
+    .index("by_employee_and_period", ["employeeId", "periodKey"]),
+
+  /** One-off earnings or deductions folded into a specific month's payslip. */
+  hrPayrollAdjustments: defineTable({
+    employeeId: v.id("employees"),
+    periodKey: v.string(), // YYYY-MM
+    kind: v.union(v.literal("earning"), v.literal("deduction")),
+    label: v.string(), // "Performance bonus", "Arrears"
+    amount: v.number(),
+    note: v.optional(v.string()),
+    createdBy: v.id("employees"),
+    createdAt: v.number(),
+  })
+    .index("by_period", ["periodKey"])
+    .index("by_employee_period", ["employeeId", "periodKey"]),
+
+  /** Expense claims with a receipt; paid out through a payroll run. */
+  hrReimbursements: defineTable({
+    employeeId: v.id("employees"),
+    category: v.string(), // "travel", "meals", "software", "equipment", "other"
+    amount: v.number(),
+    currency: v.string(),
+    spentOn: v.string(), // YYYY-MM-DD
+    description: v.string(),
+    receiptStorageId: v.optional(v.id("_storage")),
+    status: v.union(
+      v.literal("pending"),
+      v.literal("approved"),
+      v.literal("rejected"),
+      v.literal("paid"),
+    ),
+    decidedBy: v.optional(v.id("employees")),
+    decidedAt: v.optional(v.number()),
+    decisionNote: v.optional(v.string()),
+    paidInRunId: v.optional(v.id("hrPayrollRuns")),
+    paidAt: v.optional(v.number()),
+    createdAt: v.number(),
+  })
+    .index("by_employee", ["employeeId", "createdAt"])
+    .index("by_status", ["status"]),
+
+  /** Investment declarations for the financial year, used for TDS. */
+  hrTaxDeclarations: defineTable({
+    employeeId: v.id("employees"),
+    financialYear: v.string(), // "2026-27"
+    regime: v.union(v.literal("old"), v.literal("new")),
+    sections: v.array(
+      v.object({
+        code: v.string(), // "80C", "80D", "HRA" …
+        label: v.string(),
+        declared: v.number(),
+        proofStorageId: v.optional(v.id("_storage")),
+        verified: v.optional(v.boolean()),
+      }),
+    ),
+    status: v.union(
+      v.literal("draft"),
+      v.literal("submitted"),
+      v.literal("verified"),
+    ),
+    submittedAt: v.optional(v.number()),
+    verifiedBy: v.optional(v.id("employees")),
+    verifiedAt: v.optional(v.number()),
+    updatedAt: v.number(),
+  })
+    .index("by_employee_year", ["employeeId", "financialYear"])
+    .index("by_year_status", ["financialYear", "status"]),
+
+  /** A loan or salary advance, recovered from pay month by month. */
+  hrLoans: defineTable({
+    employeeId: v.id("employees"),
+    kind: v.union(v.literal("loan"), v.literal("advance")),
+    principal: v.number(),
+    instalment: v.number(), // a month
+    startPeriod: v.string(), // YYYY-MM, the first run that deducts
+    reason: v.string(),
+    status: v.union(
+      v.literal("pending"),
+      v.literal("active"),
+      v.literal("paused"),
+      v.literal("closed"),
+      v.literal("rejected"),
+    ),
+    requestedBy: v.id("employees"),
+    createdAt: v.number(),
+    decidedBy: v.optional(v.id("employees")),
+    decidedAt: v.optional(v.number()),
+    note: v.optional(v.string()),
+    /** Paid back outside payroll when the loan was closed by hand. */
+    settledAmount: v.optional(v.number()),
+    closedAt: v.optional(v.number()),
+  })
+    .index("by_employee", ["employeeId"])
+    .index("by_status", ["status"]),
+
+  /** What a paid run recovered against a loan. Written when the run is marked paid. */
+  hrLoanRepayments: defineTable({
+    loanId: v.id("hrLoans"),
+    runId: v.id("hrPayrollRuns"),
+    periodKey: v.string(),
+    amount: v.number(),
+  })
+    .index("by_loan", ["loanId"])
+    .index("by_run", ["runId"]),
 });
