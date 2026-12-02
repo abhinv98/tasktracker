@@ -10,7 +10,9 @@ import {
   employmentTypeValidator,
   halfDayValidator,
   leaveStatusValidator,
+  locationModeValidator,
   payLineValidator,
+  pointValidator,
   paySettingsFields,
   salaryParts,
   workModeValidator,
@@ -1646,6 +1648,8 @@ export default defineSchema({
     exitReason: v.optional(v.string()),
     internshipStart: v.optional(v.string()), // YYYY-MM-DD
     internshipEnd: v.optional(v.string()), // YYYY-MM-DD
+    /** When they agreed to their location being kept at check-in and check-out (hrAttendance.agreeLocation). */
+    locationConsentAt: v.optional(v.number()),
   })
     .index("by_user", ["userId"])
     .index("by_manager", ["managerId"])
@@ -1794,21 +1798,45 @@ export default defineSchema({
     ),
     note: v.optional(v.string()),
     source: v.union(v.literal("web"), v.literal("manual")),
-    // Soft signals captured at check-in; never used to block.
     ip: v.optional(v.string()),
-    geo: v.optional(
-      v.object({
-        lat: v.number(),
-        lng: v.number(),
-        accuracy: v.optional(v.number()),
-      }),
-    ),
+    // Where they were at check-in and at check-out, only at those two moments,
+    // never a trail. Who sees what: hrAttendance placeFor. The office, distance
+    // and inside are worked out when the location mode is not off (lib/hrGeo).
+    geo: v.optional(pointValidator),
+    officeId: v.optional(v.id("hrOffices")),
+    distanceMeters: v.optional(v.number()),
+    inside: v.optional(v.boolean()),
+    /** Checked in by the phone app on its own, not by a tap. */
+    auto: v.optional(v.boolean()),
+    checkOutGeo: v.optional(pointValidator),
+    checkOutOfficeId: v.optional(v.id("hrOffices")),
+    checkOutDistanceMeters: v.optional(v.number()),
+    checkOutInside: v.optional(v.boolean()),
+    checkOutAuto: v.optional(v.boolean()),
     mode: v.optional(workModeValidator),
     lateMinutes: v.optional(v.number()),
     overtimeMinutes: v.optional(v.number()),
   })
     .index("by_employee_and_date", ["employeeId", "date"])
     .index("by_date", ["date"]),
+
+  /** Places people check in at (hrOffices). Switched off rather than deleted, so old rows keep their office. */
+  hrOffices: defineTable({
+    name: v.string(),
+    lat: v.number(),
+    lng: v.number(),
+    radiusMeters: v.number(),
+    active: v.boolean(),
+  }),
+
+  /** The one phone someone checks in from, when HR turns that on (hrSettings.oneDevice). */
+  hrDevices: defineTable({
+    employeeId: v.id("employees"),
+    deviceId: v.string(),
+    label: v.optional(v.string()),
+    registeredAt: v.number(),
+    lastUsedAt: v.number(),
+  }).index("by_employee", ["employeeId"]),
 
   hrHolidays: defineTable({
     name: v.string(),
@@ -1875,6 +1903,12 @@ export default defineSchema({
     attendanceStartsOn: v.optional(v.string()),
     /** Payroll: organisation, pay day, statutory lines and windows (hrPayroll.settings). */
     payroll: v.optional(v.object(paySettingsFields)),
+    /** Location at check-in and check-out. Unset: off. */
+    locationMode: v.optional(locationModeValidator),
+    /** The worst phone accuracy accepted in required mode. Unset: 150 m. */
+    maxAccuracyMeters: v.optional(v.number()),
+    /** Each person checks in from one registered phone (hrDevices). */
+    oneDevice: v.optional(v.boolean()),
   }),
 
   /** "I forgot to check out": an employee's request to fix their own day. */

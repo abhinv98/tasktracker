@@ -447,9 +447,9 @@ export const undoDecision = mutation({
         await ctx.db.delete(row._id);
       } else if (row && req.previous) {
         const p = req.previous;
-        await ctx.db.replace(row._id, {
-          employeeId: row.employeeId,
-          date: row.date,
+        // Put back only what approval changed (undefined clears a field). The
+        // rest of the row, its leave and where they checked in, stays.
+        await ctx.db.patch(row._id, {
           status: p.status as Doc<"hrAttendance">["status"],
           checkInAt: p.checkInAt,
           checkOutAt: p.checkOutAt,
@@ -458,12 +458,6 @@ export const undoDecision = mutation({
           overtimeMinutes: p.overtimeMinutes,
           note: p.note,
           source: (p.source as Doc<"hrAttendance">["source"]) ?? "web",
-          ip: row.ip,
-          geo: row.geo,
-          mode: row.mode,
-          // Approval never touched the leave on this day; keep it.
-          leaveRequestId: row.leaveRequestId,
-          beforeLeave: row.beforeLeave,
         });
       }
     }

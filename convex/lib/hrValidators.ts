@@ -6,6 +6,15 @@ export const workModeValidator = v.union(
   v.literal("remote"),
   v.literal("hybrid"),
 );
+/** A phone's position at check-in or check-out. `mocked`: the phone says a mock location app is on. */
+export const pointValidator = v.object({
+  lat: v.number(),
+  lng: v.number(),
+  accuracy: v.optional(v.number()),
+  mocked: v.optional(v.boolean()),
+});
+/** off: as before location checks. record: the place is kept, never blocks. required: an office check-in must be inside an office. */
+export const locationModeValidator = v.union(v.literal("off"), v.literal("record"), v.literal("required"));
 export const halfDayValidator = v.union(
   v.literal("first_half"),
   v.literal("second_half"),

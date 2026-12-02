@@ -6,6 +6,11 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
+import {
+  LocationSettings,
+  OfficesPanel,
+  PhonesPanel,
+} from "@/components/hrms/settings/attendance-location";
 import { DepartmentsPanel } from "@/components/hrms/settings/departments-panel";
 import { LeaveRules } from "@/components/hrms/settings/leave-rules";
 import { ShiftSettings } from "@/components/hrms/settings/shift-settings";
@@ -36,7 +41,7 @@ import { formatDate, todayKey } from "@/lib/hrms/format";
 import { api } from "@/convex/_generated/api";
 import { atLeast } from "@/convex/lib/hrmsRole";
 
-/** HRMS settings: leave, holidays, shifts and departments. HR and super admins only; the server refuses everyone else too. */
+/** HRMS settings: leave, holidays, shifts, attendance and departments. HR and super admins only; the server refuses everyone else too. */
 export default function HrmsSettingsPage() {
   const me = useQuery(api.hrms.me);
   const router = useRouter();
@@ -53,6 +58,7 @@ export default function HrmsSettingsPage() {
           <TabsTrigger value="leave">Leave</TabsTrigger>
           <TabsTrigger value="holidays">Holidays</TabsTrigger>
           <TabsTrigger value="shifts">Shifts</TabsTrigger>
+          <TabsTrigger value="attendance">Attendance</TabsTrigger>
           <TabsTrigger value="departments">Departments</TabsTrigger>
         </TabsList>
         <TabsContent value="leave" className="mt-6">
@@ -64,8 +70,13 @@ export default function HrmsSettingsPage() {
           <HolidaysPanel />
         </TabsContent>
         <TabsContent value="shifts" className="mt-6">
-          <AttendanceStart />
           <ShiftSettings />
+        </TabsContent>
+        <TabsContent value="attendance" className="mt-6">
+          <AttendanceStart />
+          <LocationSettings />
+          <OfficesPanel />
+          <PhonesPanel />
         </TabsContent>
         <TabsContent value="departments" className="mt-6">
           <DepartmentsPanel />

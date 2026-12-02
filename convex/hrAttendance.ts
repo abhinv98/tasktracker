@@ -1,6 +1,6 @@
 import { v } from "convex/values";
-import { mutation, query, type QueryCtx } from "./_generated/server";
-import { Doc } from "./_generated/dataModel";
+import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { Doc, Id } from "./_generated/dataModel";
 import {
   diffFields,
   joiningDateOf,
@@ -14,12 +14,16 @@ import {
   staffOne,
   visibleEmployeeIds,
   writeSettings,
+  type Viewer,
 } from "./lib/hrms";
 import { atLeast } from "./lib/hrmsRole";
 import {
   attendanceStatusValidator,
+  locationModeValidator,
+  pointValidator,
   workModeValidator,
 } from "./lib/hrValidators";
+import { DEFAULT_MAX_ACCURACY, locationVerdict, type Point } from "./lib/hrGeo";
 import { eachDay, isWeekend, monthRange, parseDateKey, toDateKey } from "./lib/hrDates";
 import {
   ensureDefaultShift,
@@ -29,12 +33,6 @@ import {
   resolveShift,
   type ShiftLike,
 } from "./hrShifts";
-
-const geoValidator = v.object({
-  lat: v.number(),
-  lng: v.number(),
-  accuracy: v.optional(v.number()),
-});
 
 /** Today's record for the signed-in employee, plus the shift it is measured against. */
 export const today = query({
@@ -51,7 +49,7 @@ export const today = query({
     const shift = await resolveShift(ctx, viewer);
     return {
       date,
-      record,
+      record: record ? withPlace(viewer, record, await officeNames(ctx)) : null,
       shift: {
         name: shift.name,
         startTime: shift.startTime,
@@ -100,10 +98,206 @@ export const setStartDate = mutation({
   },
 });
 
+/** Where check-in and check-out stand for the caller: HR's settings, their own agreement and their phone. */
+export const locationSettings = query({
+  args: {},
+  handler: async (ctx) => {
+    const viewer = await requireViewer(ctx);
+    const settings = await readSettings(ctx);
+    const device = await ctx.db
+      .query("hrDevices")
+      .withIndex("by_employee", (q) => q.eq("employeeId", viewer._id))
+      .first();
+    return {
+      mode: settings?.locationMode ?? "off",
+      maxAccuracyMeters: settings?.maxAccuracyMeters ?? DEFAULT_MAX_ACCURACY,
+      oneDevice: settings?.oneDevice ?? false,
+      agreedAt: viewer.locationConsentAt ?? null,
+      device: device
+        ? {
+            deviceId: device.deviceId,
+            label: device.label ?? null,
+            registeredAt: device.registeredAt,
+            lastUsedAt: device.lastUsedAt,
+          }
+        : null,
+    };
+  },
+});
+
+/** HR sets the location mode, the worst accuracy accepted and one phone per person. Leave a field out to keep it. */
+export const setLocationSettings = mutation({
+  args: {
+    mode: v.optional(locationModeValidator),
+    maxAccuracyMeters: v.optional(v.number()),
+    oneDevice: v.optional(v.boolean()),
+  },
+  handler: async (ctx, args) => {
+    const viewer = await requireRole(ctx, "hr");
+    if (args.maxAccuracyMeters !== undefined && !(args.maxAccuracyMeters >= 10 && args.maxAccuracyMeters <= 1000)) {
+      throw new Error("Max accuracy must be between 10 and 1000 metres.");
+    }
+    const settings = await readSettings(ctx);
+    const { before, after, changed } = diffFields(
+      {
+        locationMode: settings?.locationMode ?? "off",
+        maxAccuracyMeters: settings?.maxAccuracyMeters ?? DEFAULT_MAX_ACCURACY,
+        oneDevice: settings?.oneDevice ?? false,
+      },
+      { locationMode: args.mode, maxAccuracyMeters: args.maxAccuracyMeters, oneDevice: args.oneDevice },
+    );
+    if (changed.length === 0) return;
+    await writeSettings(ctx, after);
+    const said = [
+      after.locationMode && `location ${after.locationMode}`,
+      after.maxAccuracyMeters !== undefined && `max accuracy ${after.maxAccuracyMeters} m`,
+      after.oneDevice !== undefined && `one phone per person ${after.oneDevice ? "on" : "off"}`,
+    ].filter(Boolean);
+    await logAudit(ctx, viewer, {
+      action: "attendance.location",
+      entityTable: "hrSettings",
+      entityId: "location",
+      summary: `Check-in settings: ${said.join(", ")}`,
+      before,
+      after,
+    });
+  },
+});
+
+/** The caller agrees to their location being kept at check-in and check-out. */
+export const agreeLocation = mutation({
+  args: {},
+  handler: async (ctx) => {
+    const viewer = await requireViewer(ctx);
+    if (!viewer.locationConsentAt) await ctx.db.patch(viewer._id, { locationConsentAt: Date.now() });
+  },
+});
+
+/** Who has a registered phone and when it was last used. HR and above. */
+export const devices = query({
+  args: {},
+  handler: async (ctx) => {
+    await requireRole(ctx, "hr");
+    const staff = new Map((await staffLine(ctx)).map((e) => [e._id, e]));
+    return (await ctx.db.query("hrDevices").collect())
+      .filter((d) => staff.has(d.employeeId))
+      .map((d) => ({
+        employeeId: d.employeeId,
+        name: nameOf(staff.get(d.employeeId)!.user),
+        label: d.label ?? null,
+        registeredAt: d.registeredAt,
+        lastUsedAt: d.lastUsedAt,
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  },
+});
+
+/** HR forgets someone's phone; their next check-in registers the one they use then. Not their own, unless a super admin. */
+export const resetDevice = mutation({
+  args: { employeeId: v.id("employees") },
+  handler: async (ctx, args) => {
+    const viewer = await requireRole(ctx, "hr");
+    refuseOwn(viewer, args.employeeId, "registered phone");
+    const rows = await ctx.db
+      .query("hrDevices")
+      .withIndex("by_employee", (q) => q.eq("employeeId", args.employeeId))
+      .collect();
+    if (rows.length === 0) return;
+    for (const row of rows) await ctx.db.delete(row._id);
+    const employee = await staffOne(ctx, args.employeeId);
+    await logAudit(ctx, viewer, {
+      action: "attendance.resetPhone",
+      entityTable: "hrDevices",
+      entityId: args.employeeId,
+      employeeId: args.employeeId,
+      summary: `Reset ${employee ? nameOf(employee.user) : "a former employee"}'s phone`,
+      before: rows.map((r) => ({ label: r.label ?? null, registeredAt: r.registeredAt })),
+    });
+  },
+});
+
+const deviceArgs = {
+  /** A random id the phone keeps (8 to 100 characters). */
+  deviceId: v.optional(v.string()),
+  /** What the phone is, e.g. "iPhone", for HR's list. */
+  deviceLabel: v.optional(v.string()),
+};
+
+/**
+ * The location and phone rules for one check-in or check-out: throws the
+ * refusal, else gives the office, distance and inside to keep (lib/hrGeo).
+ */
+async function placeCheck(
+  ctx: MutationCtx,
+  viewer: Viewer,
+  a: {
+    workMode: Doc<"hrAttendance">["mode"];
+    geo?: Point;
+    deviceId?: string;
+    deviceLabel?: string;
+    checkIn: boolean;
+  },
+) {
+  const settings = await readSettings(ctx);
+  const mode = settings?.locationMode ?? "off";
+  if (a.deviceId !== undefined && (a.deviceId.length < 8 || a.deviceId.length > 100)) {
+    throw new Error("This phone's id is not valid. Reload the page and try again.");
+  }
+  if (settings?.oneDevice) await onePhone(ctx, viewer, mode === "required", a);
+  if (mode !== "off" && a.geo && !viewer.locationConsentAt) {
+    throw new Error("Agree to location use first.");
+  }
+  const verdict = locationVerdict({
+    mode,
+    workMode: a.workMode,
+    geo: a.geo,
+    offices: mode === "off" ? [] : await ctx.db.query("hrOffices").collect(),
+    maxAccuracyMeters: settings?.maxAccuracyMeters ?? DEFAULT_MAX_ACCURACY,
+  });
+  if (!verdict.ok) throw new Error(verdict.reason);
+  return verdict;
+}
+
+/** One phone per person: the first check-in from a phone registers it, any other phone is refused. */
+async function onePhone(
+  ctx: MutationCtx,
+  viewer: Viewer,
+  required: boolean,
+  a: { deviceId?: string; deviceLabel?: string; checkIn: boolean },
+) {
+  if (!a.deviceId) {
+    if (required) throw new Error("This phone could not be identified. Reload the page and try again.");
+    return;
+  }
+  const now = Date.now();
+  const mine = await ctx.db
+    .query("hrDevices")
+    .withIndex("by_employee", (q) => q.eq("employeeId", viewer._id))
+    .collect();
+  if (mine.length === 0) {
+    if (a.checkIn) {
+      await ctx.db.insert("hrDevices", {
+        employeeId: viewer._id,
+        deviceId: a.deviceId,
+        label: a.deviceLabel?.trim().slice(0, 60) || undefined,
+        registeredAt: now,
+        lastUsedAt: now,
+      });
+    }
+    return;
+  }
+  const same = mine.find((d) => d.deviceId === a.deviceId);
+  if (!same) throw new Error("This is not the phone you checked in from before. Ask HR to reset your phone.");
+  await ctx.db.patch(same._id, { lastUsedAt: now });
+}
+
 export const checkIn = mutation({
   args: {
     mode: v.optional(workModeValidator),
-    geo: v.optional(geoValidator),
+    geo: v.optional(pointValidator),
+    /** Set by the phone app when it checks in on its own. */
+    auto: v.optional(v.boolean()),
+    ...deviceArgs,
   },
   handler: async (ctx, args) => {
     const viewer = await requireViewer(ctx);
@@ -117,6 +311,8 @@ export const checkIn = mutation({
       .unique();
 
     if (existing?.checkInAt) throw new Error("You already checked in today.");
+    const mode = args.mode ?? viewer.workMode;
+    const place = await placeCheck(ctx, viewer, { ...args, workMode: mode, checkIn: true });
 
     // First check-in ever seeds the default shift so lateness has a baseline.
     await ensureDefaultShift(ctx);
@@ -124,11 +320,15 @@ export const checkIn = mutation({
     const lateMinutes = isWorkingDayOn(shift, date)
       ? lateMinutesFor(now, shift)
       : 0;
-    // Client IP is not available inside a mutation; geo/mode are the soft
-    // signals we can record. Neither is ever used to block.
+    // Client IP is not available inside a mutation. With the location mode
+    // off, the point is kept as given and nothing blocks (placeCheck).
     const signals = {
-      mode: args.mode ?? viewer.workMode,
+      mode,
       geo: args.geo,
+      officeId: place.officeId,
+      distanceMeters: place.distanceMeters,
+      inside: place.inside,
+      auto: args.auto,
       lateMinutes,
     };
 
@@ -153,8 +353,12 @@ export const checkIn = mutation({
 });
 
 export const checkOut = mutation({
-  args: {},
-  handler: async (ctx) => {
+  args: {
+    geo: v.optional(pointValidator),
+    auto: v.optional(v.boolean()),
+    ...deviceArgs,
+  },
+  handler: async (ctx, args) => {
     const viewer = await requireViewer(ctx);
     const date = toDateKey(Date.now() + 19_800_000);
     const existing = await ctx.db
@@ -166,6 +370,8 @@ export const checkOut = mutation({
 
     if (!existing?.checkInAt) throw new Error("You have not checked in today.");
     if (existing.checkOutAt) throw new Error("You already checked out today.");
+    // Checked in remote, checks out remote: the day's work mode is the check-in's.
+    const place = await placeCheck(ctx, viewer, { ...args, workMode: existing.mode, checkIn: false });
 
     const shift = await resolveShift(ctx, viewer);
     const checkOutAt = Date.now();
@@ -181,9 +387,70 @@ export const checkOut = mutation({
         : workedMinutes < shift.halfDayMinutes
           ? "half_day"
           : "present",
+      checkOutGeo: args.geo,
+      checkOutOfficeId: place.officeId,
+      checkOutDistanceMeters: place.distanceMeters,
+      checkOutInside: place.inside,
+      checkOutAuto: args.auto,
     });
   },
 });
+
+/** Office names by id, for placeFor. */
+async function officeNames(ctx: QueryCtx) {
+  return new Map((await ctx.db.query("hrOffices").collect()).map((o) => [o._id, o.name]));
+}
+
+/**
+ * An attendance row without its raw location fields, plus `place`: where the
+ * check-in and check-out were, as this viewer may see it. The points and the
+ * distances are for HR and above and for the person; anyone else who can see
+ * the row (their reporting manager) gets only the office and whether they
+ * were inside. Every query that returns where someone was goes through here.
+ */
+export function withPlace(
+  viewer: Pick<Viewer, "_id" | "role">,
+  row: Doc<"hrAttendance">,
+  offices: Map<Id<"hrOffices">, string>,
+) {
+  const {
+    geo,
+    officeId,
+    distanceMeters,
+    inside,
+    auto,
+    checkOutGeo,
+    checkOutOfficeId,
+    checkOutDistanceMeters,
+    checkOutInside,
+    checkOutAuto,
+    ...rest
+  } = row;
+  const full = atLeast(viewer.role, "hr") || row.employeeId === viewer._id;
+  const side = (
+    point: Point | undefined,
+    office: Id<"hrOffices"> | undefined,
+    distance: number | undefined,
+    isInside: boolean | undefined,
+    isAuto: boolean | undefined,
+  ) => {
+    const shown = {
+      officeName: office ? (offices.get(office) ?? null) : null,
+      inside: isInside ?? null,
+      auto: isAuto ?? false,
+      point: full && point ? point : null,
+      distanceMeters: full ? (distance ?? null) : null,
+    };
+    return shown.officeName || shown.inside !== null || shown.auto || shown.point ? shown : null;
+  };
+  return {
+    ...rest,
+    place: {
+      checkIn: side(geo, officeId, distanceMeters, inside, auto),
+      checkOut: side(checkOutGeo, checkOutOfficeId, checkOutDistanceMeters, checkOutInside, checkOutAuto),
+    },
+  };
+}
 
 /** Month grid for one employee (self, a report, or anyone if HR). */
 export const forEmployeeMonth = query({
@@ -215,6 +482,7 @@ export const forEmployeeMonth = query({
       .collect();
     const holidayByDate = new Map(holidays.map((h) => [h.date, h.name]));
     const byDate = new Map(records.map((r) => [r.date, r]));
+    const offices = await officeNames(ctx);
     const todayKey = toDateKey(Date.now() + 19_800_000);
     const employee = await staffOne(ctx, employeeId);
     // Their shift says which days they work; Saturday and Sunday when they left.
@@ -247,6 +515,7 @@ export const forEmployeeMonth = query({
         mode: record?.mode ?? null,
         note: record?.note ?? null,
         source: record?.source ?? null,
+        place: record ? withPlace(viewer, record, offices).place : null,
         isFuture: date > todayKey,
         outsideTenure: !employed,
       };
@@ -308,7 +577,7 @@ export const rosterForDay = query({
     const date = args.date ?? toDateKey(Date.now() + 19_800_000);
     const scope = await visibleEmployeeIds(ctx, viewer);
 
-    const [records, employees, departments, holidays] = await Promise.all([
+    const [records, employees, departments, holidays, offices] = await Promise.all([
       ctx.db
         .query("hrAttendance")
         .withIndex("by_date", (q) => q.eq("date", date))
@@ -319,6 +588,7 @@ export const rosterForDay = query({
         .query("hrHolidays")
         .withIndex("by_year", (q) => q.eq("year", Number(date.slice(0, 4))))
         .collect(),
+      officeNames(ctx),
     ]);
     const byEmployee = new Map(records.map((r) => [r.employeeId, r]));
     const deptById = new Map(departments.map((d) => [d._id, d.name]));
@@ -360,6 +630,7 @@ export const rosterForDay = query({
           mode: record?.mode ?? null,
           note: record?.note ?? null,
           source: record?.source ?? null,
+          place: record ? withPlace(viewer, record, offices).place : null,
         };
       })
       .sort((a, b) => a.name.localeCompare(b.name));
