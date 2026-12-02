@@ -17,7 +17,7 @@ import {
   type StaffRow,
   type Viewer,
 } from "./lib/hrms";
-import { atLeast, maySetManager } from "./lib/hrmsRole";
+import { atLeast, hrmsRoleOf, maySetManager } from "./lib/hrmsRole";
 import { indiaDate, parseDateKey, toDateKey } from "./lib/hrDates";
 import {
   employeeStatusValidator,
@@ -65,6 +65,25 @@ const CONTACT_FIELDS = new Set([
   "emergencyContactPhone",
 ]);
 
+/** Someone marked as leaving or gone. Only markExit sets these and only reinstate clears them. */
+const EXIT_STATUSES = new Set<Doc<"employees">["status"]>(["notice_period", "resigned", "terminated"]);
+
+/**
+ * Leaving and coming back go through markExit and reinstate, so the last
+ * working day is always a real date and is cleared with the status.
+ */
+function refuseExitFields(
+  patch: { status?: Doc<"employees">["status"]; exitDate?: string },
+  current: Doc<"employees">["status"],
+) {
+  if (patch.exitDate !== undefined || EXIT_STATUSES.has(patch.status)) {
+    throw new Error('To record that someone is leaving, use "Mark exit" with their last working day.');
+  }
+  if (patch.status && EXIT_STATUSES.has(current)) {
+    throw new Error('This person is marked as leaving. Use "Reinstate" to bring them back.');
+  }
+}
+
 export async function decorate(
   ctx: QueryCtx,
   { user, ...employee }: StaffRow,
@@ -100,6 +119,9 @@ const DIRECTORY_FIELDS = [
   "managerName",
   "avatarUrl",
   "workLocation",
+  // Work email is on show across the task tracker already.
+  "email",
+  "employeeCode",
 ] as const;
 
 /** What a reporting manager also sees of their reports. The last three are today's attendance on the hover card. */
@@ -107,6 +129,7 @@ const WORK_FIELDS = [
   "employmentType",
   "status",
   "joiningDate",
+  "exitDate",
   "probationEndDate",
   "noticePeriodDays",
   "internshipStart",
@@ -152,6 +175,37 @@ function requireMayEdit(
     throw new Error("Only a super admin can change a super admin's record.");
   }
   refuseOwn(viewer, person._id, "HR details");
+}
+
+/** Reinstate's rule, also behind `former`'s canReinstate. */
+function requireMayReinstate(viewer: Viewer, employee: Doc<"employees">, user: Doc<"users">) {
+  if (!EXIT_STATUSES.has(employee.status)) throw new Error("This person has not left.");
+  // Their account as it was before the login went off, so a super admin stays a super admin's to bring back.
+  requireMayEdit(viewer, { _id: employee._id, user: { ...user, isDeactivated: undefined } });
+}
+
+/**
+ * The profile of someone who left, for HR and above only. Read directly, the
+ * same exception as `former`: they are no longer in staffLine. Null for
+ * anyone else, and for anyone not marked as leaving.
+ */
+async function leaverFor(
+  ctx: QueryCtx,
+  viewer: Viewer,
+  employeeId: Id<"employees">,
+  line: StaffRow[],
+) {
+  if (!atLeast(viewer.role, "hr")) return null;
+  const employee = await ctx.db.get(employeeId);
+  if (!employee || !EXIT_STATUSES.has(employee.status)) return null;
+  // The account is gone when Users & Teams removed it.
+  const user = await ctx.db.get(employee.userId);
+  const stand = { name: "Former employee" } as Doc<"users">;
+  return {
+    ...(await decorate(ctx, { ...employee, user: user ?? stand }, line)),
+    hasLeft: true,
+    loginOff: user?.isDeactivated === true,
+  };
 }
 
 /** Directory listing of staff. Everyone can browse colleagues; each person is cut down to what the viewer may see. */
@@ -214,12 +268,17 @@ export const get = query({
     const viewer = await requireViewer(ctx);
     const line = await staffLine(ctx);
     const employee = line.find((e) => e._id === args.employeeId);
-    if (!employee) return null;
+    if (!employee) {
+      const leaver = await leaverFor(ctx, viewer, args.employeeId, line);
+      return leaver && { ...leaver, canEdit: false, isSelf: false, reports: [] };
+    }
 
     const isSelf = viewer._id === employee._id;
 
     return {
       ...visibleTo(viewer, await decorate(ctx, employee, line)),
+      hasLeft: false,
+      loginOff: false,
       // What update would let this viewer do to the HR-held fields.
       canEdit:
         maySetManager(viewer.role, employee.user) &&
@@ -264,6 +323,19 @@ export const update = mutation({
     if (atLeast(viewer.role, "hr") && (!isSelf || hrHeld.length)) {
       requireMayEdit(viewer, previous);
     }
+    refuseExitFields(patch, previous.status);
+    if (patch.employeeCode !== undefined) {
+      patch.employeeCode = patch.employeeCode.trim();
+      const holders = patch.employeeCode
+        ? await ctx.db
+            .query("employees")
+            .withIndex("by_employee_code", (q) => q.eq("employeeCode", patch.employeeCode))
+            .collect()
+        : [];
+      if (holders.some((e) => e._id !== args.employeeId)) {
+        throw new Error(`Employee code ${patch.employeeCode} is already someone else's.`);
+      }
+    }
 
     // Name and designation live on the account.
     if (patch.name !== undefined) {
@@ -294,12 +366,6 @@ export const update = mutation({
         before: diff.before,
         after: diff.after,
       });
-    if (
-      patch.status &&
-      patch.status !== previous.status &&
-      ["resigned", "terminated"].includes(patch.status)
-    )
-      await startChecklistFor(ctx, viewer, args.employeeId, "offboarding");
   },
 });
 
@@ -311,8 +377,8 @@ export const profileFor = query({
     const line = await staffLine(ctx);
     const employee = line.find((e) => e._id === args.employeeId);
     return employee
-      ? visibleTo(viewer, await decorate(ctx, employee, line))
-      : null;
+      ? { ...visibleTo(viewer, await decorate(ctx, employee, line)), hasLeft: false, loginOff: false }
+      : await leaverFor(ctx, viewer, args.employeeId, line);
   },
 });
 
@@ -342,6 +408,7 @@ export const bulkUpdate = mutation({
       const before = line.find((e) => e._id === id);
       if (!before) throw new Error("Employee not found.");
       requireMayEdit(viewer, before);
+      refuseExitFields(patch, before.status);
       await ctx.db.patch(id, patch);
       const diff = diffFields(before, patch);
       await logAudit(ctx, viewer, {
@@ -353,12 +420,6 @@ export const bulkUpdate = mutation({
         before: diff.before,
         after: diff.after,
       });
-      if (
-        patch.status &&
-        patch.status !== before.status &&
-        ["resigned", "terminated"].includes(patch.status)
-      )
-        await startChecklistFor(ctx, viewer, id, "offboarding");
     }
     return ids.length;
   },
@@ -369,7 +430,9 @@ export const bulkUpdate = mutation({
 /**
  * Someone is leaving. Sets how, their last working day and why, and starts
  * the offboarding checklist. The login goes off once the last day has passed:
- * now when it already has, else by the nightly hrJobs.processExits.
+ * now when it already has, else by the nightly hrJobs.processExits. Run again
+ * to correct the day or the reason, also once the login is off; the login
+ * then follows the corrected day.
  */
 export const markExit = mutation({
   args: {
@@ -384,16 +447,36 @@ export const markExit = mutation({
   },
   handler: async (ctx, args) => {
     const viewer = await requireRole(ctx, "hr");
-    const employee = await staffOne(ctx, args.employeeId);
-    if (!employee) throw new Error("Employee not found.");
-    requireMayEdit(viewer, employee);
+    // Not even a super admin: a sole super admin would lock themselves out.
+    if (viewer._id === args.employeeId) {
+      throw new Error("You cannot mark your own exit. Ask HR or another super admin.");
+    }
+    // Read directly, as reinstate does: someone already marked may be out of
+    // staffLine with their login off. Anyone else must be on staff.
+    const employee = await ctx.db.get(args.employeeId);
+    const user = employee ? await ctx.db.get(employee.userId) : null;
+    const marked = !!employee && EXIT_STATUSES.has(employee.status);
+    const account = user && { ...user, isDeactivated: undefined };
+    if (!employee || !account || !hrmsRoleOf(account, false) || (user.isDeactivated && !marked)) {
+      throw new Error("Employee not found.");
+    }
+    requireMayEdit(viewer, { _id: employee._id, user: account });
     const ms = parseDateKey(args.exitDate).getTime();
     if (Number.isNaN(ms) || toDateKey(ms) !== args.exitDate) {
       throw new Error("Give the last working day as YYYY-MM-DD.");
     }
+    const passed = args.exitDate < indiaDate();
+    // Someone whose last day is still ahead is still working: that is a notice
+    // period. Resigned and terminated mean gone, here and in every list.
+    if (args.exitDate > indiaDate() && args.status !== "notice_period") {
+      throw new Error(
+        "Their last working day is still to come, so mark them as on notice period. They become resigned once that day has passed.",
+      );
+    }
 
     const after = {
-      status: args.status,
+      // A notice period whose last day has passed is over, as processExits would make it tonight.
+      status: args.status === "notice_period" && passed ? ("resigned" as const) : args.status,
       exitDate: args.exitDate,
       exitReason: args.exitReason?.trim() || undefined,
     };
@@ -403,7 +486,7 @@ export const markExit = mutation({
       entityTable: "employees",
       entityId: args.employeeId,
       employeeId: args.employeeId,
-      summary: `Marked ${nameOf(employee.user)} as ${args.status.replace("_", " ")}, last working day ${args.exitDate}`,
+      summary: `Marked ${nameOf(user)} as ${after.status.replace("_", " ")}, last working day ${args.exitDate}`,
       before: {
         status: employee.status,
         exitDate: employee.exitDate,
@@ -411,10 +494,9 @@ export const markExit = mutation({
       },
       after,
     });
-    await startChecklistFor(ctx, viewer, args.employeeId, "offboarding");
-    if (args.exitDate < indiaDate()) {
-      await setLoginOff(ctx, employee.userId, true);
-    }
+    // One checklist per departure: a correction does not start another, even once the first is done.
+    if (!marked) await startChecklistFor(ctx, viewer, args.employeeId, "offboarding");
+    await setLoginOff(ctx, employee.userId, passed);
   },
 });
 
@@ -427,18 +509,7 @@ export const reinstate = mutation({
     const employee = await ctx.db.get(args.employeeId);
     const user = employee ? await ctx.db.get(employee.userId) : null;
     if (!employee || !user) throw new Error("Employee not found.");
-    if (
-      employee.status !== "notice_period" &&
-      employee.status !== "resigned" &&
-      employee.status !== "terminated"
-    ) {
-      throw new Error("This person has not left.");
-    }
-    // Their account as it was before the login went off, so a super admin stays a super admin's to bring back.
-    requireMayEdit(viewer, {
-      _id: employee._id,
-      user: { ...user, isDeactivated: undefined },
-    });
+    requireMayReinstate(viewer, employee, user);
 
     await ctx.db.patch(args.employeeId, {
       status: "active",
@@ -466,10 +537,11 @@ export const reinstate = mutation({
 export const former = query({
   args: {},
   handler: async (ctx) => {
-    await requireRole(ctx, "hr");
+    const viewer = await requireRole(ctx, "hr");
     // People who left are no longer in staffLine, so this reads `employees`
-    // directly. Only here, in reinstate above and in hrJobs.processExits;
-    // everything about current staff goes through staffLine.
+    // directly. Only here, in markExit, reinstate and leaverFor above, the
+    // employee code check in update, and hrJobs.processExits; everything
+    // about current staff goes through staffLine.
     const rows = (await ctx.db.query("employees").collect()).filter(
       (e) => e.status === "resigned" || e.status === "terminated",
     );
@@ -480,8 +552,16 @@ export const former = query({
       rows.map(async (e) => {
         // The account is gone when Users & Teams removed it.
         const user = await ctx.db.get(e.userId);
+        // Exactly what reinstate would allow this viewer, so the button shows only where it works.
+        let canReinstate = !!user;
+        try {
+          if (user) requireMayReinstate(viewer, e, user);
+        } catch {
+          canReinstate = false;
+        }
         return {
           _id: e._id,
+          canReinstate,
           name: user ? nameOf(user) : "Former employee",
           designation: user?.designation ?? "",
           avatarUrl: user?.avatarUrl ?? null,

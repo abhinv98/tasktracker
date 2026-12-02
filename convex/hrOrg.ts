@@ -2,8 +2,9 @@ import { v } from "convex/values";
 import { query } from "./_generated/server";
 import { requireViewer, staffLine } from "./lib/hrms";
 import { hrmsRoleOf } from "./lib/hrmsRole";
-import { indiaDate, isWeekend } from "./lib/hrDates";
+import { indiaDate } from "./lib/hrDates";
 import { decorate, visibleTo } from "./hrEmployees";
+import { isWorkingDayOn, resolveShift } from "./hrShifts";
 
 /**
  * Org chart and the person hover card. Both are read-only views over the
@@ -78,7 +79,8 @@ export const cardFor = query({
       )
       .unique();
     let todayStatus = record?.status ?? null;
-    if (!todayStatus && isWeekend(date)) todayStatus = "weekend";
+    // Their shift's days off, as in the attendance views; Monday to Friday without one.
+    if (!todayStatus && !isWorkingDayOn(await resolveShift(ctx, e), date)) todayStatus = "weekend";
     if (!todayStatus) {
       const holidays = await ctx.db
         .query("hrHolidays")

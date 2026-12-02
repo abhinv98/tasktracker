@@ -5,7 +5,6 @@ import {
   diffFields,
   displayPerson,
   logAudit,
-  requireCanViewEmployee,
   requireRole,
   requireViewer,
   staffLine,
@@ -14,7 +13,7 @@ import {
 } from "./lib/hrms";
 import { atLeast } from "./lib/hrmsRole";
 import { hrRecipients, notify, notifyMany } from "./lib/hrNotify";
-import { addDays, toDateKey } from "./lib/hrDates";
+import { addDays, indiaDate } from "./lib/hrDates";
 import { documentKindValidator } from "./lib/hrValidators";
 
 // Employee documents only. Candidate files, resumes and letter templates are
@@ -39,8 +38,16 @@ async function staffMap(ctx: QueryCtx | MutationCtx) {
   );
 }
 
+/** Expiry is by India's date, like the rest of HRMS. */
 function todayKey() {
-  return toDateKey(Date.now());
+  return indiaDate();
+}
+
+/** A person's documents are for HR and that person only, not their reporting manager. */
+function requireMayOpen(viewer: Viewer, employeeId: Id<"employees">) {
+  if (!atLeast(viewer.role, "hr") && viewer._id !== employeeId) {
+    throw new Error("Only HR and the person themselves can see these documents.");
+  }
 }
 
 // ---------------------------------------------------------------- uploads
@@ -91,6 +98,13 @@ export const attach = mutation({
 
     const name = args.name.trim();
     if (!name) throw new Error("Give the document a name.");
+    // A file goes in one vault once: filing someone else's file again would
+    // let its new owner read it, or delete it from under the original.
+    const filed = await ctx.db
+      .query("hrDocuments")
+      .withIndex("by_storage", (q) => q.eq("storageId", args.storageId))
+      .first();
+    if (filed) throw new Error("That file is already filed. Upload it again.");
 
     // Someone who left is out of the line, and HR still files their letters
     // (the experience letter comes after the last day). Anyone else reaches
@@ -175,7 +189,7 @@ export const listForEmployee = query({
   args: { employeeId: v.id("employees") },
   handler: async (ctx, args) => {
     const viewer = await requireViewer(ctx);
-    await requireCanViewEmployee(ctx, viewer, args.employeeId);
+    requireMayOpen(viewer, args.employeeId);
     const docs = await ctx.db
       .query("hrDocuments")
       .withIndex("by_employee", (q) => q.eq("employeeId", args.employeeId))
@@ -238,6 +252,7 @@ export const update = mutation({
   handler: async (ctx, args) => {
     const viewer = await requireViewer(ctx);
     const doc = await loadOwned(ctx, args.documentId);
+    requireMayOpen(viewer, doc.employeeId);
     const isHr = atLeast(viewer.role, "hr");
     if (!isHr && doc.uploadedBy !== viewer._id) {
       throw new Error("Only HR or the person who uploaded this can edit it.");
@@ -306,6 +321,7 @@ export const remove = mutation({
   handler: async (ctx, args) => {
     const viewer = await requireViewer(ctx);
     const doc = await loadOwned(ctx, args.documentId);
+    requireMayOpen(viewer, doc.employeeId);
     if (!atLeast(viewer.role, "hr") && doc.uploadedBy !== viewer._id) {
       throw new Error("Only HR or the person who uploaded this can delete it.");
     }

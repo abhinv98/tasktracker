@@ -1039,7 +1039,7 @@ describe("brought across: profile changes, documents and checklists", () => {
   });
 
   it("prevents employees from reading other people's documents, notifications or change requests", async () => {
-    const { t, ids, employee, peer, hr, manager } = await setup();
+    const { t, ids, employee, peer, hr } = await setup();
     await expect(peer.query(api.hrDocuments.listForEmployee, { employeeId: ids.employee.employee })).rejects.toThrow();
     // (The HRMS app also checked salaries and assistant conversations: not brought across.)
     const change = await employee.mutation(api.hrChangeRequests.create, { patch: { address: "Private address" } });
@@ -1064,7 +1064,7 @@ describe("brought across: profile changes, documents and checklists", () => {
     const mine = await employee.query(api.hrDocuments.listForEmployee, { employeeId: ids.employee.employee });
     expect(mine).toMatchObject([{ name: "PAN card", uploadedByName: "employee", expiry: "soon" }]);
     expect(await hr.query(api.hrDocuments.expiringSoon, {})).toMatchObject([{ employeeName: "employee", expiry: "soon" }]);
-    await expect(peer.mutation(api.hrDocuments.remove, { documentId })).rejects.toThrow(/Only HR or the person who uploaded/);
+    await expect(peer.mutation(api.hrDocuments.remove, { documentId })).rejects.toThrow(/Only HR and the person themselves/);
     // HR hears about it, with the profile link; the employee does not hear of their own upload.
     const added = (await t.run((ctx) => ctx.db.query("notifications").collect())).filter((n) => n.kind === "document.added");
     expect(added).toMatchObject([{ recipientId: ids.hr.user, href: `/hrms/people/${ids.employee.employee}` }]);
@@ -1081,21 +1081,63 @@ describe("brought across: profile changes, documents and checklists", () => {
     );
 
     await hr.mutation(api.hrDocuments.update, { documentId, name: "PAN", expiresOn: null });
-    expect(await manager.query(api.hrDocuments.listForEmployee, { employeeId: ids.employee.employee })).toMatchObject([
+    expect(await hr.query(api.hrDocuments.listForEmployee, { employeeId: ids.employee.employee })).toMatchObject([
       { name: "PAN", expiry: "none" },
     ]);
     await employee.mutation(api.hrDocuments.remove, { documentId });
     expect(await t.run((ctx) => ctx.db.query("hrDocuments").collect())).toEqual([]);
   });
 
+  it("documents are for HR and the person only, and a filed file cannot be filed again", async () => {
+    const { t, ids, hr, manager, employee } = await setup();
+    const employeeId = ids.employee.employee;
+    const storageId = await t.run((ctx) => ctx.storage.store(new Blob(["contract"])));
+    const documentId = await hr.mutation(api.hrDocuments.attach, {
+      storageId,
+      name: "Contract",
+      kind: "contract",
+      mimeType: "application/pdf",
+      size: 8,
+      employeeId,
+    });
+    // Not the reporting manager: no list, no URL, no changes.
+    await expect(manager.query(api.hrDocuments.listForEmployee, { employeeId })).rejects.toThrow(/Only HR and the person themselves/);
+    await expect(manager.mutation(api.hrDocuments.update, { documentId, name: "x" })).rejects.toThrow(/Only HR and the person themselves/);
+    expect(await employee.query(api.hrDocuments.listForEmployee, { employeeId })).toMatchObject([{ name: "Contract" }]);
+    // The person sees the file's id; filing it again in their own vault to delete it is refused, and HR's copy stays.
+    const again = { storageId, name: "Mine now", kind: "other" as const, mimeType: "application/pdf", size: 8 };
+    await expect(employee.mutation(api.hrDocuments.attach, { ...again, employeeId })).rejects.toThrow(/already filed/);
+    await expect(manager.mutation(api.hrDocuments.attach, { ...again, employeeId: ids.manager.employee })).rejects.toThrow(/already filed/);
+    await expect(employee.mutation(api.hrDocuments.remove, { documentId })).rejects.toThrow(/Only HR or the person who uploaded/);
+    expect(await t.run((ctx) => ctx.storage.getUrl(storageId))).not.toBeNull();
+  });
+
+  it("expiry is by India's date", async () => {
+    const { t, ids, employee } = await setup();
+    // 20:00 UTC on the 15th is 01:30 on the 16th in India: a document that ran to the 15th has expired.
+    vi.setSystemTime(new Date("2026-09-15T20:00:00Z"));
+    const storageId = await t.run((ctx) => ctx.storage.store(new Blob(["passport"])));
+    await employee.mutation(api.hrDocuments.attach, {
+      storageId,
+      name: "Passport",
+      kind: "id_proof",
+      mimeType: "image/png",
+      size: 8,
+      employeeId: ids.employee.employee,
+      expiresOn: "2026-09-15",
+    });
+    expect(await employee.query(api.hrDocuments.listForEmployee, { employeeId: ids.employee.employee })).toMatchObject([{ expiry: "expired" }]);
+    await t.mutation(internal.hrJobs.notifyExpiringDocuments, {});
+    const told = (await t.run((ctx) => ctx.db.query("notifications").collect())).find((n) => n.kind === "document.expiring" && n.recipientId === ids.employee.user);
+    expect(told?.title).toBe('Your id proof "Passport" expired on 2026-09-15');
+  });
+
   it("starts one offboarding checklist per departure", async () => {
     const { ids, hr, t } = await setup();
     // (The HRMS app's test also tracked asset returns: assets are not brought across.)
-    await hr.mutation(api.hrEmployees.update, {
-      employeeId: ids.employee.employee,
-      patch: { status: "resigned", exitDate: "2026-09-15" },
-    });
-    await hr.mutation(api.hrEmployees.update, { employeeId: ids.employee.employee, patch: { status: "resigned" } });
+    // The HRMS app set the status through update; here leaving is markExit's alone.
+    await hr.mutation(api.hrEmployees.markExit, { employeeId: ids.employee.employee, status: "resigned", exitDate: "2026-09-15" });
+    await hr.mutation(api.hrEmployees.markExit, { employeeId: ids.employee.employee, status: "resigned", exitDate: "2026-09-15" });
     const lists = await t.run((ctx) => ctx.db.query("hrChecklists").collect());
     expect(lists).toHaveLength(1);
     expect(lists[0]).toMatchObject({ kind: "offboarding", anchorDate: "2026-09-15", status: "open" });
@@ -1155,14 +1197,15 @@ describe("a profile, cut down to what the viewer may see", () => {
     internshipStart: "2026-01-01",
     internshipEnd: "2026-12-31",
     workMode: "hybrid" as const,
+    exitDate: "2026-12-31",
   };
   /** Neither listed as a work detail nor private: HR and the person only. */
-  const UNLISTED = { employeeCode: "ECU-0042", exitDate: "2026-12-31", timezone: "Asia/Kolkata" };
+  const UNLISTED = { timezone: "Asia/Kolkata" };
 
   async function profiled() {
     const s = await setup();
     await s.t.run(async (ctx) => {
-      await ctx.db.patch(s.ids.employee.employee, { ...PRIVATE, ...WORK, ...UNLISTED, workLocation: "Mumbai" });
+      await ctx.db.patch(s.ids.employee.employee, { ...PRIVATE, ...WORK, ...UNLISTED, workLocation: "Mumbai", employeeCode: "ECU-0042" });
       await ctx.db.patch(s.ids.employee.user, { designation: "Designer", avatarUrl: "https://example.test/a.png" });
       await ctx.db.insert("hrAttendance", {
         employeeId: s.ids.employee.employee,
@@ -1181,6 +1224,8 @@ describe("a profile, cut down to what the viewer may see", () => {
     managerName: "manager",
     avatarUrl: "https://example.test/a.png",
     workLocation: "Mumbai",
+    email: "employee@example.test",
+    employeeCode: "ECU-0042",
   };
   const hidden = (got: object, keys: string[]) => keys.filter((key) => key in got);
 
@@ -1188,7 +1233,7 @@ describe("a profile, cut down to what the viewer may see", () => {
     const { visibleTo } = await import("../convex/hrEmployees");
     const me = "me" as Id<"employees">;
     const boss = "boss" as Id<"employees">;
-    const person = { _id: me, managerId: boss, ...DIRECTORY, ...WORK, ...PRIVATE, ...UNLISTED, email: "e@example.test" };
+    const person = { _id: me, managerId: boss, ...DIRECTORY, ...WORK, ...PRIVATE, ...UNLISTED };
     for (const viewer of [
       { _id: "x" as Id<"employees">, role: "admin" as const },
       { _id: "x" as Id<"employees">, role: "hr" as const },
@@ -1208,7 +1253,7 @@ describe("a profile, cut down to what the viewer may see", () => {
   it("holds in get, list, profileFor, the hover card and the chart, for each role", async () => {
     const { t, ids, as, hr, manager, employee, peer, other } = await profiled();
     const employeeId = ids.employee.employee;
-    const all = { ...DIRECTORY, ...WORK, ...PRIVATE, ...UNLISTED, email: "employee@example.test" };
+    const all = { ...DIRECTORY, ...WORK, ...PRIVATE, ...UNLISTED };
     const fromList = async (who: typeof hr) => (await who.query(api.hrEmployees.list, {})).find((e) => e._id === employeeId)!;
 
     // HR and the person: everything.
@@ -1229,7 +1274,7 @@ describe("a profile, cut down to what the viewer may see", () => {
     expect(await employee.query(api.hrEmployees.get, { employeeId })).toMatchObject({ canEdit: false, isSelf: true });
 
     // The reporting manager: the work details, none of the private set, nothing unlisted.
-    const off = [...Object.keys(PRIVATE), ...Object.keys(UNLISTED), "email", "userId"];
+    const off = [...Object.keys(PRIVATE), ...Object.keys(UNLISTED), "userId"];
     for (const got of [
       await manager.query(api.hrEmployees.get, { employeeId }),
       await fromList(manager),
@@ -1241,7 +1286,7 @@ describe("a profile, cut down to what the viewer may see", () => {
     expect(await manager.query(api.hrOrg.cardFor, { employeeId })).toMatchObject({
       ...{ name: "employee", department: "Design", managerName: "manager" },
       phone: null,
-      email: null,
+      email: "employee@example.test",
       status: "probation",
       workMode: "hybrid",
       todayStatus: "present",
@@ -1251,9 +1296,9 @@ describe("a profile, cut down to what the viewer may see", () => {
     for (const who of [peer, other]) {
       const got = await who.query(api.hrEmployees.get, { employeeId });
       expect(Object.keys(got!).sort()).toEqual(
-        [...Object.keys(DIRECTORY), "_id", "departmentId", "managerId", "canEdit", "isSelf", "reports"].sort(),
+        [...Object.keys(DIRECTORY), "_id", "departmentId", "managerId", "canEdit", "isSelf", "reports", "hasLeft", "loginOff"].sort(),
       );
-      expect(got).toMatchObject({ ...DIRECTORY, canEdit: false, isSelf: false, reports: [] });
+      expect(got).toMatchObject({ ...DIRECTORY, canEdit: false, isSelf: false, reports: [], hasLeft: false, loginOff: false });
       const listed = await fromList(who);
       expect(Object.keys(listed).sort()).toEqual([...Object.keys(DIRECTORY), "_id", "departmentId", "managerId"].sort());
       await expect(who.query(api.hrEmployees.profileFor, { employeeId })).rejects.toThrow(/do not have access/);
@@ -1265,7 +1310,7 @@ describe("a profile, cut down to what the viewer may see", () => {
         managerId: ids.manager.employee,
         managerName: "manager",
         avatarUrl: "https://example.test/a.png",
-        email: null,
+        email: "employee@example.test",
         phone: null,
         status: null,
         workMode: null,
@@ -1273,9 +1318,9 @@ describe("a profile, cut down to what the viewer may see", () => {
         checkInAt: null,
         checkOutAt: null,
       });
-      // A filter or a search never answers from a field they cannot see.
+      // A filter never answers from a field they cannot see; the employee code is in the directory.
       expect((await who.query(api.hrEmployees.list, { status: "probation" })).map((e) => e.name)).toEqual([]);
-      expect((await who.query(api.hrEmployees.list, { search: "ECU-0042" })).map((e) => e.name)).toEqual([]);
+      expect((await who.query(api.hrEmployees.list, { search: "ECU-0042" })).map((e) => e.name)).toEqual(["employee"]);
       expect((await who.query(api.hrEmployees.list, { search: "design" })).map((e) => e.name)).toContain("employee");
     }
     expect((await hr.query(api.hrEmployees.list, { status: "probation" })).map((e) => e.name)).toEqual(["employee"]);
@@ -1284,8 +1329,8 @@ describe("a profile, cut down to what the viewer may see", () => {
     // The chart: everyone is on it; what is not theirs to see reads as null.
     const onChart = async (who: typeof hr) => (await who.query(api.hrOrg.chart, {})).people.find((p) => p._id === employeeId);
     expect(await onChart(hr)).toMatchObject({ email: "employee@example.test", role: "employee", status: "probation" });
-    expect(await onChart(manager)).toMatchObject({ email: null, role: null, status: "probation", reportCount: 0 });
-    expect(await onChart(peer)).toMatchObject({ ...{ name: "employee", departmentName: "Design" }, email: null, role: null, status: null });
+    expect(await onChart(manager)).toMatchObject({ email: "employee@example.test", role: null, status: "probation", reportCount: 0 });
+    expect(await onChart(peer)).toMatchObject({ ...{ name: "employee", departmentName: "Design" }, email: "employee@example.test", role: null, status: null });
     expect((await peer.query(api.hrOrg.chart, {})).people.find((p) => p._id === ids.manager.employee)).toMatchObject({ reportCount: 1 });
 
     // A freelancer and a signed-out caller get nothing.
@@ -1381,6 +1426,23 @@ describe("who may edit a profile", () => {
     expect(await t.run((ctx) => ctx.db.get(ids.employee.user))).toMatchObject({ email: "employee@example.test", role: "employee" });
   });
 
+  it("an employee code belongs to one person, people who left included", async () => {
+    const { t, ids, hr } = await setup();
+    await hr.mutation(api.hrEmployees.update, { employeeId: ids.employee.employee, patch: { employeeCode: " ECU-0042 " } });
+    expect((await t.run((ctx) => ctx.db.get(ids.employee.employee)))?.employeeCode).toBe("ECU-0042");
+    // Setting it again on the same person is fine.
+    await hr.mutation(api.hrEmployees.update, { employeeId: ids.employee.employee, patch: { employeeCode: "ECU-0042" } });
+    await expect(hr.mutation(api.hrEmployees.update, { employeeId: ids.peer.employee, patch: { employeeCode: "ECU-0042" } })).rejects.toThrow(
+      /ECU-0042 is already someone else's/,
+    );
+    await hr.mutation(api.hrEmployees.markExit, { employeeId: ids.employee.employee, status: "resigned", exitDate: "2026-09-01" });
+    await expect(hr.mutation(api.hrEmployees.update, { employeeId: ids.peer.employee, patch: { employeeCode: "ECU-0042 " } })).rejects.toThrow(
+      /already someone else's/,
+    );
+    await hr.mutation(api.hrEmployees.update, { employeeId: ids.peer.employee, patch: { employeeCode: "ECU-0043" } });
+    expect((await t.run((ctx) => ctx.db.get(ids.peer.employee)))?.employeeCode).toBe("ECU-0043");
+  });
+
   it("somebody else decides a change request, also when HR asks", async () => {
     const { t, ids, as, hr, employee } = await setup();
     const admin = await t.run((ctx) => person(ctx, "admin", { role: "admin", isSuperAdmin: true }));
@@ -1416,12 +1478,16 @@ describe("who may edit a profile", () => {
 
 describe("people who leave", () => {
   it("markExit with a day still to come: the notice is recorded, the checklist starts, the login stays on", async () => {
-    const { t, ids, hr, manager, employee, other } = await setup();
+    const { t, ids, as, hr, manager, employee, other } = await setup();
     const employeeId = ids.employee.employee;
     for (const who of [manager, employee, other]) {
       await expect(who.mutation(api.hrEmployees.markExit, { employeeId, status: "resigned", exitDate: "2026-09-30" })).rejects.toThrow("Not authorized");
     }
-    await expect(hr.mutation(api.hrEmployees.markExit, { employeeId: ids.hr.employee, status: "resigned", exitDate: "2026-09-30" })).rejects.toThrow(/your own HR details/);
+    // Nobody marks their own exit, a super admin neither.
+    await expect(hr.mutation(api.hrEmployees.markExit, { employeeId: ids.hr.employee, status: "resigned", exitDate: "2026-09-30" })).rejects.toThrow(/your own exit/);
+    const admin = await t.run((ctx) => person(ctx, "admin", { role: "admin", isSuperAdmin: true }));
+    await expect(as(admin).mutation(api.hrEmployees.markExit, { employeeId: admin.employee, status: "resigned", exitDate: "2026-09-01" })).rejects.toThrow(/your own exit/);
+    expect(await t.run((ctx) => ctx.db.get(admin.user))).not.toHaveProperty("isDeactivated");
     await expect(hr.mutation(api.hrEmployees.markExit, { employeeId, status: "resigned", exitDate: "30/09/2026" })).rejects.toThrow(/YYYY-MM-DD/);
     await hr.mutation(api.hrEmployees.markExit, { employeeId, status: "notice_period", exitDate: "2026-10-15", exitReason: " Moving cities " });
     expect(await t.run((ctx) => ctx.db.get(employeeId))).toMatchObject({ status: "notice_period", exitDate: "2026-10-15", exitReason: "Moving cities" });
@@ -1439,14 +1505,69 @@ describe("people who leave", () => {
     expect(await t.run((ctx) => ctx.db.get(employeeId))).not.toHaveProperty("exitReason");
     // One checklist per departure, however often the date moves.
     expect(await t.run((ctx) => ctx.db.query("hrChecklists").collect())).toHaveLength(1);
-    // Their reporting manager sees that they are leaving, not why.
+    // Their reporting manager sees that they are leaving and when, not why.
     const seen = await manager.query(api.hrEmployees.get, { employeeId });
-    expect(seen).toMatchObject({ status: "resigned" });
+    expect(seen).toMatchObject({ status: "resigned", exitDate: "2026-09-15" });
     expect(seen).not.toHaveProperty("exitReason");
   });
 
+  it("leaving is markExit's and coming back is reinstate's: update and bulkUpdate refuse both", async () => {
+    const { t, ids, hr } = await setup();
+    const employeeId = ids.employee.employee;
+    for (const patch of [{ status: "resigned" as const }, { status: "terminated" as const }, { status: "notice_period" as const }, { exitDate: "30/09/2026" }]) {
+      await expect(hr.mutation(api.hrEmployees.update, { employeeId, patch })).rejects.toThrow(/Mark exit/);
+      await expect(hr.mutation(api.hrEmployees.bulkUpdate, { employeeIds: [employeeId], patch })).rejects.toThrow(/Mark exit/);
+    }
+    expect(await t.run((ctx) => ctx.db.get(employeeId))).not.toHaveProperty("exitDate");
+    expect(await t.run((ctx) => ctx.db.query("hrChecklists").collect())).toEqual([]);
+    // Someone on notice is not made active again with their last day still set.
+    await hr.mutation(api.hrEmployees.markExit, { employeeId, status: "notice_period", exitDate: "2026-10-15" });
+    await expect(hr.mutation(api.hrEmployees.update, { employeeId, patch: { status: "active" } })).rejects.toThrow(/Reinstate/);
+    await expect(hr.mutation(api.hrEmployees.bulkUpdate, { employeeIds: [employeeId], patch: { status: "probation" } })).rejects.toThrow(/Reinstate/);
+    // Other HR fields still change while they serve their notice.
+    await hr.mutation(api.hrEmployees.update, { employeeId, patch: { workLocation: "Pune" } });
+    expect(await t.run((ctx) => ctx.db.get(employeeId))).toMatchObject({ status: "notice_period", exitDate: "2026-10-15", workLocation: "Pune" });
+  });
+
+  it("markExit corrects the day or the reason without a reinstate, also once the login is off", async () => {
+    const { t, ids, hr, employee } = await setup();
+    const employeeId = ids.employee.employee;
+    // A notice period whose day has already gone is over at once, so they are in the ex-employee list now.
+    await hr.mutation(api.hrEmployees.markExit, { employeeId, status: "notice_period", exitDate: "2026-09-10", exitReason: "Moving" });
+    expect(await t.run((ctx) => ctx.db.get(employeeId))).toMatchObject({ status: "resigned", exitDate: "2026-09-10" });
+    expect((await hr.query(api.hrEmployees.former, {})).map((f) => f.name)).toEqual(["employee"]);
+    expect(await t.run((ctx) => ctx.db.get(ids.employee.user))).toMatchObject({ isDeactivated: true });
+    // The team finishes the checklist; the reason is then corrected with the login off: no second checklist.
+    const [list] = await t.run((ctx) => ctx.db.query("hrChecklists").collect());
+    await hr.mutation(api.hrChecklists.complete, { checklistId: list._id });
+    await hr.mutation(api.hrEmployees.markExit, { employeeId, status: "resigned", exitDate: "2026-09-10", exitReason: "Moving cities" });
+    expect(await t.run((ctx) => ctx.db.get(employeeId))).toMatchObject({ exitReason: "Moving cities" });
+    expect(await t.run((ctx) => ctx.db.query("hrChecklists").collect())).toHaveLength(1);
+    expect(await employee.query(api.hrms.me, {})).toBeNull();
+    // The day was wrong: it is still to come, so the login follows it back on until then.
+    await hr.mutation(api.hrEmployees.markExit, { employeeId, status: "notice_period", exitDate: "2026-09-30" });
+    expect(await employee.query(api.hrms.me, {})).toMatchObject({ role: "employee" });
+    expect(await t.mutation(internal.hrJobs.processExits, { date: "2026-10-01" })).toMatchObject({ processed: 1 });
+    expect(await employee.query(api.hrms.me, {})).toBeNull();
+    // Still not for someone who never left: a login switched off for another reason is not reached.
+    const { setLoginOff } = await import("../convex/lib/hrms");
+    await t.run((ctx) => setLoginOff(ctx, ids.peer.user, true));
+    await expect(hr.mutation(api.hrEmployees.markExit, { employeeId: ids.peer.employee, status: "resigned", exitDate: "2026-09-01" })).rejects.toThrow(/Employee not found/);
+  });
+
+  it("reinstate leaves nothing to switch the login off later", async () => {
+    const { t, ids, hr, employee } = await setup();
+    const employeeId = ids.employee.employee;
+    await hr.mutation(api.hrEmployees.markExit, { employeeId, status: "notice_period", exitDate: "2026-09-20" });
+    await hr.mutation(api.hrEmployees.reinstate, { employeeId });
+    expect(await t.run((ctx) => ctx.db.get(employeeId))).toMatchObject({ status: "active" });
+    expect(await t.run((ctx) => ctx.db.get(employeeId))).not.toHaveProperty("exitDate");
+    expect((await t.mutation(internal.hrJobs.processExits, { date: "2026-09-25" })).processed).toBe(0);
+    expect(await employee.query(api.hrms.me, {})).toMatchObject({ role: "employee" });
+  });
+
   it("markExit with a day already gone switches the login off at once", async () => {
-    const { t, ids, hr, employee, manager } = await setup();
+    const { t, ids, as, hr, employee, manager } = await setup();
     const employeeId = ids.employee.employee;
     const session = await t.run((ctx) => ctx.db.insert("authSessions", { userId: ids.employee.user, expirationTime: Date.now() + 1e9 }));
     await hr.mutation(api.hrEmployees.markExit, { employeeId, status: "terminated", exitDate: "2026-09-14", exitReason: "Misconduct" });
@@ -1458,7 +1579,17 @@ describe("people who leave", () => {
     expect((await hr.query(api.hrEmployees.list, {})).map((e) => e.name)).toEqual(["hr", "manager", "other", "peer"]);
     expect((await hr.query(api.hrEmployees.options, {})).map((e) => e.name)).not.toContain("employee");
     expect((await hr.query(api.hrOrg.chart, {})).people.map((p) => p.name)).not.toContain("employee");
-    expect(await hr.query(api.hrEmployees.get, { employeeId })).toBeNull();
+    // HR and above still open their profile, marked as gone; nobody else gets anything.
+    const left = { name: "employee", status: "terminated", exitDate: "2026-09-14", exitReason: "Misconduct", hasLeft: true, loginOff: true };
+    expect(await hr.query(api.hrEmployees.get, { employeeId })).toMatchObject({ ...left, canEdit: false, isSelf: false, reports: [] });
+    expect(await hr.query(api.hrEmployees.profileFor, { employeeId })).toMatchObject(left);
+    const admin = await t.run((ctx) => person(ctx, "admin", { role: "admin", isSuperAdmin: true }));
+    expect(await as(admin).query(api.hrEmployees.profileFor, { employeeId })).toMatchObject(left);
+    expect(await manager.query(api.hrEmployees.get, { employeeId })).toBeNull();
+    await expect(manager.query(api.hrEmployees.profileFor, { employeeId })).rejects.toThrow(/do not have access/);
+    expect(await as(ids.peer).query(api.hrEmployees.get, { employeeId })).toBeNull();
+    // Someone still on staff reads as not gone.
+    expect(await hr.query(api.hrEmployees.get, { employeeId: ids.peer.employee })).toMatchObject({ hasLeft: false, loginOff: false });
     expect(await hr.query(api.hrChecklists.listOpen, {})).toMatchObject([{ employeeName: "employee", kind: "offboarding", anchorDate: "2026-09-14" }]);
     expect((await manager.query(api.hrChecklists.myOpenItems, {})).map((i) => i.employeeName)).toContain("employee");
     // HR still files their letters and reads their vault.
@@ -1535,13 +1666,20 @@ describe("people who leave", () => {
     await expect(manager.query(api.hrEmployees.former, {})).rejects.toThrow("Not authorized");
     expect(await hr.query(api.hrEmployees.former, {})).toEqual([]);
     await hr.mutation(api.hrEmployees.markExit, { employeeId, status: "resigned", exitDate: "2026-09-10", exitReason: "Moving cities" });
-    // On notice is not yet former; resigned with the day still to come is, with the login on.
+    // On notice is not yet former; resigned on their last day (today) is, with the login still on.
     await hr.mutation(api.hrEmployees.markExit, { employeeId: ids.peer.employee, status: "notice_period", exitDate: "2026-10-15" });
-    await hr.mutation(api.hrEmployees.markExit, { employeeId: ids.other.employee, status: "resigned", exitDate: "2026-09-30" });
+    // A last day still to come is a notice period, never resigned or terminated.
+    for (const status of ["resigned", "terminated"] as const) {
+      await expect(
+        hr.mutation(api.hrEmployees.markExit, { employeeId: ids.other.employee, status, exitDate: "2026-09-30" }),
+      ).rejects.toThrow(/notice period/);
+    }
+    await hr.mutation(api.hrEmployees.markExit, { employeeId: ids.other.employee, status: "resigned", exitDate: "2026-09-15" });
     expect(await hr.query(api.hrEmployees.former, {})).toEqual([
-      expect.objectContaining({ name: "other", exitDate: "2026-09-30", exitReason: null, loginOff: false }),
+      expect.objectContaining({ name: "other", exitDate: "2026-09-15", exitReason: null, loginOff: false }),
       {
         _id: employeeId,
+        canReinstate: true,
         name: "employee",
         designation: "Designer",
         avatarUrl: null,
@@ -1588,6 +1726,35 @@ describe("people who leave", () => {
     await as(admin).mutation(api.hrEmployees.reinstate, { employeeId: admin2.employee });
     expect(await as(admin2).query(api.hrms.me, {})).toMatchObject({ role: "admin" });
   });
+
+  it("former says who may reinstate whom, by reinstate's own rule", async () => {
+    const { t, ids, as, hr } = await setup();
+    const admin = await t.run((ctx) => person(ctx, "admin", { role: "admin", isSuperAdmin: true }));
+    const admin2 = await t.run((ctx) => person(ctx, "admin2", { role: "admin", isSuperAdmin: true }));
+    const hr2 = await t.run((ctx) => person(ctx, "hr2", { role: "admin", isHR: true }));
+    // HR leaving today (login still on), a super admin gone, an employee gone whose account was then removed.
+    await as(admin).mutation(api.hrEmployees.markExit, { employeeId: ids.hr.employee, status: "resigned", exitDate: "2026-09-15" });
+    await as(admin).mutation(api.hrEmployees.markExit, { employeeId: admin2.employee, status: "resigned", exitDate: "2026-09-01" });
+    await hr.mutation(api.hrEmployees.markExit, { employeeId: ids.peer.employee, status: "terminated", exitDate: "2026-09-02" });
+    await hr.mutation(api.hrEmployees.markExit, { employeeId: ids.other.employee, status: "resigned", exitDate: "2026-09-03" });
+    await t.run((ctx) => ctx.db.delete(ids.other.user));
+    const can = async (who: typeof hr) =>
+      Object.fromEntries((await who.query(api.hrEmployees.former, {})).map((f) => [f._id, f.canReinstate]));
+    const rows = { hr: ids.hr.employee, admin2: admin2.employee, peer: ids.peer.employee, other: ids.other.employee };
+    const expected = {
+      hr: { hr: false, admin2: false, peer: true, other: false },
+      hr2: { hr: true, admin2: false, peer: true, other: false },
+      admin: { hr: true, admin2: true, peer: true, other: false },
+    };
+    for (const [name, who] of [["hr", hr], ["hr2", as(hr2)], ["admin", as(admin)]] as const) {
+      const got = await can(who);
+      expect(Object.fromEntries(Object.entries(rows).map(([k, id]) => [k, got[id]]))).toEqual(expected[name]);
+    }
+    // And the mutation agrees where it says no.
+    await expect(hr.mutation(api.hrEmployees.reinstate, { employeeId: ids.hr.employee })).rejects.toThrow(/your own HR details/);
+    await expect(as(hr2).mutation(api.hrEmployees.reinstate, { employeeId: admin2.employee })).rejects.toThrow(/Only a super admin/);
+    await expect(as(admin).mutation(api.hrEmployees.reinstate, { employeeId: ids.other.employee })).rejects.toThrow(/Employee not found/);
+  });
 });
 
 describe("announcements", () => {
@@ -1608,35 +1775,82 @@ describe("announcements", () => {
       (await t.run((ctx) => ctx.db.query("notifications").collect())).filter((n) => n.kind === "announcement.posted" && n.title === title);
 
     await expect(employee.mutation(api.hrAnnouncements.create, { title: "Hello", body: "Hi", pinned: false })).rejects.toThrow("Not authorized");
-    // Company wide, from a manager: all staff but the author.
-    await manager.mutation(api.hrAnnouncements.create, { title: "Office closed Friday", body: "x".repeat(200), pinned: false });
+    // A reporting manager posts to their own department only.
+    await expect(manager.mutation(api.hrAnnouncements.create, { title: "All", body: "x", pinned: false })).rejects.toThrow(/your own department only/);
+    await expect(manager.mutation(api.hrAnnouncements.create, { title: "Sales", body: "x", pinned: false, departmentId: sales.dept })).rejects.toThrow(/your own department only/);
+
+    // Company wide, from HR: all staff but the author.
+    await hr.mutation(api.hrAnnouncements.create, { title: "Office closed Friday", body: "x".repeat(200), pinned: false });
     const wide = await bells("Office closed Friday");
     expect(wide.map((n) => n.recipientId).sort()).toEqual(
-      [ids.hr.user, ids.employee.user, ids.other.user, ids.peer.user, sales.seller.user].sort(),
+      [ids.manager.user, ids.employee.user, ids.other.user, ids.peer.user, sales.seller.user].sort(),
     );
-    expect(wide[0]).toMatchObject({ type: "hrms", href: "/hrms/announcements", triggeredBy: ids.manager.user, read: false });
+    expect(wide[0]).toMatchObject({ type: "hrms", href: "/hrms/announcements", triggeredBy: ids.hr.user, read: false });
     expect(wide[0].message).toHaveLength(158);
 
+    // The manager's own department: the others in it.
+    vi.advanceTimersByTime(1000);
+    const lunch = await manager.mutation(api.hrAnnouncements.create, { title: "Team lunch", body: "Thu", pinned: false, departmentId: ids.dept });
+    expect((await bells("Design: Team lunch")).map((n) => n.recipientId).sort()).toEqual(
+      [ids.hr.user, ids.employee.user, ids.other.user, ids.peer.user].sort(),
+    );
     // One department, from HR, who is not in it.
+    vi.advanceTimersByTime(1000);
     const salesOnly = await hr.mutation(api.hrAnnouncements.create, { title: "Targets", body: "Q3", pinned: true, departmentId: sales.dept });
     expect((await bells("Sales: Targets")).map((n) => n.recipientId)).toEqual([sales.seller.user]);
     // Their own department, HR among them: the others in it, not HR.
+    vi.advanceTimersByTime(1000);
     await hr.mutation(api.hrAnnouncements.create, { title: "Review", body: "Fri", pinned: false, departmentId: ids.dept });
     expect((await bells("Design: Review")).map((n) => n.recipientId).sort()).toEqual(
       [ids.manager.user, ids.employee.user, ids.other.user, ids.peer.user].sort(),
     );
 
-    // The list is the HRMS app's: company wide and the viewer's department, pinned first.
+    // Staff see company wide and their own department's, pinned first; HR and super admins see every one.
     expect((await peer.query(api.hrAnnouncements.list, {})).map((a) => [a.title, a.authorName, a.canManage])).toEqual([
       ["Review", "hr", false],
-      ["Office closed Friday", "manager", false],
+      ["Team lunch", "manager", false],
+      ["Office closed Friday", "hr", false],
     ]);
     expect((await t.withIdentity({ subject: `${sales.seller.user}|session` }).query(api.hrAnnouncements.list, {})).map((a) => a.title)).toEqual([
       "Targets",
       "Office closed Friday",
     ]);
+    expect((await hr.query(api.hrAnnouncements.list, {})).map((a) => [a.title, a.canManage])).toEqual([
+      ["Targets", true],
+      ["Review", true],
+      ["Team lunch", true],
+      ["Office closed Friday", true],
+    ]);
+    // Others remove only their own; HR removes any.
     await expect(peer.mutation(api.hrAnnouncements.remove, { announcementId: salesOnly })).rejects.toThrow(/your own announcements/);
+    await expect(manager.mutation(api.hrAnnouncements.remove, { announcementId: salesOnly })).rejects.toThrow(/your own announcements/);
     await expect(manager.mutation(api.hrAnnouncements.togglePin, { announcementId: salesOnly })).rejects.toThrow("Not authorized");
+    await hr.mutation(api.hrAnnouncements.remove, { announcementId: lunch });
+    expect((await manager.query(api.hrAnnouncements.list, {})).map((a) => a.title)).toEqual(["Review", "Office closed Friday"]);
+  });
+});
+
+describe("the hover card", () => {
+  it("reads a day off from the person's shift, not from the calendar", async () => {
+    const { t, ids, hr } = await setup();
+    // 15 Sept 2026 is a Tuesday. A shift that works Wednesday to Sunday has it off; the default works it.
+    await t.run(async (ctx) => {
+      const shiftId = await ctx.db.insert("hrShifts", {
+        name: "Weekend crew",
+        startTime: "09:30",
+        endTime: "18:30",
+        graceMinutes: 15,
+        fullDayMinutes: 480,
+        halfDayMinutes: 240,
+        workingDays: [0, 3, 4, 5, 6],
+        timezone: "Asia/Kolkata",
+        isDefault: false,
+        active: true,
+      });
+      await ctx.db.patch(ids.employee.employee, { shiftId });
+    });
+    expect(await hr.query(api.hrOrg.cardFor, { employeeId: ids.employee.employee })).toMatchObject({ todayStatus: "weekend" });
+    expect(await hr.query(api.hrOrg.cardFor, { employeeId: ids.peer.employee })).toMatchObject({ todayStatus: null });
   });
 });
 
