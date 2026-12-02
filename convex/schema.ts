@@ -1645,7 +1645,8 @@ export default defineSchema({
     internshipEnd: v.optional(v.string()), // YYYY-MM-DD
   })
     .index("by_user", ["userId"])
-    .index("by_manager", ["managerId"]),
+    .index("by_manager", ["managerId"])
+    .index("by_employee_code", ["employeeCode"]),
   /** Who changed what in HRMS (lib/hrms logAudit). Same shape as the HRMS app's auditLog. */
   hrAuditLog: defineTable({
     actorId: v.optional(v.id("employees")),
@@ -1724,7 +1725,8 @@ export default defineSchema({
     lastNotifiedAt: v.optional(v.number()),
   })
     .index("by_employee", ["employeeId", "createdAt"])
-    .index("by_expiry", ["expiresOn"]),
+    .index("by_expiry", ["expiresOn"])
+    .index("by_storage", ["storageId"]),
 
   hrChecklistTemplates: defineTable({
     name: v.string(),

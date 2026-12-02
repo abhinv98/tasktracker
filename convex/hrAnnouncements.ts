@@ -20,8 +20,10 @@ export const list = query({
       .order("desc")
       .collect();
 
+    // HR and super admins see every announcement; others company-wide and their own department's.
+    const everything = atLeast(viewer.role, "hr");
     const visible = all.filter(
-      (a) => !a.departmentId || a.departmentId === viewer.departmentId,
+      (a) => everything || !a.departmentId || a.departmentId === viewer.departmentId,
     );
     visible.sort((a, b) => {
       if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
@@ -57,6 +59,10 @@ export const create = mutation({
   },
   handler: async (ctx, args) => {
     const viewer = await requireRole(ctx, "manager");
+    // HR and super admins post company-wide or to any department; a reporting manager to their own department only.
+    if (!atLeast(viewer.role, "hr") && (!args.departmentId || args.departmentId !== viewer.departmentId)) {
+      throw new Error("You can post to your own department only. HR posts company-wide and to other departments.");
+    }
     const id = await ctx.db.insert("hrAnnouncements", {
       ...args,
       authorId: viewer._id,

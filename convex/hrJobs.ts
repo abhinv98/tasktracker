@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import { internalMutation, MutationCtx } from "./_generated/server";
 import { Doc, Id } from "./_generated/dataModel";
-import { addDays, indiaDate, isWeekend, parseDateKey, toDateKey } from "./lib/hrDates";
+import { addDays, indiaDate, isWeekend, parseDateKey } from "./lib/hrDates";
 import { joiningDateOf, logAudit, nameOf, readSettings, setLoginOff, staffLine, type StaffRow } from "./lib/hrms";
 import { hrRecipients, notify, notifyMany } from "./lib/hrNotify";
 import { accruedToDate } from "./hrLeaves";
@@ -369,7 +369,7 @@ const REMIND_EVERY_MS = 7 * 24 * 60 * 60 * 1000;
 export const notifyExpiringDocuments = internalMutation({
   args: {},
   handler: async (ctx) => {
-    const today = toDateKey(Date.now());
+    const today = indiaDate();
     const horizon = addDays(today, WINDOW_DAYS);
     const now = Date.now();
 
