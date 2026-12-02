@@ -57,6 +57,8 @@ const PATH_TO_TITLE: Record<string, string> = {
   "/my-brands": "My Brands",
   "/reports": "Reports",
   "/hrms": "HRMS",
+  "/hrms/dashboard": "Dashboard",
+  "/hrms/reports": "Reports",
   "/hrms/me": "My HR",
   "/hrms/people": "People",
   "/hrms/former": "Ex-employees",

@@ -194,7 +194,7 @@ async function ensureBalance(
 }
 
 /** Read-only view of a balance; queries can't write, so unallocated types use the type's default. */
-async function readBalance(
+export async function readBalance(
   ctx: Ctx,
   employeeId: Id<"employees">,
   leaveType: Doc<"hrLeaveTypes">,
