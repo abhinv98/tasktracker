@@ -1145,6 +1145,33 @@ export const importApplicants = mutation({
   },
 });
 
+/**
+ * Fill in what an applicant's form or sheet left blank. There is no screen for
+ * this yet, so it is run from the CLI:
+ *   npx convex run recruitment:setApplicantDetails '{"candidateId":"…","expectedCtc":"4 LPA"}'
+ * Only the fields given are changed.
+ */
+export const setApplicantDetails = internalMutation({
+  args: {
+    candidateId: v.id("recruitCandidates"),
+    experience: v.optional(v.string()),
+    currentCtc: v.optional(v.string()),
+    expectedCtc: v.optional(v.string()),
+    noticePeriod: v.optional(v.string()),
+  },
+  handler: async (ctx, { candidateId, experience, currentCtc, expectedCtc, noticePeriod }) => {
+    const c = await ctx.db.get(candidateId);
+    if (!c) throw new Error("No such applicant");
+    await ctx.db.patch(candidateId, {
+      ...(experience !== undefined ? { experience: clean(experience, 50) } : {}),
+      ...(currentCtc !== undefined ? { currentCtc: clean(currentCtc, 100) } : {}),
+      ...(expectedCtc !== undefined ? { expectedCtc: clean(expectedCtc, 100) } : {}),
+      ...(noticePeriod !== undefined ? { noticePeriod: clean(noticePeriod, 100) } : {}),
+    });
+    return { name: c.name };
+  },
+});
+
 /* ── One email to one candidate (the candidate panel) ──────── */
 
 const SUBJECT_MAX = 200;
