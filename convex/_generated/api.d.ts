@@ -43,6 +43,7 @@ import type * as hrDashboard from "../hrDashboard.js";
 import type * as hrDepartments from "../hrDepartments.js";
 import type * as hrDocuments from "../hrDocuments.js";
 import type * as hrEmployees from "../hrEmployees.js";
+import type * as hrImport from "../hrImport.js";
 import type * as hrJobs from "../hrJobs.js";
 import type * as hrLeaves from "../hrLeaves.js";
 import type * as hrOps from "../hrOps.js";
@@ -187,6 +188,7 @@ declare const fullApi: ApiFromModules<{
   hrDepartments: typeof hrDepartments;
   hrDocuments: typeof hrDocuments;
   hrEmployees: typeof hrEmployees;
+  hrImport: typeof hrImport;
   hrJobs: typeof hrJobs;
   hrLeaves: typeof hrLeaves;
   hrOps: typeof hrOps;
