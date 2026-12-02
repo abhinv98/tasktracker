@@ -69,3 +69,56 @@ export const checklistOwnerValidator = v.union(
   v.literal("finance"),
   v.literal("employee"),
 );
+
+// Payroll.
+export const payLineValidator = v.object({ label: v.string(), amount: v.number() });
+
+/** A salary's parts, shared by structures and revisions. Every amount but the CTC is monthly. */
+export const salaryParts = {
+  ctcAnnual: v.number(),
+  basic: v.number(),
+  hra: v.number(),
+  conveyance: v.number(),
+  specialAllowance: v.number(),
+  pfEmployee: v.number(),
+  /** Shown on the payslip, never deducted. Missing reads as the employee's amount. */
+  pfEmployer: v.optional(v.number()),
+  professionalTax: v.number(),
+  incomeTax: v.number(),
+};
+
+export const payDaysBasisValidator = v.union(
+  v.literal("calendar"),
+  v.literal("working"),
+  v.literal("fixed26"),
+  v.literal("fixed30"),
+);
+
+/** Payroll settings, kept on the one hrSettings row. Defaults are in lib/hrPay PAY_DEFAULTS. */
+export const paySettingsFields = {
+  legalName: v.optional(v.string()),
+  address: v.optional(v.string()),
+  pan: v.optional(v.string()),
+  tan: v.optional(v.string()),
+  pfNumber: v.optional(v.string()),
+  esiNumber: v.optional(v.string()),
+  ptNumber: v.optional(v.string()),
+  /** Day of the month salaries go out, 1 to 31. A shorter month pays on its last day. */
+  payDay: v.optional(v.number()),
+  payDaysBasis: v.optional(payDaysBasisValidator),
+  pfEnabled: v.optional(v.boolean()),
+  pfRate: v.optional(v.number()), // percent of basic
+  pfWageCeiling: v.optional(v.number()),
+  esiEnabled: v.optional(v.boolean()),
+  esiEmployeeRate: v.optional(v.number()), // percent
+  esiEmployerRate: v.optional(v.number()), // percent
+  esiCeiling: v.optional(v.number()), // monthly gross at or below this pays ESI
+  ptEnabled: v.optional(v.boolean()),
+  tdsFromDeclarations: v.optional(v.boolean()),
+  payslipFooter: v.optional(v.string()),
+  // YYYY-MM-DD. A window with neither date is always open.
+  declarationOpensOn: v.optional(v.string()),
+  declarationClosesOn: v.optional(v.string()),
+  proofOpensOn: v.optional(v.string()),
+  proofClosesOn: v.optional(v.string()),
+};
