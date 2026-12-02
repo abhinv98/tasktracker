@@ -44,6 +44,9 @@ import {
   IdCard,
   CalendarCheck,
   Settings,
+  UserX,
+  Network,
+  ListChecks,
   type LucideIcon,
 } from "lucide-react";
 import { Doc } from "@/convex/_generated/dataModel";
@@ -99,7 +102,11 @@ const ROUTE_ICONS: Record<string, LucideIcon> = {
   "/hrms/me": IdCard,
   "/hrms/attendance": CalendarCheck,
   "/hrms/leave": CalendarDays,
+  "/hrms/announcements": Megaphone,
   "/hrms/people": Users,
+  "/hrms/org": Network,
+  "/hrms/checklists": ListChecks,
+  "/hrms/former": UserX,
   "/hrms/settings": Settings,
 };
 
@@ -119,6 +126,8 @@ interface NavCategory {
     hrmsOnly?: boolean;
     /** Inside HRMS: HR and super admins only. */
     hrmsFullOnly?: boolean;
+    /** HR and above, or someone with a checklist of their own, of a report, or a step to do. */
+    hrmsChecklistsOnly?: boolean;
     /** Is this the current place? For an item that stands for several pages (its tabs). */
     active?: (path: string) => boolean;
     /** Active on its own address only, not on the pages beneath it. */
@@ -303,7 +312,11 @@ const HRMS_NAV: NavCategory[] = [
       { href: "/hrms/me", label: "My HR" },
       { href: "/hrms/attendance", label: "Attendance" },
       { href: "/hrms/leave", label: "Leave" },
-      { href: "/hrms/people", label: "People", hrmsFullOnly: true },
+      { href: "/hrms/announcements", label: "Announcements" },
+      { href: "/hrms/people", label: "People" },
+      { href: "/hrms/org", label: "Org chart" },
+      { href: "/hrms/checklists", label: "Checklists", hrmsChecklistsOnly: true },
+      { href: "/hrms/former", label: "Ex-employees", hrmsFullOnly: true },
       { href: "/hrms/settings", label: "Settings", hrmsFullOnly: true },
     ],
   },
@@ -335,6 +348,14 @@ export function Sidebar({ user, open, onClose }: SidebarProps) {
   const hrmsFull = !!hrmsRole && atLeast(hrmsRole, "hr");
   const inHrms = pathname.startsWith("/hrms") && !!hrmsRole;
   const inArea = (inRecruitment && canRecruit) || inHrms;
+  // Checklists show for HR and above, and for anyone who has one to look at:
+  // their own, a report's, or a step that is theirs to do. Asked only inside
+  // HRMS, and only once the person's HR record exists (the queries need it).
+  const hrmsMe = useQuery(api.hrms.me, inHrms && !hrmsFull ? {} : "skip");
+  const askChecklists = !!hrmsMe?.employeeId;
+  const myChecklists = useQuery(api.hrChecklists.listOpen, askChecklists ? { includeDone: true } : "skip");
+  const mySteps = useQuery(api.hrChecklists.myOpenItems, askChecklists ? {} : "skip");
+  const hrmsChecklists = hrmsFull || !!myChecklists?.length || !!mySteps?.length;
   // Oversight lives as a tab inside Work Log (no standalone nav item).
   const baseNav: NavCategory[] =
     inRecruitment && canRecruit
@@ -354,7 +375,8 @@ export function Sidebar({ user, open, onClose }: SidebarProps) {
           (!i.recruitOnly || canRecruit) &&
           (!i.recruitFullOnly || recruitFull) &&
           (!i.hrmsOnly || !!hrmsRole) &&
-          (!i.hrmsFullOnly || hrmsFull)
+          (!i.hrmsFullOnly || hrmsFull) &&
+          (!i.hrmsChecklistsOnly || hrmsChecklists)
       ),
     }))
     .filter((cat) => cat.items.length > 0);

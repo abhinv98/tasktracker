@@ -6,11 +6,48 @@ import {
   Editor,
   Field,
   perform,
+  SelectField,
 } from "@/components/hrms/workflows/shared";
 import { useMutation, useQuery } from "convex/react";
 import { useState } from "react";
 import { api } from "@/convex/_generated/api";
-import { Doc } from "@/convex/_generated/dataModel";
+import { Doc, Id } from "@/convex/_generated/dataModel";
+/** Put one person on a shift, from their profile. HR and above; HR's own is set by someone else. */
+export function ShiftPicker({
+  employeeId,
+  current,
+}: {
+  employeeId: Id<"employees">;
+  current?: Id<"hrShifts">;
+}) {
+  const shifts = useQuery(api.hrShifts.list);
+  const assign = useMutation(api.hrShifts.assign);
+  return (
+    <SelectField
+      label="Work shift"
+      value={current ?? ""}
+      onChange={(v) =>
+        void perform(
+          () =>
+            assign({
+              employeeId,
+              shiftId: v ? (v as Id<"hrShifts">) : undefined,
+            }),
+          "Shift updated.",
+        )
+      }
+      options={[
+        { value: "", label: "Company default" },
+        ...(shifts ?? [])
+          .filter((s) => s.active)
+          .map((s) => ({
+            value: s._id,
+            label: `${s.name}, ${s.startTime} to ${s.endTime}`,
+          })),
+      ]}
+    />
+  );
+}
 export function ShiftSettings() {
   const rows = useQuery(api.hrShifts.list);
   const seed = useMutation(api.hrShifts.ensureDefault);

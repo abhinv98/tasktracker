@@ -2,6 +2,7 @@
 
 import { useQuery } from "convex/react";
 import { CalendarOff, Pencil, Sparkles } from "lucide-react";
+import Link from "next/link";
 import { useState } from "react";
 
 import { StatusBadge } from "@/components/hrms/status-badge";
@@ -152,7 +153,10 @@ export function DayRoster({
                 return (
                   <TableRow key={row.employeeId}>
                     <TableCell className="pl-3">
-                      <div className="flex items-center gap-3">
+                      <Link
+                        href={`/hrms/people/${row.employeeId}`}
+                        className="flex items-center gap-3"
+                      >
                         <Avatar className="size-7">
                           <AvatarFallback className="text-[10px]">
                             {initials(row.name)}
@@ -164,7 +168,7 @@ export function DayRoster({
                             {row.designation}
                           </div>
                         </div>
-                      </div>
+                      </Link>
                     </TableCell>
                     <TableCell className="text-sm text-muted-foreground">
                       {row.departmentName ?? "-"}

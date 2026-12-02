@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
+import { DepartmentsPanel } from "@/components/hrms/settings/departments-panel";
 import { LeaveRules } from "@/components/hrms/settings/leave-rules";
 import { ShiftSettings } from "@/components/hrms/settings/shift-settings";
 import { AppSelect } from "@/components/hrms/app-select";
@@ -35,7 +36,7 @@ import { formatDate, todayKey } from "@/lib/hrms/format";
 import { api } from "@/convex/_generated/api";
 import { atLeast } from "@/convex/lib/hrmsRole";
 
-/** HRMS settings: leave, holidays and shifts. HR and super admins only; the server refuses everyone else too. */
+/** HRMS settings: leave, holidays, shifts and departments. HR and super admins only; the server refuses everyone else too. */
 export default function HrmsSettingsPage() {
   const me = useQuery(api.hrms.me);
   const router = useRouter();
@@ -52,6 +53,7 @@ export default function HrmsSettingsPage() {
           <TabsTrigger value="leave">Leave</TabsTrigger>
           <TabsTrigger value="holidays">Holidays</TabsTrigger>
           <TabsTrigger value="shifts">Shifts</TabsTrigger>
+          <TabsTrigger value="departments">Departments</TabsTrigger>
         </TabsList>
         <TabsContent value="leave" className="mt-6">
           <ApprovalSteps />
@@ -64,6 +66,9 @@ export default function HrmsSettingsPage() {
         <TabsContent value="shifts" className="mt-6">
           <AttendanceStart />
           <ShiftSettings />
+        </TabsContent>
+        <TabsContent value="departments" className="mt-6">
+          <DepartmentsPanel />
         </TabsContent>
       </Tabs>
     </div>

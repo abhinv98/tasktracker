@@ -1,5 +1,7 @@
 import { toast } from "sonner";
 
+import { errorText } from "@/lib/hrms/utils";
+
 /**
  * Confirm-by-undo. Show the outcome as a toast with an Undo button for a few
  * seconds instead of asking "are you sure?" beforehand. The `undo` callback
@@ -24,9 +26,7 @@ export function toastUndo(
           await undo();
           toast("Undone.");
         } catch (error) {
-          toast.error(
-            error instanceof Error ? error.message : "Could not undo.",
-          );
+          toast.error(errorText(error, "Could not undo."));
         }
       },
     },

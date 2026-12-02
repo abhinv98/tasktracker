@@ -11,6 +11,7 @@ import { Input } from "@/components/hrms/ui/input";
 import { Label } from "@/components/hrms/ui/label";
 import { ReactNode, useState } from "react";
 import { toast } from "sonner";
+import { errorText } from "@/lib/hrms/utils";
 export async function perform(
   action: () => Promise<unknown>,
   message = "Saved.",
@@ -20,9 +21,7 @@ export async function perform(
     toast.success(message);
     return true;
   } catch (e) {
-    toast.error(
-      e instanceof Error ? e.message : "Could not save. Please try again.",
-    );
+    toast.error(errorText(e, "Could not save. Please try again."));
     return false;
   }
 }

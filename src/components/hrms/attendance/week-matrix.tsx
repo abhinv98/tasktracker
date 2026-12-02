@@ -2,6 +2,7 @@
 
 import { useQuery } from "convex/react";
 import { FunctionReturnType } from "convex/server";
+import Link from "next/link";
 
 import { Avatar, AvatarFallback } from "@/components/hrms/ui/avatar";
 import { Skeleton } from "@/components/hrms/ui/skeleton";
@@ -95,7 +96,10 @@ export function WeekMatrix({
               {data.rows.map((row) => (
                 <TableRow key={row.employeeId}>
                   <TableCell className="pl-3">
-                    <div className="flex items-center gap-3">
+                    <Link
+                      href={`/hrms/people/${row.employeeId}`}
+                      className="flex items-center gap-3"
+                    >
                       <Avatar className="size-7">
                         <AvatarFallback className="text-[10px]">
                           {initials(row.name)}
@@ -107,7 +111,7 @@ export function WeekMatrix({
                           {row.departmentName ?? row.designation}
                         </div>
                       </div>
-                    </div>
+                    </Link>
                   </TableCell>
                   {row.cells.map((cell, i) => (
                     <TableCell
