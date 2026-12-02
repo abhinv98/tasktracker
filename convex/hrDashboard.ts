@@ -16,6 +16,7 @@ import { addDays, indiaDate, monthRange, parseDateKey, toDateKey } from "./lib/h
 import { employedOn, workingOn } from "./hrAttendance";
 import { dueStatus } from "./hrChecklists";
 import { activeLeaveTypes, readBalance } from "./hrLeaves";
+import { probationEndOf } from "./hrJobs";
 import { resolveShift } from "./hrShifts";
 
 // The HRMS dashboard and the HR report. Both only read. `overview` is cut to
@@ -23,8 +24,6 @@ import { resolveShift } from "./hrShifts";
 
 /** How far ahead HR is shown probations ending, exits and expiring documents. */
 const AHEAD_DAYS = 30;
-/** As hrJobs: a probation with no end date runs this long from joining. */
-const PROBATION_DEFAULT_DAYS = 90;
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -165,10 +164,11 @@ export const overview = query({
       .slice(0, 5)
       .map((h) => ({ _id: h._id, name: h.name, date: h.date, optional: h.optional }));
 
-    // Company-wide and the viewer's own department, pinned first (as hrAnnouncements.list).
+    // As hrAnnouncements.list: HR and super admins every one, others company-wide
+    // and their own department's, pinned first.
     const announcements = await Promise.all(
       (await ctx.db.query("hrAnnouncements").withIndex("by_publishedAt").order("desc").collect())
-        .filter((a) => !a.departmentId || a.departmentId === viewer.departmentId)
+        .filter((a) => isHR || !a.departmentId || a.departmentId === viewer.departmentId)
         .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.publishedAt - a.publishedAt)
         .slice(0, 3)
         .map(async (a) => ({
@@ -259,9 +259,13 @@ export const overview = query({
         ),
         openChecklists: checklists.length,
         // Overdue ones stay until HR confirms or extends.
+        // Only where HR set a probation end or a joining date (hrJobs.probationEndOf).
         probationsEnding: line
           .filter((e) => e.status === "probation" && employedOn(e, today))
-          .map((e) => dated(e, e.probationEndDate ?? addDays(joiningDateOf(e), PROBATION_DEFAULT_DAYS)))
+          .flatMap((e) => {
+            const end = probationEndOf(e);
+            return end ? [dated(e, end)] : [];
+          })
           .filter((p) => p.date <= horizon)
           .sort((a, b) => a.date.localeCompare(b.date)),
         exitsComing: line

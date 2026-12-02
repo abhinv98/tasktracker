@@ -405,12 +405,17 @@ export const bulkUpdate = mutation({
     const ids = [...new Set(args.employeeIds)];
     if (ids.length === 0) throw new Error("Select at least one person.");
     const line = await staffLine(ctx);
+    let changed = 0;
     for (const id of ids) {
       const before = line.find((e) => e._id === id);
       if (!before) throw new Error("Employee not found.");
       requireMayEdit(viewer, before);
+      // Someone marked as leaving keeps that status until Mark exit or
+      // Reinstate: skipped, so the rest of the batch still goes through.
+      if (patch.status && EXIT_STATUSES.has(before.status) && !EXIT_STATUSES.has(patch.status)) continue;
       refuseExitFields(patch, before.status);
       await ctx.db.patch(id, patch);
+      changed++;
       const diff = diffFields(before, patch);
       await logAudit(ctx, viewer, {
         action: "employee.bulk_update",
@@ -422,7 +427,8 @@ export const bulkUpdate = mutation({
         after: diff.after,
       });
     }
-    return ids.length;
+    // How many were changed; the rest of `employeeIds` were skipped.
+    return changed;
   },
 });
 

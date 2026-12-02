@@ -40,8 +40,14 @@ export function BulkBar({
     setBusy(true);
     try {
       const count = await bulkUpdate({ employeeIds: ids, patch });
+      // The server skips anyone marked as leaving when the status changes.
+      const skipped = ids.length - count;
       toast.success(
-        `${done} for ${count} ${count === 1 ? "person" : "people"}.`,
+        `${done} for ${count} ${count === 1 ? "person" : "people"}.${
+          skipped
+            ? ` ${skipped} marked as leaving ${skipped === 1 ? "was" : "were"} skipped: use Mark exit or Reinstate on the profile.`
+            : ""
+        }`,
       );
       onClear();
     } catch (error) {

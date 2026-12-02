@@ -13,6 +13,7 @@ import {
 } from "./lib/hrms";
 import { notify } from "./lib/hrNotify";
 import { parseDateKey } from "./lib/hrDates";
+import { maySetManager } from "./lib/hrmsRole";
 
 /**
  * Shifts describe the working pattern a person is measured against: when the
@@ -373,6 +374,9 @@ export const assign = mutation({
     refuseOwn(viewer, args.employeeId, "shift");
     const employee = await staffOne(ctx, args.employeeId);
     if (!employee) throw new Error("Employee not found.");
+    if (!maySetManager(viewer.role, employee.user)) {
+      throw new Error("Only a super admin can change a super admin's shift.");
+    }
     const shift = args.shiftId ? await ctx.db.get(args.shiftId) : null;
     if (args.shiftId && !shift) throw new Error("Shift not found.");
     if (shift && !shift.active) throw new Error("That shift is archived.");

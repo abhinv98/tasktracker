@@ -1159,7 +1159,8 @@ describe("brought across: profile changes, documents and checklists", () => {
     const checklistId = await hr.mutation(api.hrChecklists.startFor, { employeeId: ids.employee.employee, kind: "onboarding" });
     const list = await manager.query(api.hrChecklists.get, { checklistId });
     expect(list).toMatchObject({ employeeName: "employee", canManage: true });
-    await expect(peer.query(api.hrChecklists.get, { checklistId })).rejects.toThrow(/do not have access/);
+    // Someone who may not open it gets nothing, as for a checklist that is gone, so an old link does not break the page.
+    expect(await peer.query(api.hrChecklists.get, { checklistId })).toBeNull();
     const managers = list!.items.find((i) => i.owner === "manager")!;
     expect(managers).toMatchObject({ assigneeName: "manager", due: "overdue" });
     expect((await manager.query(api.hrChecklists.myOpenItems, {}))[0]).toMatchObject({ href: `/hrms/checklists?id=${checklistId}` });
@@ -1523,7 +1524,10 @@ describe("people who leave", () => {
     // Someone on notice is not made active again with their last day still set.
     await hr.mutation(api.hrEmployees.markExit, { employeeId, status: "notice_period", exitDate: "2026-10-15" });
     await expect(hr.mutation(api.hrEmployees.update, { employeeId, patch: { status: "active" } })).rejects.toThrow(/Reinstate/);
-    await expect(hr.mutation(api.hrEmployees.bulkUpdate, { employeeIds: [employeeId], patch: { status: "probation" } })).rejects.toThrow(/Reinstate/);
+    // Bulk Status skips them and says how many it changed, so the rest of a selection still goes through.
+    expect(await hr.mutation(api.hrEmployees.bulkUpdate, { employeeIds: [employeeId, ids.peer.employee], patch: { status: "probation" } })).toBe(1);
+    expect(await t.run((ctx) => ctx.db.get(ids.peer.employee))).toMatchObject({ status: "probation" });
+    expect(await t.run((ctx) => ctx.db.get(employeeId))).toMatchObject({ status: "notice_period" });
     // Other HR fields still change while they serve their notice.
     await hr.mutation(api.hrEmployees.update, { employeeId, patch: { workLocation: "Pune" } });
     expect(await t.run((ctx) => ctx.db.get(employeeId))).toMatchObject({ status: "notice_period", exitDate: "2026-10-15", workLocation: "Pune" });

@@ -175,17 +175,18 @@ export const fromHrmsApp = internalMutation({
       report.reportsToSet++;
     }
 
+    // Each one made joins the list, so a code or date repeated in the old data goes in once.
     const types = await ctx.db.query("hrLeaveTypes").collect();
     for (const t of args.leaveTypes) {
       if (types.some((x) => same(x.code, t.code) || same(x.name, t.name))) continue;
-      await ctx.db.insert("hrLeaveTypes", { ...t, active: true });
+      types.push((await ctx.db.get(await ctx.db.insert("hrLeaveTypes", { ...t, active: true })))!);
       report.leaveTypesMade.push(t.name);
     }
 
     const holidays = await ctx.db.query("hrHolidays").collect();
     for (const h of args.holidays) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(h.date) || holidays.some((x) => x.date === h.date)) continue;
-      await ctx.db.insert("hrHolidays", { ...h, year: Number(h.date.slice(0, 4)) });
+      holidays.push((await ctx.db.get(await ctx.db.insert("hrHolidays", { ...h, year: Number(h.date.slice(0, 4)) })))!);
       report.holidaysMade.push(`${h.date} ${h.name}`);
     }
 

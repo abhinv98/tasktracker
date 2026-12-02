@@ -480,6 +480,15 @@ export const remindDue = internalMutation({
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const PROBATION_DEFAULT_DAYS = 90;
+
+/**
+ * When someone's probation ends: HR's date, else 90 days from the joining
+ * date HR set. null when HR set neither: the day the HR record was made is
+ * not a joining date, so nothing is worked out from it.
+ */
+export function probationEndOf(e: Pick<Doc<"employees">, "probationEndDate" | "joiningDate">) {
+  return e.probationEndDate ?? (e.joiningDate ? addDays(e.joiningDate, PROBATION_DEFAULT_DAYS) : null);
+}
 const PROBATION_LOOKAHEAD_DAYS = 7;
 const PROBATION_NUDGE_EVERY_DAYS = 10;
 
@@ -609,10 +618,8 @@ export const dailyPeopleEvents = internalMutation({
       }
 
       // ---- probation ending
-      if (employee.status === "probation") {
-        const endDate =
-          employee.probationEndDate ??
-          addDays(joiningDateOf(employee), PROBATION_DEFAULT_DAYS);
+      const endDate = employee.status === "probation" ? probationEndOf(employee) : null;
+      if (endDate) {
         if (endDate <= horizon) {
           const overdue = endDate < date;
           const kind = "people.probation_ending";

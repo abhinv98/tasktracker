@@ -315,19 +315,18 @@ export async function startChecklistFor(
   return checklistId;
 }
 
-async function requireChecklistAccess(
+async function mayOpenChecklist(
   ctx: Ctx,
   viewer: Viewer,
   checklist: Doc<"hrChecklists">,
 ) {
-  if (await canViewEmployee(ctx, viewer, checklist.employeeId)) return;
+  if (await canViewEmployee(ctx, viewer, checklist.employeeId)) return true;
   // Assignees of any step may open the checklist they are part of.
   const items = await ctx.db
     .query("hrChecklistItems")
     .withIndex("by_checklist", (q) => q.eq("checklistId", checklist._id))
     .collect();
-  if (items.some((i) => i.assigneeId === viewer._id)) return;
-  throw new Error("You do not have access to this checklist.");
+  return items.some((i) => i.assigneeId === viewer._id);
 }
 
 /** HR, the employee's manager, or the step's assignee may change a step. */
@@ -617,8 +616,9 @@ export const get = query({
   handler: async (ctx, args) => {
     const viewer = await requireViewer(ctx);
     const checklist = await ctx.db.get(args.checklistId);
-    if (!checklist) return null;
-    await requireChecklistAccess(ctx, viewer, checklist);
+    // Gone, or not theirs to open (an old link, a step moved to someone
+    // else): null, which the page shows as not found instead of failing.
+    if (!checklist || !(await mayOpenChecklist(ctx, viewer, checklist))) return null;
     const people = await peopleMap(ctx);
     const employee = people.get(checklist.employeeId);
     const person = await displayPerson(ctx, people, checklist.employeeId);

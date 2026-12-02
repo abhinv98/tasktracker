@@ -129,6 +129,19 @@ describe("moving the old HRMS app's data", () => {
     expect(await t.run((ctx) => ctx.db.query("hrShifts").collect())).toMatchObject([{ startTime: "10:30", endTime: "19:30", isDefault: true }]);
   });
 
+  it("a leave type code or a holiday date repeated in the old data goes in once", async () => {
+    const { t, payload } = await setup();
+    const p = payload(false);
+    p.leaveTypes.push({ name: "Casual Leave (old)", code: "cl", annualQuota: 10, paid: true });
+    p.holidays.push({ name: "Xmas", date: "2026-12-25", optional: true });
+    expect(await t.mutation(internal.hrImport.fromHrmsApp, p)).toMatchObject({
+      leaveTypesMade: ["Casual leave"],
+      holidaysMade: ["2026-12-25 Christmas"],
+    });
+    expect(await t.run((ctx) => ctx.db.query("hrLeaveTypes").collect())).toHaveLength(1);
+    expect(await t.run((ctx) => ctx.db.query("hrHolidays").collect())).toHaveLength(1);
+  });
+
   it("leaves a shift's hours alone once HR has set them here", async () => {
     const { t, payload } = await setup();
     await t.mutation(internal.hrImport.fromHrmsApp, payload(false));
