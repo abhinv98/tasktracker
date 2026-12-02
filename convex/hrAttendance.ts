@@ -274,7 +274,7 @@ export const forEmployeeMonth = query({
 type AttendanceStatus = Doc<"hrAttendance">["status"];
 
 /** A working day on this shift; with no shift, Monday to Friday. */
-function workingOn(shift: ShiftLike | null | undefined, date: string) {
+export function workingOn(shift: ShiftLike | null | undefined, date: string) {
   return shift ? isWorkingDayOn(shift, date) : !isWeekend(date);
 }
 
@@ -288,7 +288,7 @@ async function shiftsOf(ctx: QueryCtx, people: Doc<"employees">[]) {
  * not status: a person on notice is still expected in until their last day,
  * and a leaver with no exit date recorded is treated as gone.
  */
-function employedOn(employee: Doc<"employees">, date: string) {
+export function employedOn(employee: Doc<"employees">, date: string) {
   if (joiningDateOf(employee) > date) return false;
   if (employee.exitDate) return employee.exitDate >= date;
   return employee.status !== "resigned" && employee.status !== "terminated";

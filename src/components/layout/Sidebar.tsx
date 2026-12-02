@@ -8,6 +8,7 @@ import { api } from "@/convex/_generated/api";
 import {
   AudioLines,
   LayoutGrid,
+  LayoutDashboard,
   Briefcase,
   Users,
   Shield,
@@ -96,6 +97,8 @@ const ROUTE_ICONS: Record<string, LucideIcon> = {
   "/petty-cash": Wallet,
   "/meetings": AudioLines,
   "/calendar": CalendarDays,
+  "/hrms/dashboard": LayoutDashboard,
+  "/hrms/reports": BarChart3,
   "/hrms/me": IdCard,
   "/hrms/attendance": CalendarCheck,
   "/hrms/leave": CalendarDays,
@@ -300,9 +303,11 @@ const HRMS_NAV: NavCategory[] = [
   {
     category: "HRMS",
     items: [
+      { href: "/hrms/dashboard", label: "Dashboard" },
       { href: "/hrms/me", label: "My HR" },
       { href: "/hrms/attendance", label: "Attendance" },
       { href: "/hrms/leave", label: "Leave" },
+      { href: "/hrms/reports", label: "Reports", hrmsFullOnly: true },
       { href: "/hrms/people", label: "People", hrmsFullOnly: true },
       { href: "/hrms/settings", label: "Settings", hrmsFullOnly: true },
     ],
