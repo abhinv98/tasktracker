@@ -4,7 +4,6 @@ import { mutation, query } from "./_generated/server";
 import { Doc, Id } from "./_generated/dataModel";
 import {
   diffFields,
-  joiningDateOf,
   logAudit,
   nameOf,
   refuseOwn,
@@ -96,7 +95,9 @@ export async function decorate(
   return {
     ...employee,
     status: employee.status ?? ("active" as const),
-    joiningDate: joiningDateOf(employee),
+    // The date HR set, or null. joiningDateOf's fallback (the day the HR
+    // record was made) is for attendance and leave sums, never for show.
+    joiningDate: employee.joiningDate ?? null,
     avatarUrl: user.avatarUrl,
     name: nameOf(user),
     email: user.email,
@@ -570,7 +571,7 @@ export const former = query({
             : null,
           employmentType: e.employmentType ?? null,
           status: e.status,
-          joiningDate: joiningDateOf(e),
+          joiningDate: e.joiningDate ?? null,
           exitDate: e.exitDate ?? null,
           exitReason: e.exitReason ?? null,
           loginOff: user?.isDeactivated === true,

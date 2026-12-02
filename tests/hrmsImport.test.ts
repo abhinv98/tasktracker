@@ -128,4 +128,16 @@ describe("moving the old HRMS app's data", () => {
     expect(await t.mutation(internal.hrImport.fromHrmsApp, payload(false))).toMatchObject({ shift: "updated" });
     expect(await t.run((ctx) => ctx.db.query("hrShifts").collect())).toMatchObject([{ startTime: "10:30", endTime: "19:30", isDefault: true }]);
   });
+
+  it("leaves a shift's hours alone once HR has set them here", async () => {
+    const { t, payload } = await setup();
+    await t.mutation(internal.hrImport.fromHrmsApp, payload(false));
+    // HR moves the office to 10:00 after the move; running it again must not undo that.
+    await t.run(async (ctx) => {
+      const shift = (await ctx.db.query("hrShifts").first())!;
+      await ctx.db.patch(shift._id, { startTime: "10:00", endTime: "19:00" });
+    });
+    expect(await t.mutation(internal.hrImport.fromHrmsApp, payload(false))).toMatchObject({ shift: "kept" });
+    expect(await t.run((ctx) => ctx.db.query("hrShifts").collect())).toMatchObject([{ startTime: "10:00", endTime: "19:00" }]);
+  });
 });

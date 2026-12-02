@@ -15,7 +15,7 @@ import { atLeast } from "./lib/hrmsRole";
 import { addDays, indiaDate, monthRange, parseDateKey, toDateKey } from "./lib/hrDates";
 import { employedOn, workingOn } from "./hrAttendance";
 import { dueStatus } from "./hrChecklists";
-import { readBalance } from "./hrLeaves";
+import { activeLeaveTypes, readBalance } from "./hrLeaves";
 import { resolveShift } from "./hrShifts";
 
 // The HRMS dashboard and the HR report. Both only read. `overview` is cut to
@@ -139,7 +139,7 @@ export const overview = query({
     const mine = board.find((r) => r.employeeId === viewer._id) ?? null;
 
     // ---- mine
-    const types = (await ctx.db.query("hrLeaveTypes").collect()).filter((t) => t.active);
+    const types = await activeLeaveTypes(ctx);
     const balances = await Promise.all(
       types.map(async (t) => ({
         leaveTypeId: t._id,
@@ -509,7 +509,7 @@ export const report = query({
 
     // ---- leave: taken in the range by type, and what each person has left
     const leaveTypes = await ctx.db.query("hrLeaveTypes").collect();
-    const activeTypes = leaveTypes.filter((t) => t.active);
+    const activeTypes = await activeLeaveTypes(ctx);
     const balanceYear = Number(end.slice(0, 4));
     const leave = {
       /** Balances are for this year: the year the range ends in. */

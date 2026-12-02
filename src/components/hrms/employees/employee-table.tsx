@@ -219,11 +219,14 @@ export function exportEmployeesCsv(rows: DirectoryRow[]) {
 
 export function EmployeeTable({
   rows,
+  everyone,
   departments,
   canManage,
   viewerId,
 }: {
   rows: DirectoryRow[];
+  /** The whole directory, unfiltered: who "Reports to" can pick. */
+  everyone: DirectoryRow[];
   departments: DepartmentOption[];
   /** HR and above: the HR columns, quick edit, bulk changes and "Reports to". */
   canManage: boolean;
@@ -573,7 +576,7 @@ export function EmployeeTable({
                                 row={employee}
                                 hr={employee.hr}
                                 isSelf={isSelf}
-                                people={rows}
+                                people={everyone}
                                 onSave={saveManager}
                               />
                             ) : (

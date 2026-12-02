@@ -140,9 +140,10 @@ export default function HrmsDashboardPage() {
       <Link key={balance.leaveTypeId} href="/hrms/leave">
         <StatCard
           className="h-full"
-          label={`${balance.name} leave left`}
+          // The type's own name ("Casual Leave"), so the word is never doubled.
+          label={balance.name}
           value={balance.remaining}
-          hint={`of ${days(balance.allocated)}`}
+          hint={`left of ${days(balance.allocated)}`}
           icon={Palmtree}
         />
       </Link>,

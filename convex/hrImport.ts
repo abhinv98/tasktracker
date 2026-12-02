@@ -3,6 +3,7 @@ import { internalMutation } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { closesLoop, hrmsRoleOf } from "./lib/hrmsRole";
 import { employmentTypeValidator } from "./lib/hrValidators";
+import { DEFAULT_SHIFT } from "./hrShifts";
 
 // Moving what is worth keeping from the old HRMS app (hrms.ecultify.com):
 // departments and who is in which, who reports to whom, employment type, work
@@ -80,7 +81,7 @@ export const fromHrmsApp = internalMutation({
       departmentHeadsSet: 0,
       leaveTypesMade: [] as string[],
       holidaysMade: [] as string[],
-      shift: "none" as "none" | "made" | "updated" | "same",
+      shift: "none" as "none" | "made" | "updated" | "same" | "kept",
     };
     const same = (a: string, b: string) => a.replace(/\s+/g, "").toLowerCase() === b.replace(/\s+/g, "").toLowerCase();
 
@@ -191,18 +192,20 @@ export const fromHrmsApp = internalMutation({
     if (args.shift) {
       const shifts = await ctx.db.query("hrShifts").collect();
       const mine = shifts.find((s) => same(s.name, args.shift!.name));
+      const hours = (s: { startTime: string; endTime: string; workingDays: number[] }) =>
+        `${s.startTime}-${s.endTime}-${s.workingDays.join()}`;
       if (!mine) {
         await ctx.db.insert("hrShifts", { ...args.shift, isDefault: !shifts.some((s) => s.isDefault), active: true });
         report.shift = "made";
-      } else if (
-        mine.startTime !== args.shift.startTime ||
-        mine.endTime !== args.shift.endTime ||
-        mine.workingDays.join() !== args.shift.workingDays.join()
-      ) {
+      } else if (hours(mine) === hours(args.shift)) {
+        report.shift = "same";
+      } else if (hours(mine) === hours(DEFAULT_SHIFT)) {
         // The office's hours, which a shift made here by default does not know.
+        // ponytail: a shift still on the seeded hours reads as never set; HR
+        // setting exactly those hours by hand would be corrected too.
         await ctx.db.patch(mine._id, { startTime: args.shift.startTime, endTime: args.shift.endTime, workingDays: args.shift.workingDays });
         report.shift = "updated";
-      } else report.shift = "same";
+      } else report.shift = "kept"; // HR has set its hours here since.
     }
 
     // Throwing undoes every write above: one path for the trial and the real move.

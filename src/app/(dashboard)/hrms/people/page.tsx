@@ -365,6 +365,7 @@ function People() {
           ) : (
             <EmployeeTable
               rows={filtered}
+              everyone={rows}
               departments={departmentOptions}
               canManage={canManage}
               viewerId={me?.employeeId ?? null}

@@ -64,13 +64,18 @@ function initialAllocation(type: Doc<"hrLeaveTypes">, year: number) {
 
 // ------------------------------------------------------------- leave types
 
+/** The leave types in use, by name: the order every screen lists them in. */
+export async function activeLeaveTypes(ctx: Ctx) {
+  return (await ctx.db.query("hrLeaveTypes").collect())
+    .filter((t) => t.active)
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
 export const listTypes = query({
   args: {},
   handler: async (ctx) => {
     await requireViewer(ctx);
-    return (await ctx.db.query("hrLeaveTypes").collect())
-      .filter((t) => t.active)
-      .sort((a, b) => a.name.localeCompare(b.name));
+    return await activeLeaveTypes(ctx);
   },
 });
 
@@ -217,9 +222,7 @@ export const myBalances = query({
     const viewer = await requireViewer(ctx);
     const year = args.year ?? Number(indiaDate().slice(0, 4));
 
-    const types = (await ctx.db.query("hrLeaveTypes").collect()).filter(
-      (t) => t.active,
-    );
+    const types = await activeLeaveTypes(ctx);
     const requests = await ctx.db
       .query("hrLeaveRequests")
       .withIndex("by_employee", (q) => q.eq("employeeId", viewer._id))

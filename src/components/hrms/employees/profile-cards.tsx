@@ -336,7 +336,7 @@ export function WorkCard({
                   type="date"
                   value={form.joiningDate}
                   onChange={(e) => set("joiningDate")(e.target.value)}
-                  required
+                  required={!!base.joiningDate}
                 />
               </Field>
               <Field label="Probation ends" htmlFor="w-probation">
@@ -426,7 +426,10 @@ export function WorkCard({
                 value={
                   employee.joiningDate
                     ? formatDate(employee.joiningDate)
-                    : undefined
+                    : // null: sent to this viewer, but HR has not set it.
+                      employee.joiningDate === null
+                      ? "Not set"
+                      : undefined
                 }
                 full={full}
               />
