@@ -129,9 +129,13 @@ const setSalary = (s: Setup, p: Who, parts = FULL, effectiveFrom = "2026-01-01")
 const generate = (s: Setup, month: number, year = 2026) =>
   s.accountant.mutation(api.hrPayroll.generateRun, { year, month });
 
+/** The accountant generates; HR approves (not the one who generated it); a super admin pays. */
+const approve = (s: Setup, runId: Id<"hrPayrollRuns">) => s.hr.mutation(api.hrPayroll.setRunStatus, { runId, status: "approved" });
+const markPaid = (s: Setup, runId: Id<"hrPayrollRuns">) => s.admin.mutation(api.hrPayroll.setRunStatus, { runId, status: "paid" });
+
 async function lock(s: Setup, runId: Id<"hrPayrollRuns">, paid = true) {
-  await s.accountant.mutation(api.hrPayroll.setRunStatus, { runId, status: "approved" });
-  if (paid) await s.accountant.mutation(api.hrPayroll.setRunStatus, { runId, status: "paid" });
+  await approve(s, runId);
+  if (paid) await markPaid(s, runId);
 }
 
 const slipsOf = (s: Setup, runId: Id<"hrPayrollRuns">) =>
@@ -205,7 +209,7 @@ describe("who sees and runs pay", () => {
     for (const status of ["approved", "paid"] as const) {
       expect(await employee.query(api.hrPayroll.myPayslips, {})).toEqual([]);
       await expect(employee.query(api.hrPayroll.payslip, { payslipId: slipId })).rejects.toThrow(/cannot view this payslip/);
-      await accountant.mutation(api.hrPayroll.setRunStatus, { runId, status });
+      await (status === "paid" ? markPaid : approve)(s, runId);
     }
     expect(await employee.query(api.hrPayroll.myPayslips, {})).toMatchObject([{ net: 48_000, runStatus: "paid" }]);
     expect(await employee.query(api.hrPayroll.payslip, { payslipId: slipId })).toMatchObject({ net: 48_000 });
@@ -267,6 +271,32 @@ describe("who sees and runs pay", () => {
       footer: "Computer generated.",
     });
     await expect(hr.mutation(api.hrPayroll.saveSettings, { esiEmployeeRate: 120 })).rejects.toThrow(/between 0 and 100/);
+  });
+
+  it("has someone other than whoever generated a run approve it, and a super admin mark it paid", async () => {
+    const s = await setup();
+    const { t, ids, hr, admin, accountant } = s;
+    await setSalary(s, ids.employee);
+    const runId = await generate(s, 9); // the accountant
+    await expect(accountant.mutation(api.hrPayroll.setRunStatus, { runId, status: "approved" })).rejects.toThrow(/You generated this run/);
+    // Whoever generated it last is the one who may not approve it.
+    await hr.mutation(api.hrPayroll.generateRun, { year: 2026, month: 9 });
+    await expect(approve(s, runId)).rejects.toThrow(/You generated this run/);
+    await accountant.mutation(api.hrPayroll.setRunStatus, { runId, status: "approved" });
+    for (const who of [hr, accountant]) {
+      await expect(who.mutation(api.hrPayroll.setRunStatus, { runId, status: "paid" })).rejects.toThrow(/Only a super admin/);
+    }
+    await markPaid(s, runId);
+
+    // The only payroll person left approves their own run.
+    await t.run(async (ctx) => {
+      await ctx.db.patch(ids.hr.user, { isHR: false });
+      await ctx.db.patch(ids.admin2.user, { isSuperAdmin: false });
+      await ctx.db.patch(ids.accountant.user, { isAccountant: false });
+    });
+    const oct = await admin.mutation(api.hrPayroll.generateRun, { year: 2026, month: 10 });
+    await admin.mutation(api.hrPayroll.setRunStatus, { runId: oct, status: "approved" });
+    await admin.mutation(api.hrPayroll.setRunStatus, { runId: oct, status: "paid" });
   });
 
   it("never lets anyone decide their own pay, and leaves revisions and loans to a super admin", async () => {
@@ -412,8 +442,13 @@ describe("pay days", () => {
     const runId = await generate(s, 9);
     const slips = await slipsOf(s, runId);
     expect(slips.map((x) => x.employeeId).sort()).toEqual([joiner.employee, leaver.employee].sort());
-    expect(await slipOf(s, runId, joiner)).toMatchObject({ workingDays: 30, paidDays: 15, lopDays: 15, gross: 25_000, net: 23_000 });
-    expect(await slipOf(s, runId, leaver)).toMatchObject({ paidDays: 10, lopDays: 20, gross: 16_666.66, net: 14_666.66 });
+    const joined = await slipOf(s, runId, joiner);
+    expect(joined).toMatchObject({ workingDays: 30, paidDays: 15, lopDays: 15, gross: 25_000, net: 23_900 });
+    // PF on the basic earned, both shares; professional tax in full.
+    expect([pick(joined.deductions, LABEL.pf), pick(joined.employerContributions, LABEL.pfEmployer), pick(joined.deductions, LABEL.pt)]).toEqual([
+      900, 900, 200,
+    ]);
+    expect(await slipOf(s, runId, leaver)).toMatchObject({ paidDays: 10, lopDays: 20, gross: 16_666.66, net: 15_866.66 });
 
     // The month after, the leaver is gone and the later salary has started.
     const october = await slipsOf(s, await generate(s, 10));
@@ -459,7 +494,7 @@ describe("pay days", () => {
 
     const slip = await slipOf(s, await generate(s, 9), ids.employee);
     // 1 + 0.5 + 3 + 0.5 = 5 of 30.
-    expect(slip).toMatchObject({ workingDays: 30, lopDays: 5, paidDays: 25, gross: 41_666.66, net: 39_666.66 });
+    expect(slip).toMatchObject({ workingDays: 30, lopDays: 5, paidDays: 25, gross: 41_666.66, net: 39_966.66 });
     expect(slip.earnings.map((l) => l.amount)).toEqual([16_666.67, 8_333.33, 1_333.33, 15_333.33]);
   });
 });
@@ -476,15 +511,15 @@ describe("statutory lines and tax", () => {
     expect(await slipOf(s, runId, low)).toMatchObject({
       deductions: [
         { label: LABEL.pf, amount: 1_260 },
-        { label: LABEL.esi, amount: 157.5 },
+        { label: LABEL.esi, amount: 158 },
         { label: LABEL.pt, amount: 200 },
       ],
       employerContributions: [
         { label: LABEL.pfEmployer, amount: 1_260 },
-        { label: LABEL.esiEmployer, amount: 682.5 },
+        { label: LABEL.esiEmployer, amount: 683 },
       ],
       gross: 21_000,
-      net: 19_382.5,
+      net: 19_382,
     });
     expect(await slipOf(s, runId, edge)).toMatchObject({
       employerContributions: [{ label: LABEL.pfEmployer, amount: 1_260 }],
@@ -492,7 +527,7 @@ describe("statutory lines and tax", () => {
       net: 19_541,
     });
     const run = await s.accountant.query(api.hrPayroll.getRun, { runId });
-    expect(run?.run).toMatchObject({ totalEmployer: 3_202.5, totalNet: 38_923.5 });
+    expect(run?.run).toMatchObject({ totalEmployer: 3_203, totalNet: 38_923 });
 
     // Each line switches off in settings.
     await s.hr.mutation(api.hrPayroll.saveSettings, { esiEnabled: false, pfEnabled: false, ptEnabled: false });
@@ -556,12 +591,12 @@ describe("loans and advances", () => {
     expect(await line(oct, ids.peer, LABEL.advance)).toBe(500);
     await expect(hr.mutation(api.hrLoans.close, { id: loan, settlementAmount: 0 })).rejects.toThrow(/approved pay run/);
 
-    await accountant.mutation(api.hrPayroll.setRunStatus, { runId: sep, status: "paid" });
+    await markPaid(s, sep);
     expect(await outstanding(s, loan)).toMatchObject({ repaid: 1_000, outstanding: 1_500, status: "active" });
 
     // Paused after October was drawn up: October cannot be approved until it is generated again.
     await hr.mutation(api.hrLoans.pause, { id: loan });
-    await expect(accountant.mutation(api.hrPayroll.setRunStatus, { runId: oct, status: "approved" })).rejects.toThrow(/A loan changed/);
+    await expect(approve(s, oct)).rejects.toThrow(/A loan changed/);
     oct = await generate(s, 10);
     expect(await line(oct, ids.employee)).toBe(0);
     expect(await line(oct, ids.peer, LABEL.advance)).toBe(500);
@@ -613,7 +648,7 @@ describe("loans and advances", () => {
 describe("revisions, locks and claims", () => {
   it("approves a revision into months already paid and owes the difference as arrears next month", async () => {
     const s = await setup();
-    const { ids, hr, admin, accountant, employee, manager } = s;
+    const { ids, hr, admin, employee, manager } = s;
     await setSalary(s, ids.employee);
     await lock(s, await generate(s, 8));
     await lock(s, await generate(s, 9));
@@ -636,7 +671,7 @@ describe("revisions, locks and claims", () => {
     await expect(manager.query(api.hrSalaryRevisions.history, { employeeId: ids.employee.employee })).rejects.toThrow();
 
     // October was drawn up on the old salary: it has to be generated again before it is approved.
-    await expect(accountant.mutation(api.hrPayroll.setRunStatus, { runId: oct, status: "approved" })).rejects.toThrow(/Generate it again/);
+    await expect(approve(s, oct)).rejects.toThrow(/Generate it again/);
     const slip = await slipOf(s, await generate(s, 10), ids.employee);
     expect(pick(slip.earnings, "Basic")).toBe(24_000);
     expect(pick(slip.earnings, LABEL.arrears)).toBe(20_000);
@@ -646,33 +681,33 @@ describe("revisions, locks and claims", () => {
 
   it("locks an approved or paid run: no regenerate, no adjustment changes, no going back", async () => {
     const s = await setup();
-    const { ids, hr, accountant } = s;
+    const { ids, hr } = s;
     await setSalary(s, ids.employee);
     const sep = await generate(s, 9);
     const bonus = { employeeId: ids.employee.employee, periodKey: "2026-09", kind: "earning" as const, label: "Bonus", amount: 5_000 };
     const early = await hr.mutation(api.hrPayroll.addAdjustment, bonus);
     // A change to a draft's adjustments means generating it again first.
-    await expect(accountant.mutation(api.hrPayroll.setRunStatus, { runId: sep, status: "approved" })).rejects.toThrow(/Generate it again/);
+    await expect(approve(s, sep)).rejects.toThrow(/Generate it again/);
     await expect(hr.mutation(api.hrPayroll.addAdjustment, { ...bonus, label: LABEL.claims })).rejects.toThrow(/payroll adds itself/);
     await generate(s, 9);
     expect(pick((await slipOf(s, sep, ids.employee)).earnings, "Bonus")).toBe(5_000);
-    await accountant.mutation(api.hrPayroll.setRunStatus, { runId: sep, status: "approved" });
+    await approve(s, sep);
 
     await expect(generate(s, 9)).rejects.toThrow(/already approved/);
     await expect(hr.mutation(api.hrPayroll.addAdjustment, bonus)).rejects.toThrow(/add it to the next month/);
     await expect(hr.mutation(api.hrPayroll.removeAdjustment, { id: early })).rejects.toThrow(/locked/);
-    await expect(accountant.mutation(api.hrPayroll.setRunStatus, { runId: sep, status: "approved" })).rejects.toThrow(/already approved/);
+    await expect(approve(s, sep)).rejects.toThrow(/already approved/);
     const oct = await generate(s, 10);
-    await expect(accountant.mutation(api.hrPayroll.setRunStatus, { runId: oct, status: "paid" })).rejects.toThrow(/Approve the run/);
-    await accountant.mutation(api.hrPayroll.setRunStatus, { runId: sep, status: "paid" });
-    await expect(accountant.mutation(api.hrPayroll.setRunStatus, { runId: sep, status: "paid" })).rejects.toThrow(/already paid/);
+    await expect(markPaid(s, oct)).rejects.toThrow(/Approve the run/);
+    await markPaid(s, sep);
+    await expect(markPaid(s, sep)).rejects.toThrow(/already paid/);
     await expect(generate(s, 9)).rejects.toThrow(/already paid/);
     expect(await hr.query(api.hrPayroll.adjustmentsForPeriod, { periodKey: "2026-09" })).toMatchObject({ locked: true, runStatus: "paid" });
   });
 
   it("pays approved claims with salary and marks them paid with the run", async () => {
     const s = await setup();
-    const { t, ids, manager, accountant, employee } = s;
+    const { t, ids, manager, employee } = s;
     await setSalary(s, ids.employee);
     const cab = await employee.mutation(api.hrReimbursements.create, claim);
     const lunch = await employee.mutation(api.hrReimbursements.create, { ...claim, category: "meals", amount: 800 });
@@ -683,16 +718,16 @@ describe("revisions, locks and claims", () => {
     expect(pick((await slipOf(s, sep, ids.employee)).earnings, LABEL.claims)).toBe(2_000);
     // Taken back while September is a draft: approving it is refused until it is generated again.
     await manager.mutation(api.hrReimbursements.undoDecision, { id: lunch });
-    await expect(accountant.mutation(api.hrPayroll.setRunStatus, { runId: sep, status: "approved" })).rejects.toThrow(/expense claim changed/);
+    await expect(approve(s, sep)).rejects.toThrow(/expense claim changed/);
     await generate(s, 9);
     expect(await slipOf(s, sep, ids.employee)).toMatchObject({ gross: 51_200, net: 49_200 });
-    await accountant.mutation(api.hrPayroll.setRunStatus, { runId: sep, status: "approved" });
+    await approve(s, sep);
     await expect(manager.mutation(api.hrReimbursements.undoDecision, { id: cab })).rejects.toThrow(/approved payroll for 2026-09/);
 
     // Approved after September was drawn up: it waits for October.
     const parking = await employee.mutation(api.hrReimbursements.create, { ...claim, amount: 500 });
     await manager.mutation(api.hrReimbursements.decide, { id: parking, approve: true });
-    await accountant.mutation(api.hrPayroll.setRunStatus, { runId: sep, status: "paid" });
+    await markPaid(s, sep);
     const status = async (id: Id<"hrReimbursements">) => (await t.run((ctx) => ctx.db.get(id)))!;
     expect(await status(cab)).toMatchObject({ status: "paid", paidInRunId: sep });
     expect(await status(parking)).toMatchObject({ status: "approved" });
@@ -787,8 +822,8 @@ describe("bank sheet and reports", () => {
     expect(statutory.header.slice(3).map((c) => total(statutory, c))).toEqual([
       sum((x) => pick(x.deductions, LABEL.pf)),
       sum((x) => pick(x.employerContributions, LABEL.pfEmployer)),
-      157.5,
-      682.5,
+      158,
+      683,
       600,
       5_000,
     ]);

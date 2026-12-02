@@ -132,11 +132,15 @@ describe("pay days", () => {
 });
 
 describe("statutory lines", () => {
-  it("charges ESI at the ceiling and not a rupee above it", () => {
-    expect(esiOn(21_000, 21_000, PAY_DEFAULTS)).toEqual({ employee: 157.5, employer: 682.5 });
+  it("charges ESI at the ceiling and not a rupee above it, rounded up to the next rupee", () => {
+    // 157.50 and 682.50 go up.
+    expect(esiOn(21_000, 21_000, PAY_DEFAULTS)).toEqual({ employee: 158, employer: 683 });
     expect(esiOn(21_000.01, 21_000.01, PAY_DEFAULTS)).toEqual({ employee: 0, employer: 0 });
-    // Covered by the full gross, charged on what was earned.
-    expect(esiOn(21_000, 10_500, PAY_DEFAULTS)).toEqual({ employee: 78.75, employer: 341.25 });
+    // Covered by the full gross, charged on what was earned: 78.75 and 341.25.
+    expect(esiOn(21_000, 10_500, PAY_DEFAULTS)).toEqual({ employee: 79, employer: 342 });
+    // A whole rupee stays as it is, float noise or not; a sliver over goes up.
+    expect(esiOn(20_000, 20_000, { ...PAY_DEFAULTS, esiEmployeeRate: 0.7 })).toMatchObject({ employee: 140 });
+    expect(esiOn(20_000, 20_000.01, PAY_DEFAULTS)).toMatchObject({ employee: 151 });
     expect(esiOn(18_000, 18_000, { ...PAY_DEFAULTS, esiEnabled: false })).toEqual({ employee: 0, employer: 0 });
     // The accountant's own rates and ceiling.
     expect(esiOn(25_000, 25_000, { ...PAY_DEFAULTS, esiCeiling: 25_000, esiEmployeeRate: 1 }).employee).toBe(250);
@@ -221,9 +225,16 @@ describe("the payslip", () => {
   });
 
   it("prorates earnings and keeps the HRMS app's rounding", () => {
-    const third = slipFor({ proration: 10 / 30, paidDays: 10 });
+    const third = slipFor({ structure: { ...structure, incomeTax: 5_000 }, proration: 10 / 30, paidDays: 10 });
     expect(third.earnings.map((l) => l.amount)).toEqual([6_666.67, 3_333.33, 533.33, 6_133.33]);
     expect(third.gross).toBe(16_666.66);
+    // PF, both shares, on the basic earned; professional tax and the structure's TDS in full.
+    expect(third.deductions).toEqual([
+      { label: LABEL.pf, amount: 600 },
+      { label: LABEL.pt, amount: 200 },
+      { label: LABEL.tds, amount: 5_000 },
+    ]);
+    expect(third.employerContributions).toEqual([{ label: LABEL.pfEmployer, amount: 600 }]);
     // Nothing earned: no statutory lines, so no negative pay.
     expect(slipFor({ proration: 0, paidDays: 0 })).toMatchObject({ gross: 0, deductions: [], employerContributions: [], net: 0 });
   });
@@ -237,10 +248,11 @@ describe("the payslip", () => {
     // ESI for someone on the ceiling, half a month earned.
     const low = { ...structure, basic: 10_000, hra: 5_000, conveyance: 1_000, specialAllowance: 5_000, pfEmployee: 1_200, pfEmployer: undefined };
     const half = slipFor({ structure: low, proration: 0.5, paidDays: 15 });
-    expect(pick(half.deductions, LABEL.esi)).toBe(78.75);
+    expect(pick(half.deductions, LABEL.esi)).toBe(79);
+    expect(pick(half.deductions, LABEL.pf)).toBe(600);
     expect(half.employerContributions).toEqual([
-      { label: LABEL.pfEmployer, amount: 1_200 },
-      { label: LABEL.esiEmployer, amount: 341.25 },
+      { label: LABEL.pfEmployer, amount: 600 },
+      { label: LABEL.esiEmployer, amount: 342 },
     ]);
   });
 

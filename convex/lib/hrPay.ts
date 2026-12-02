@@ -172,7 +172,8 @@ export const pfOn = (basic: number, s: Pick<StatutorySettings, "pfEnabled" | "pf
 
 /**
  * ESI for the month. Whether someone is covered goes by their full monthly
- * gross (at or below the ceiling); the amounts are on what they earned.
+ * gross (at or below the ceiling); the amounts are on what they earned, each
+ * rounded up to the next whole rupee (the 1e-9 keeps float noise from adding one).
  */
 export function esiOn(
   fullGross: number,
@@ -180,9 +181,10 @@ export function esiOn(
   s: Pick<StatutorySettings, "esiEnabled" | "esiEmployeeRate" | "esiEmployerRate" | "esiCeiling">,
 ) {
   if (!s.esiEnabled || fullGross > s.esiCeiling) return { employee: 0, employer: 0 };
+  const up = (n: number) => Math.max(0, Math.ceil(n - 1e-9));
   return {
-    employee: round((earned * s.esiEmployeeRate) / 100),
-    employer: round((earned * s.esiEmployerRate) / 100),
+    employee: up((earned * s.esiEmployeeRate) / 100),
+    employer: up((earned * s.esiEmployerRate) / 100),
   };
 }
 
@@ -350,9 +352,10 @@ export const spreadTds = (annualTds: number, alreadyDeducted: number, month: num
  * One person's payslip for a month from everything that feeds it.
  *
  * Earnings are the structure times the proration, then one-off adjustments and
- * approved claims. PF, professional tax and TDS are the structure's monthly
- * amounts as they stand (not prorated, as in the HRMS app); ESI is on what was
- * earned. With no paid day there is nothing to take them from, so none apply.
+ * approved claims. PF, the employee's and the employer's, is prorated like
+ * basic, so a part month pays PF on the basic earned. Professional tax and the
+ * structure's TDS are taken in full; ESI is on what was earned. With no paid
+ * day there is nothing to take them from, so none apply.
  * Loans come last: the instalment, or the whole balance in someone's last
  * month, and never more than the pay that is left.
  */
@@ -383,13 +386,13 @@ export function buildPayslip<L extends string>(input: {
   if (input.paidDays > 0) {
     const esi = esiOn(monthlyGross(structure), earned, settings);
     deductions.push(
-      { label: LABEL.pf, amount: settings.pfEnabled ? round(structure.pfEmployee) : 0 },
+      { label: LABEL.pf, amount: settings.pfEnabled ? round(structure.pfEmployee * proration) : 0 },
       { label: LABEL.esi, amount: esi.employee },
       { label: LABEL.pt, amount: settings.ptEnabled ? round(structure.professionalTax) : 0 },
       { label: LABEL.tds, amount: round(input.tds ?? structure.incomeTax) },
     );
     employerContributions.push(
-      { label: LABEL.pfEmployer, amount: settings.pfEnabled ? round(structure.pfEmployer ?? structure.pfEmployee) : 0 },
+      { label: LABEL.pfEmployer, amount: settings.pfEnabled ? round((structure.pfEmployer ?? structure.pfEmployee) * proration) : 0 },
       { label: LABEL.esiEmployer, amount: esi.employer },
     );
   }

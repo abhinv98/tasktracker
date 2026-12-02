@@ -6,6 +6,7 @@ import {
   logAudit,
   mayPayroll,
   nameOf,
+  payrollPeople,
   readSettings,
   refuseOwnPay,
   requirePayroll,
@@ -593,7 +594,7 @@ export const generateRun = mutation({
       totalNet: round(totalNet),
       totalEmployer: round(totalEmployer),
     };
-    await ctx.db.patch(runId, { ...totals, currency, status: "draft", stale: undefined });
+    await ctx.db.patch(runId, { ...totals, currency, status: "draft", stale: undefined, createdBy: viewer._id });
     await logAudit(ctx, viewer, {
       action: "payroll.generated",
       entityTable: "hrPayrollRuns",
@@ -607,8 +608,9 @@ export const generateRun = mutation({
 
 /**
  * Draft to approved to paid, one way: an approved run is locked and there is
- * no unlocking. Paying a run settles the claims in it and records what it
- * took against each loan; a loan with nothing left closes itself.
+ * no unlocking. A payroll person other than whoever generated it approves; a
+ * super admin marks it paid. Paying a run settles the claims in it and
+ * records what it took against each loan; a loan with nothing left closes itself.
  */
 export const setRunStatus = mutation({
   args: {
@@ -624,6 +626,16 @@ export const setRunStatus = mutation({
     }
     if (args.status === "paid" && run.status !== "approved") {
       throw new Error(run.status === "paid" ? `Payroll for ${run.periodKey} is already paid.` : "Approve the run before marking it paid.");
+    }
+    // Paying is a super admin's. Approving is any payroll person's but not
+    // the one who generated it, unless nobody else does payroll.
+    if (args.status === "paid" && viewer.role !== "admin") throw new Error("Only a super admin can mark a run paid.");
+    if (
+      args.status === "approved" &&
+      run.createdBy === viewer._id &&
+      (await payrollPeople(ctx)).some((e) => e._id !== viewer._id)
+    ) {
+      throw new Error("You generated this run. Another payroll person approves it.");
     }
     const slips = await ctx.db
       .query("hrPayslips")

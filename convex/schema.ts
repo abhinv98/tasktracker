@@ -2019,6 +2019,7 @@ export default defineSchema({
     /** Employer PF and ESI: a cost, not part of anyone's pay. */
     totalEmployer: v.optional(v.number()),
     currency: v.string(),
+    /** Whoever generated it last. They do not approve it while someone else does payroll. */
     createdBy: v.id("employees"),
     createdAt: v.number(),
     approvedAt: v.optional(v.number()),
