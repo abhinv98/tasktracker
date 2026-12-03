@@ -24,6 +24,24 @@ export const istTime = (ms: number) => new Date(ms + IST).toISOString().slice(11
 /** The instant of an India date and time, as the trackers keep them. */
 export const fromIst = (date: string, time: string) => Date.parse(`${date}T${time}:00Z`) - IST;
 
+/**
+ * A planned online interview still to come, with this interviewer, that has no Google event and no link to
+ * join: one scheduled before they connected Google Calendar. It is planned when they connect (echo.saveCalendar).
+ */
+export function awaitsLink(fields: Record<string, unknown>, interviewer: string, now: number) {
+  const s = (key: string) => (typeof fields[key] === "string" ? (fields[key] as string) : "");
+  return (
+    s("status") === "Planned" &&
+    s("interviewer") === interviewer &&
+    ["", "Google Meet"].includes(s("mode")) &&
+    !s("calEventId") &&
+    !s("meetLink") &&
+    /^\d{4}-\d\d-\d\d$/.test(s("date")) &&
+    /^\d\d:\d\d$/.test(s("time")) &&
+    fromIst(s("date"), s("time")) > now
+  );
+}
+
 /** "5:30 pm" in India time. */
 export const clockIst = (ms: number) =>
   new Date(ms + IST).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", timeZone: "UTC" }).toLowerCase();

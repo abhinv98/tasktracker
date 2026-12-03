@@ -1,7 +1,7 @@
 // Interview booking's slot maths: India time, slot length, busy times, notice and horizon.
 // Run: npx tsx scripts/slots.check.ts
 import assert from "node:assert";
-import { busyOf, changeRefused, clockIst, cleanSlots, dayIst, freeSlots, fromIst, icsInvite, istDate, istTime, whenIst } from "../convex/lib/slots";
+import { awaitsLink, busyOf, changeRefused, clockIst, cleanSlots, dayIst, freeSlots, fromIst, icsInvite, istDate, istTime, whenIst } from "../convex/lib/slots";
 
 // Monday 30 Nov 2026, 10:00 India time.
 const now = fromIst("2026-11-30", "10:00");
@@ -90,5 +90,19 @@ assert.match(changeRefused(4, undefined, now), /hr@ecultify\.com/);
 {
   const off = icsInvite({ uid: "x@y", sequence: 2, when: { start: Date.UTC(2026, 11, 2, 9), minutes: 45 }, title: "T", details: "Cancelled.", organizer: { name: "O", email: "o@x.test" }, attendee: { name: "A", email: "a@x.test" }, cancelled: true });
   assert.ok(off.includes("METHOD:CANCEL") && off.includes("STATUS:CANCELLED") && off.includes("UID:x@y"));
+}
+// An interview scheduled before its interviewer connected Google: planned when they connect.
+{
+  const row = { status: "Planned", interviewer: "u1", mode: "Google Meet", date: "2026-12-03", time: "16:00" };
+  const noon = fromIst("2026-12-03", "12:40");
+  assert.ok(awaitsLink(row, "u1", noon));
+  assert.ok(awaitsLink({ ...row, mode: "" }, "u1", noon));
+  assert.ok(!awaitsLink(row, "u2", noon), "someone else's interview");
+  assert.ok(!awaitsLink(row, "u1", fromIst("2026-12-03", "16:00")), "already started");
+  assert.ok(!awaitsLink({ ...row, calEventId: "e1" }, "u1", noon), "already on the calendar");
+  assert.ok(!awaitsLink({ ...row, meetLink: "https://zoom.us/j/1" }, "u1", noon), "a link typed in by hand stays");
+  assert.ok(!awaitsLink({ ...row, mode: "In Person" }, "u1", noon));
+  assert.ok(!awaitsLink({ ...row, status: "Cancelled" }, "u1", noon));
+  assert.ok(!awaitsLink({ ...row, time: "" }, "u1", noon), "no time, no event");
 }
 console.log("slots: all checks passed");
