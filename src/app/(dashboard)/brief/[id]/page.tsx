@@ -420,20 +420,16 @@ function SingleTaskBriefView({ brief, tasks, tasksData, isAdmin, user, onOpenTas
                         by {d.submitterName ?? "Unknown"} · {new Date(d.submittedAt ?? d._creationTime).toLocaleDateString()}
                       </p>
                     </div>
+                    {/* Sent back at any gate (team lead, client too) reads as changes requested. */}
                     <Badge
-                      variant={
-                        d.status === "approved" ? "employee" :
-                        d.status === "rejected" ? "danger" :
-                        d.status === "changes_requested" ? "warning" :
-                        "neutral"
-                      }
+                      variant={d.sentBack ? "danger" : d.status === "approved" ? "employee" : "neutral"}
                       className="capitalize"
                     >
-                      {String(d.status).replace(/_/g, " ")}
+                      {d.sentBack ? "changes requested" : String(d.status ?? "pending").replace(/_/g, " ")}
                     </Badge>
                   </div>
                   {(d.note || d.reviewNote) && (
-                    <p className="text-[12px] text-[var(--text-secondary)] mt-1">{d.note ?? d.reviewNote}</p>
+                    <p className="text-[12px] text-[var(--text-secondary)] mt-1 whitespace-pre-wrap break-words">{d.note ?? d.reviewNote}</p>
                   )}
                 </Card>
               );

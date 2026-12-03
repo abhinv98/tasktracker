@@ -1,5 +1,5 @@
-import type { MutationCtx } from "../_generated/server";
-import type { Id } from "../_generated/dataModel";
+import type { MutationCtx, QueryCtx } from "../_generated/server";
+import type { Doc, Id } from "../_generated/dataModel";
 
 /**
  * BM/Super-Admin override: when a task is force-marked "done" by an
@@ -187,4 +187,199 @@ export async function autoApproveDeliverablesForTaskTree(
 
   await walk(rootTaskId);
   return touched;
+}
+
+// ─── Changes requested ────────────────────────────
+
+/**
+ * "Changes requested and not yet answered": the one definition behind the
+ * dashboard's Needs attention rows, the My Tasks mark, the task panel's
+ * banner, the Deliverables page's split into open work and History, and the
+ * sidebar badge. Check: npx tsx scripts/changeRequests.check.ts
+ *
+ * A deliverable carries a request for changes when it was sent back at any
+ * gate: by the brand manager or assignor (status "rejected", which a redo, a
+ * forward and a send-back after client feedback also set), by the team lead,
+ * by the main assignee of a helper task, or by the client. The request is
+ * answered once anything is submitted on the same task after it, or once the
+ * task is done.
+ */
+
+export type ChangeRequest = {
+  deliverableId: Id<"deliverables">;
+  /** The reviewer; null when the client asked. */
+  by: Id<"users"> | null;
+  fromClient: boolean;
+  at: number;
+  note: string;
+};
+
+type Deliverable = Doc<"deliverables">;
+type Task = Doc<"tasks">;
+
+/** The request for changes a deliverable carries, or null. */
+export function changeRequestOf(d: Deliverable): ChangeRequest | null {
+  const base = { deliverableId: d._id };
+  if (d.status === "rejected") {
+    // A send-back after client feedback keeps the client's words; a review
+    // made after the client's (a redo) carries the reviewer's.
+    if (d.clientNote && (d.clientReviewedAt ?? 0) >= (d.reviewedAt ?? 0)) {
+      return { ...base, by: null, fromClient: true, at: d.clientReviewedAt ?? d.submittedAt, note: d.clientNote };
+    }
+    return { ...base, by: d.reviewedBy ?? null, fromClient: false, at: d.reviewedAt ?? d.submittedAt, note: d.reviewNote ?? "" };
+  }
+  if (d.clientStatus === "client_changes_requested") {
+    return { ...base, by: null, fromClient: true, at: d.clientReviewedAt ?? d.submittedAt, note: d.clientNote ?? "" };
+  }
+  if (d.teamLeadStatus === "changes_requested") {
+    return { ...base, by: d.teamLeadReviewedBy ?? null, fromClient: false, at: d.teamLeadReviewedAt ?? d.submittedAt, note: d.teamLeadReviewNote ?? "" };
+  }
+  if (d.mainAssigneeStatus === "changes_requested") {
+    return { ...base, by: d.mainAssigneeReviewedBy ?? null, fromClient: false, at: d.mainAssigneeReviewedAt ?? d.submittedAt, note: d.mainAssigneeReviewNote ?? "" };
+  }
+  return null;
+}
+
+/**
+ * The task's requests that no submission has answered yet. Each submission
+ * answers one request made before it: oldest request first, each taking the
+ * earliest unused submission after it, so on a task with several creatives one
+ * resubmission answers one request, not all of them. Deliverables carry no
+ * creative-slot number, so requests and submissions pair by time alone.
+ */
+function unansweredRequests(taskDeliverables: Deliverable[]): ChangeRequest[] {
+  const requests = taskDeliverables
+    .map(changeRequestOf)
+    .filter((r): r is ChangeRequest => r !== null)
+    .sort((a, b) => a.at - b.at);
+  const submittedAt = taskDeliverables.map((d) => d.submittedAt).sort((a, b) => a - b);
+  const used = new Set<number>();
+  const open: ChangeRequest[] = [];
+  for (const r of requests) {
+    const i = submittedAt.findIndex((t, j) => !used.has(j) && t > r.at);
+    if (i === -1) open.push(r);
+    else used.add(i);
+  }
+  return open;
+}
+
+/** The task's latest request for changes that nobody has answered yet, or null. */
+export function openChangeRequest(task: Task | null, taskDeliverables: Deliverable[]): ChangeRequest | null {
+  if (!task || task.status === "done") return null;
+  const open = unansweredRequests(taskDeliverables);
+  return open.length ? open[open.length - 1] : null;
+}
+
+/**
+ * Who has to rework it: the task's assignee, and also whoever submitted the
+ * work when that is someone else still on it. A task given to someone new
+ * after the submission (a forward, a send-back after client feedback, a
+ * reassignment) leaves the earlier submitter out.
+ */
+export function reworkerIds(task: Task, d: Deliverable): Id<"users">[] {
+  const handedOn = task.assignedAt !== undefined && task.assignedAt > d.submittedAt;
+  return d.submittedBy === task.assigneeId || handedOn ? [task.assigneeId] : [task.assigneeId, d.submittedBy];
+}
+
+/**
+ * Settled: nothing more will happen to this deliverable, so the Deliverables
+ * page shows it under History. Approved work on an internal task, work the
+ * client approved, work sent back and since resubmitted (or, for `viewer`,
+ * sent back to someone else to rework), and anything on a task that is done
+ * or gone, or on a brief that is archived or gone (when `brief` is given).
+ */
+export function isDeliverableSettled(
+  d: Deliverable,
+  task: Task | null,
+  taskDeliverables: Deliverable[],
+  viewer?: Id<"users">,
+  brief?: Doc<"briefs"> | null
+): boolean {
+  if (!task || task.status === "done") return true;
+  if (brief === null || brief?.status === "archived") return true;
+  const r = changeRequestOf(d);
+  if (r) {
+    const answered = !unansweredRequests(taskDeliverables).some((o) => o.deliverableId === d._id);
+    return answered || (viewer !== undefined && !reworkerIds(task, d).includes(viewer));
+  }
+  if (d.status !== "approved") return false;
+  return !task.clientFacing || d.clientStatus === "client_approved";
+}
+
+/** The name to show for who asked for the changes. */
+export async function requesterName(ctx: QueryCtx, r: ChangeRequest): Promise<string> {
+  if (r.fromClient) return "The client";
+  const u = r.by ? await ctx.db.get(r.by) : null;
+  return u?.name ?? u?.email ?? "A reviewer";
+}
+
+/**
+ * The open requests `userId` has to rework, newest first. Reads their
+ * tasks (tasks.by_assignee), each open task's deliverables
+ * (deliverables.by_task), and their newest 200 submissions
+ * (deliverables.by_submittedBy) for work they handed in on someone else's
+ * task. No whole-table reads.
+ */
+export async function myOpenChangeRequests(ctx: QueryCtx, userId: Id<"users">) {
+  const tasks = new Map<Id<"tasks">, Task>();
+  const assigned = await ctx.db
+    .query("tasks")
+    .withIndex("by_assignee", (q) => q.eq("assigneeId", userId))
+    .collect();
+  for (const t of assigned) if (t.status !== "done") tasks.set(t._id, t);
+  // ponytail: newest 200 submissions only; an open request on an older one, on a
+  // task someone else holds, is missed. Index (submittedBy, submittedAt) if it matters.
+  const submitted = await ctx.db
+    .query("deliverables")
+    .withIndex("by_submittedBy", (q) => q.eq("submittedBy", userId))
+    .order("desc")
+    .take(200);
+  for (const d of submitted) {
+    if (tasks.has(d.taskId) || !changeRequestOf(d)) continue;
+    const t = await ctx.db.get(d.taskId);
+    if (t && t.status !== "done") tasks.set(t._id, t);
+  }
+
+  const out: { task: Task; brief: Doc<"briefs">; request: ChangeRequest }[] = [];
+  for (const task of tasks.values()) {
+    const dels = await ctx.db
+      .query("deliverables")
+      .withIndex("by_task", (q) => q.eq("taskId", task._id))
+      .collect();
+    const request = openChangeRequest(task, dels);
+    if (!request) continue;
+    const d = dels.find((x) => x._id === request.deliverableId)!;
+    if (!reworkerIds(task, d).includes(userId)) continue;
+    const brief = await ctx.db.get(task.briefId);
+    if (!brief || brief.status === "archived") continue;
+    out.push({ task, brief, request });
+  }
+  return out.sort((a, b) => b.request.at - a.request.at);
+}
+
+/**
+ * The tasks whose sent-back work `userId` handed in and still has to rework:
+ * exactly the open "Changes requested" deliverables on their My Deliverables
+ * (one per task), for the sidebar badge. Reads their submissions
+ * (deliverables.by_submittedBy, as that page does) and, for the sent-back
+ * ones only, the task, its brief and its deliverables (deliverables.by_task).
+ */
+export async function myReworkTaskIds(ctx: QueryCtx, userId: Id<"users">): Promise<Set<Id<"tasks">>> {
+  const mine = await ctx.db
+    .query("deliverables")
+    .withIndex("by_submittedBy", (q) => q.eq("submittedBy", userId))
+    .collect();
+  const out = new Set<Id<"tasks">>();
+  for (const d of mine) {
+    if (out.has(d.taskId) || !changeRequestOf(d)) continue;
+    const task = await ctx.db.get(d.taskId);
+    if (!task || task.status === "done") continue;
+    const brief = await ctx.db.get(task.briefId);
+    const dels = await ctx.db
+      .query("deliverables")
+      .withIndex("by_task", (q) => q.eq("taskId", task._id))
+      .collect();
+    if (!isDeliverableSettled(d, task, dels, userId, brief)) out.add(d.taskId);
+  }
+  return out;
 }

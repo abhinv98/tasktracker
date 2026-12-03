@@ -3,7 +3,8 @@
 import { useState, useMemo } from "react";
 import { useQuery, useMutation } from "convex/react";
 import { api } from "@/convex/_generated/api";
-import { Card, Badge, Button, ConfirmModal, EmptyState, PageHeader, SegmentedTabs, useToast, useCelebrate } from "@/components/ui";
+import { Card, Badge, Button, ChangeRequestForm, ConfirmModal, EmptyState, PageHeader, SegmentedTabs, TaskDetailModal, useToast, useCelebrate } from "@/components/ui";
+import { SearchField } from "@/components/ui/Tray";
 import {
   Check, X, MessageSquare, ExternalLink, Paperclip, FileText,
   Image as ImageIcon, Eye, Trash2, ArrowRight, ShieldCheck, Users, UserCheck, Send, GitBranch, Loader2
@@ -12,12 +13,14 @@ import { FilePreviewModal } from "@/components/ui/FilePreviewModal";
 import type { Id } from "@/convex/_generated/dataModel";
 import { fieldBaseClass } from "@/components/ui/classes";
 
-type TabType = "my" | "helper_reviews" | "team_approvals" | "brand_deliverables";
+type TabType = "my" | "helper_reviews" | "team_approvals" | "brand_deliverables" | "history";
 
 // One look for every native field on this page (32px, same as <Input>).
 const FIELD = fieldBaseClass; // also on textareas, so no fixed height
 const AREA =
   "px-2.5 py-2 rounded-md border border-[var(--border)] bg-white text-[13px] text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-admin)] focus:border-transparent";
+// A reviewer's note keeps its line breaks, and a long one wraps instead of widening the card.
+const NOTE_TEXT = "whitespace-pre-wrap break-words";
 // Informs: neutral. Asks the reader to do something: warning.
 const NOTE = "rounded-md bg-[var(--bg-primary)] px-3 py-2 text-[12px] text-[var(--text-secondary)]";
 const NOTE_WARNING = "rounded-md bg-[var(--warning-dim)] px-3 py-2 text-[12px] text-[var(--warning)]";
@@ -55,6 +58,8 @@ export default function DeliverablesPage() {
 
   const [rejectNote, setRejectNote] = useState<Record<string, string>>({});
   const [showRejectForm, setShowRejectForm] = useState<string | null>(null);
+  const [historySearch, setHistorySearch] = useState("");
+  const [openTaskId, setOpenTaskId] = useState<string | null>(null);
   const [previewFile, setPreviewFile] = useState<{ name: string; url: string } | null>(null);
   const [deletingDeliverableId, setDeletingDeliverableId] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -123,8 +128,11 @@ export default function DeliverablesPage() {
 
   const hasHelperReviews = (mainAssigneePending ?? []).length > 0;
 
+  // My Deliverables counts what is yours to rework, one per task (listDeliverables
+  // returns only your own submissions).
+  const reworkCount = new Set((deliverables ?? []).filter((d) => d.needsRework).map((d) => d.taskId)).size;
   const availableTabs: { id: TabType; label: string; count?: number }[] = [
-    { id: "my", label: "My Deliverables" },
+    { id: "my", label: "My Deliverables", count: reworkCount },
   ];
 
   if (hasHelperReviews) {
@@ -153,6 +161,9 @@ export default function DeliverablesPage() {
     });
   }
 
+  // Your finished deliverables: approved, client-approved, resubmitted, or on a closed task.
+  availableTabs.push({ id: "history", label: "History" });
+
   const [activeTab, setActiveTab] = useState<TabType>("my");
 
   const myTasks = useQuery(
@@ -164,6 +175,22 @@ export default function DeliverablesPage() {
     if (role === "employee") return d.submittedBy === user?._id;
     return true;
   }) ?? [];
+  // The default view keeps what still needs a look or is still moving; the
+  // rest is History, searchable, newest first.
+  const historyQuery = historySearch.trim().toLowerCase();
+  const myList =
+    activeTab === "history"
+      ? filteredDeliverables.filter(
+          (d) =>
+            d.settled &&
+            (!historyQuery ||
+              [d.taskTitle, d.briefTitle, d.parentTaskTitle, d.submitterName, d.message, d.reviewNote, d.teamLeadReviewNote, d.mainAssigneeReviewNote, d.clientNote]
+                .filter(Boolean)
+                .join(" ")
+                .toLowerCase()
+                .includes(historyQuery))
+        )
+      : filteredDeliverables.filter((d) => !d.settled);
 
   // Resolve master-brief connectivity for every visible task in one query.
   // Used to decide per-card whether to hide / alert+show / show the handoff button.
@@ -228,6 +255,16 @@ export default function DeliverablesPage() {
     }
   }
 
+  // The draft is kept per card until it is sent, so closing the form loses nothing.
+  function clearRejectNote(id: string) {
+    setShowRejectForm(null);
+    setRejectNote((prev) => {
+      const n = { ...prev };
+      delete n[id];
+      return n;
+    });
+  }
+
   async function handleReject(deliverableId: string) {
     const note = rejectNote[deliverableId];
     if (!note?.trim()) {
@@ -237,8 +274,7 @@ export default function DeliverablesPage() {
     try {
       await rejectDeliverable({ deliverableId: deliverableId as any, note: note.trim() });
       toast("success", "Changes requested. Sent back to the submitter");
-      setShowRejectForm(null);
-      setRejectNote({});
+      clearRejectNote(deliverableId);
     } catch (err) {
       toast("error", err instanceof Error ? err.message : "Could not request changes");
     }
@@ -262,8 +298,7 @@ export default function DeliverablesPage() {
     try {
       await teamLeadRejectMut({ deliverableId: deliverableId as any, note: note.trim() });
       toast("success", "Changes requested");
-      setShowRejectForm(null);
-      setRejectNote({});
+      clearRejectNote(deliverableId);
     } catch (err) {
       toast("error", err instanceof Error ? err.message : "Could not request changes");
     }
@@ -314,8 +349,7 @@ export default function DeliverablesPage() {
     try {
       await mainAssigneeRejectMut({ deliverableId: deliverableId as any, note: note.trim() });
       toast("success", "Changes requested");
-      setShowRejectForm(null);
-      setRejectNote({});
+      clearRejectNote(deliverableId);
     } catch (err) {
       toast("error", err instanceof Error ? err.message : "Could not request changes");
     }
@@ -462,40 +496,18 @@ export default function DeliverablesPage() {
     );
   }
 
+  // Its own full-width line under the review buttons. Sending is a button
+  // only (no Enter), so one click is one request.
   function renderRejectForm(id: string, onReject: (id: string) => Promise<void>) {
     if (showRejectForm !== id) return null;
-    const noteValue = rejectNote[id] ?? "";
-    const noteIsEmpty = !noteValue.trim();
     return (
-      <div className="flex items-center gap-2 flex-1">
-        <input
-          value={noteValue}
-          onChange={(e) => setRejectNote({ ...rejectNote, [id]: e.target.value })}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !noteIsEmpty) {
-              e.preventDefault();
-              onReject(id);
-            }
-          }}
-          placeholder="Reason for changes..."
-          className={`flex-1 min-w-0 ${FIELD}`}
-          autoFocus
+      <div className="basis-full">
+        <ChangeRequestForm
+          value={rejectNote[id] ?? ""}
+          onChange={(v) => setRejectNote((prev) => ({ ...prev, [id]: v }))}
+          onSend={() => onReject(id)}
+          onCancel={() => setShowRejectForm(null)}
         />
-        <Button
-          variant="secondary"
-          onClick={() => onReject(id)}
-          disabled={noteIsEmpty}
-          title={noteIsEmpty ? "Add a reason first" : "Send"}
-        >
-          Send
-        </Button>
-        <button
-          onClick={() => setShowRejectForm(null)}
-          aria-label="Cancel request for changes"
-          className="inline-flex items-center justify-center h-control w-control shrink-0 rounded-control text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-        >
-          <X className="h-4 w-4" />
-        </button>
       </div>
     );
   }
@@ -648,12 +660,24 @@ export default function DeliverablesPage() {
         </Card>
       )}
 
-      {/* Tab: My Deliverables */}
-      {activeTab === "my" && (
+      {/* Tab: My Deliverables, and History (the same cards, finished ones) */}
+      {(activeTab === "my" || activeTab === "history") && (
         <div className="space-y-3">
-          {filteredDeliverables.map((d) => {
+          {activeTab === "history" && (
+            <SearchField
+              value={historySearch}
+              onChange={setHistorySearch}
+              placeholder="Search task, brief, note…"
+              label="Search history"
+            />
+          )}
+          {myList.map((d) => {
             const status = d.status ?? "pending";
-            const style = STATUS_STYLE[status] ?? STATUS_STYLE.pending;
+            // A client's request for changes resets the status to pending; say what it is.
+            const style =
+              d.clientStatus === "client_changes_requested"
+                ? { variant: "danger" as const, label: "Client Requested Changes" }
+                : (STATUS_STYLE[status] ?? STATUS_STYLE.pending);
             const tlStatus = (d as any).teamLeadStatus as string | undefined;
             const tlStyle = tlStatus ? (TL_STATUS_STYLE[tlStatus] ?? null) : null;
             const maStatus = (d as any).mainAssigneeStatus as string | undefined;
@@ -673,9 +697,14 @@ export default function DeliverablesPage() {
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-1.5">
                       {isSubTask && <Badge className="shrink-0">Helper</Badge>}
-                      <p className="font-medium text-[14px] text-[var(--text-primary)]">
+                      <button
+                        type="button"
+                        onClick={() => setOpenTaskId(d.taskId)}
+                        title="Open the task"
+                        className="font-medium text-[14px] text-left text-[var(--text-primary)] hover:text-[var(--accent-admin-text)] hover:underline underline-offset-2"
+                      >
                         {d.taskTitle}
-                      </p>
+                      </button>
                     </div>
                     <p className="text-[12px] text-[var(--text-secondary)] mt-0.5">
                       {isSubTask && (d as any).parentTaskTitle && (
@@ -713,14 +742,24 @@ export default function DeliverablesPage() {
 
                 {renderFiles((d as any).files ?? [])}
 
+                {d.clientNote && d.clientStatus !== "client_approved" && (
+                  <div className={`flex items-start gap-2 mt-2 ${NOTE_WARNING}`}>
+                    <MessageSquare className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+                    <div className="min-w-0">
+                      <p className="font-medium">Client:</p>
+                      <p className={NOTE_TEXT}>{d.clientNote}</p>
+                    </div>
+                  </div>
+                )}
+
                 {d.reviewNote && (
                   <div className={`flex items-start gap-2 mt-2 ${NOTE}`}>
                     <MessageSquare className="h-3.5 w-3.5 text-[var(--text-muted)] mt-0.5 shrink-0" />
-                    <div>
+                    <div className="min-w-0">
                       <p className="font-medium text-[var(--text-primary)]">
                         {d.reviewerName ?? "Reviewer"}:
                       </p>
-                      <p>{d.reviewNote}</p>
+                      <p className={NOTE_TEXT}>{d.reviewNote}</p>
                     </div>
                   </div>
                 )}
@@ -728,11 +767,11 @@ export default function DeliverablesPage() {
                 {(d as any).mainAssigneeReviewNote && (d as any).mainAssigneeReviewerName && (
                   <div className={`flex items-start gap-2 mt-2 ${NOTE}`}>
                     <UserCheck className="h-3.5 w-3.5 text-[var(--text-muted)] mt-0.5 shrink-0" />
-                    <div>
+                    <div className="min-w-0">
                       <p className="font-medium text-[var(--text-primary)]">
                         {(d as any).mainAssigneeReviewerName} (Main Assignee):
                       </p>
-                      <p>{(d as any).mainAssigneeReviewNote}</p>
+                      <p className={NOTE_TEXT}>{(d as any).mainAssigneeReviewNote}</p>
                     </div>
                   </div>
                 )}
@@ -740,11 +779,11 @@ export default function DeliverablesPage() {
                 {(d as any).teamLeadReviewNote && (d as any).teamLeadReviewerName && (
                   <div className={`flex items-start gap-2 mt-2 ${NOTE}`}>
                     <ShieldCheck className="h-3.5 w-3.5 text-[var(--text-muted)] mt-0.5 shrink-0" />
-                    <div>
+                    <div className="min-w-0">
                       <p className="font-medium text-[var(--text-primary)]">
                         {(d as any).teamLeadReviewerName} (Team Lead):
                       </p>
-                      <p>{(d as any).teamLeadReviewNote}</p>
+                      <p className={NOTE_TEXT}>{(d as any).teamLeadReviewNote}</p>
                     </div>
                   </div>
                 )}
@@ -780,7 +819,7 @@ export default function DeliverablesPage() {
 
                 {/* Admin actions: final approve/reject for pending deliverables (never on your own submissions) */}
                 {isAdmin && status === "pending" && d.submittedBy !== user?._id && (
-                  <div className="flex items-center gap-2 mt-3 pt-3 border-t border-[var(--border-subtle)]">
+                  <div className="flex items-center flex-wrap gap-2 mt-3 pt-3 border-t border-[var(--border-subtle)]">
                     <Button variant="primary" onClick={() => handleApprove(d._id, d.taskTitle)}>
                       <Check className="h-3.5 w-3.5" />
                       Approve
@@ -1029,13 +1068,20 @@ export default function DeliverablesPage() {
               </Card>
             );
           })}
-          {filteredDeliverables.length === 0 && (
-            <EmptyState
-              icon={FileText}
-              title="No deliverables yet"
-              description="Submitted work waiting for review will show up here."
-            />
-          )}
+          {myList.length === 0 &&
+            (activeTab === "history" ? (
+              <EmptyState
+                icon={FileText}
+                title={historyQuery ? "Nothing in History matches" : "Nothing in History yet"}
+                description="Approved and finished deliverables move here."
+              />
+            ) : (
+              <EmptyState
+                icon={FileText}
+                title="Nothing open"
+                description="Work waiting for review or sent back to you shows here. Finished work is under History."
+              />
+            ))}
         </div>
       )}
 
@@ -1331,7 +1377,7 @@ export default function DeliverablesPage() {
                   <p className="text-[13px] text-[var(--text-secondary)] mb-1">{del.message}</p>
 
                   {del.clientNote && (del.clientStatus === "client_changes_requested" || del.clientStatus === "client_denied") && (
-                    <div className={`mb-1 rounded-md px-3 py-2 text-[12px] ${del.clientStatus === "client_denied" ? "bg-[var(--danger-dim)] text-[var(--danger)]" : "bg-[var(--warning-dim)] text-[var(--warning)]"}`}>
+                    <div className={`mb-1 rounded-md px-3 py-2 text-[12px] ${NOTE_TEXT} ${del.clientStatus === "client_denied" ? "bg-[var(--danger-dim)] text-[var(--danger)]" : "bg-[var(--warning-dim)] text-[var(--warning)]"}`}>
                       <span className="font-semibold">Client remarks:</span> {del.clientNote}
                     </div>
                   )}
@@ -1734,6 +1780,8 @@ export default function DeliverablesPage() {
       {previewFile && (
         <FilePreviewModal file={previewFile} onClose={() => setPreviewFile(null)} />
       )}
+
+      {openTaskId && <TaskDetailModal taskId={openTaskId} onClose={() => setOpenTaskId(null)} />}
 
       <ConfirmModal
         open={!!deletingDeliverableId}

@@ -1,13 +1,32 @@
 import { getAuthUserId } from "./lib/internalAuth";
 import { stopTaskTimers } from "./lib/stopTaskTimers";
-import { mutation, query } from "./_generated/server";
+import { mutation, query, type QueryCtx } from "./_generated/server";
 import { v } from "convex/values";
 import { syncSingleTaskBriefStatus, syncMultiTaskBriefStatus, syncBriefStatusFromTasks, reopenBriefForNewTask } from "./lib/syncBriefStatus";
 import { mergeUpstreamResourcesIntoTask } from "./lib/taskFlowResources";
 import { cascadeDoneToChildren } from "./lib/cascadeTaskStatus";
-import { autoApproveDeliverablesForTaskTree, creativeSlotTarget } from "./lib/autoApproveDeliverables";
+import {
+  autoApproveDeliverablesForTaskTree,
+  changeRequestOf,
+  creativeSlotTarget,
+  isDeliverableSettled,
+  myOpenChangeRequests,
+  myReworkTaskIds,
+  requesterName,
+} from "./lib/autoApproveDeliverables";
 import { resolveCalendarTaskTeam } from "./contentCalendar";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
+
+// One click is one review. A deliverable already sent back waits for its
+// resubmission; reviewing it again would notify and count the change twice.
+function assertNotSentBack(d: Doc<"deliverables">) {
+  if (changeRequestOf(d)) throw new Error("Changes were already requested on this deliverable");
+}
+
+// Sent-back work is reworked from the note alone, so it is never empty.
+function assertNote(note: string) {
+  if (!note.trim()) throw new Error("Write what needs to change before sending it back");
+}
 
 /**
  * After a task's deliverables are all approved and the task is marked done,
@@ -486,6 +505,18 @@ export const listDeliverables = query({
       if (!docCache.has(id)) docCache.set(id, await ctx.db.get(id));
       return docCache.get(id);
     };
+    // A sent-back deliverable is settled once its task has a newer submission,
+    // so only those tasks' deliverables are read.
+    const taskDeliverables = new Map<string, Doc<"deliverables">[]>();
+    const siblingsOf = async (tid: Id<"tasks">) => {
+      if (!taskDeliverables.has(tid)) {
+        taskDeliverables.set(
+          tid,
+          taskId ? deliverables : await ctx.db.query("deliverables").withIndex("by_task", (q) => q.eq("taskId", tid)).collect()
+        );
+      }
+      return taskDeliverables.get(tid)!;
+    };
 
     const results = await Promise.all(
       deliverables.map(async (d) => {
@@ -528,6 +559,13 @@ export const listDeliverables = query({
           mainAssigneeName = ma?.name ?? ma?.email ?? null;
         }
 
+        // Nothing more will happen to it: the Deliverables page shows it under
+        // History. Still open and sent back to you: yours to rework. A done
+        // task settles it without reading its other deliverables.
+        const sentBack = !!changeRequestOf(d);
+        const needSiblings = sentBack && !!task && task.status !== "done";
+        const settled = isDeliverableSettled(d, task, needSiblings ? await siblingsOf(d.taskId) : [], userId, brief);
+
         return {
           ...d,
           submitterName: submitter?.name ?? submitter?.email ?? "Unknown",
@@ -545,10 +583,36 @@ export const listDeliverables = query({
           parentTaskTitle,
           mainAssigneeName,
           mainAssigneeReviewerName: mainAssigneeReviewer?.name ?? mainAssigneeReviewer?.email ?? null,
+          /** Sent back at some gate (changeRequestOf). */
+          sentBack,
+          settled,
+          needsRework: sentBack && !settled,
         };
       })
     );
     return results.sort((a, b) => b.submittedAt - a.submittedAt);
+  },
+});
+
+/** Your work sent back for changes and not yet resubmitted: the dashboard's
+ *  Needs attention rows, the My Tasks mark and the employee's task cards. */
+export const listMyChangeRequests = query({
+  args: {},
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return [];
+    const open = await myOpenChangeRequests(ctx, userId);
+    return await Promise.all(
+      open.map(async ({ task, brief, request }) => ({
+        taskId: task._id,
+        taskTitle: task.title,
+        briefTitle: brief.title,
+        deliverableId: request.deliverableId,
+        requestedBy: await requesterName(ctx, request),
+        requestedAt: request.at,
+        note: request.note,
+      }))
+    );
   },
 });
 
@@ -1420,6 +1484,8 @@ export const teamLeadApprove = mutation({
     if (!(await isTeamLeadOf(ctx, userId, deliverable.submittedBy))) {
       throw new Error("Only the team lead can approve this deliverable");
     }
+    assertNotSentBack(deliverable);
+    if (deliverable.teamLeadStatus === "approved") throw new Error("This deliverable is already approved");
 
     const user = await ctx.db.get(userId);
     const task = await ctx.db.get(deliverable.taskId);
@@ -1521,6 +1587,8 @@ export const teamLeadReject = mutation({
     if (!(await isTeamLeadOf(ctx, userId, deliverable.submittedBy))) {
       throw new Error("Only the team lead can reject this deliverable");
     }
+    assertNotSentBack(deliverable);
+    assertNote(note);
 
     await ctx.db.patch(deliverableId, {
       teamLeadStatus: "changes_requested",
@@ -1574,6 +1642,7 @@ export const passToManager = mutation({
     if (deliverable.teamLeadStatus !== "approved") {
       throw new Error("Deliverable must be approved by team lead first");
     }
+    if (deliverable.passedToManagerAt) throw new Error("This deliverable was already passed on");
 
     const task = await ctx.db.get(deliverable.taskId);
     const brief = task ? await ctx.db.get(task.briefId) : null;
@@ -1835,6 +1904,8 @@ export const teamLeadAndManagerApprove = mutation({
     if (!(await isTeamLeadOf(ctx, userId, deliverable.submittedBy))) {
       throw new Error("Only the team lead can approve this deliverable");
     }
+    assertNotSentBack(deliverable);
+    if (deliverable.status === "approved") throw new Error("This deliverable is already approved");
 
     const task = await ctx.db.get(deliverable.taskId);
     const brief = task ? await ctx.db.get(task.briefId) : null;
@@ -1921,6 +1992,7 @@ export const managerApproveFromTeamLead = mutation({
     if (deliverable.teamLeadStatus !== "approved") {
       throw new Error("Deliverable must be approved by team lead first");
     }
+    if (deliverable.status === "approved") throw new Error("This deliverable is already approved");
 
     const task = await ctx.db.get(deliverable.taskId);
     const brief = task ? await ctx.db.get(task.briefId) : null;
@@ -1998,6 +2070,9 @@ export const listMainAssigneePendingReviews = query({
       const stuckAfterMain = d.mainAssigneeStatus === "approved" && !d.teamLeadStatus;
       if (!awaitingMain && !stuckAfterMain) return false;
       if (d.submittedBy === userId) return false;
+      // Sent back later in the chain (a brand manager's rejection clears the
+      // team-lead fields): it waits for the helper's resubmission, not for you.
+      if (changeRequestOf(d)) return false;
       return true;
     });
 
@@ -2009,6 +2084,7 @@ export const listMainAssigneePendingReviews = query({
       subTaskDeliverables.map(async (d) => {
         const subTask = tasks.find((t) => t._id === d.taskId);
         if (!subTask?.isHelper || !subTask.parentTaskId || !myTaskIds.has(subTask.parentTaskId)) return null;
+        if (subTask.status === "done") return null;
 
         const parentTask = tasks.find((t) => t._id === subTask.parentTaskId);
         const submitter = users.find((u) => u._id === d.submittedBy);
@@ -2037,35 +2113,40 @@ export const getMainAssigneePendingCount = query({
   handler: async (ctx) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return 0;
-
-    const myTasks = await ctx.db
-      .query("tasks")
-      .withIndex("by_assignee", (q) => q.eq("assigneeId", userId))
-      .collect();
-    const myTaskIds = new Set(myTasks.map((t) => t._id));
-
-    // Awaiting the main assignee, or approved by them but never routed on.
-    const candidates = [
-      ...(await ctx.db
-        .query("deliverables")
-        .withIndex("by_mainAssigneeStatus_teamLeadStatus", (q) => q.eq("mainAssigneeStatus", "pending"))
-        .collect()),
-      ...(await ctx.db
-        .query("deliverables")
-        .withIndex("by_mainAssigneeStatus_teamLeadStatus", (q) =>
-          q.eq("mainAssigneeStatus", "approved").eq("teamLeadStatus", undefined)
-        )
-        .collect()),
-    ];
-    let count = 0;
-    for (const d of candidates) {
-      if (d.submittedBy === userId) continue;
-      const subTask = await ctx.db.get(d.taskId);
-      if (subTask?.isHelper && subTask.parentTaskId && myTaskIds.has(subTask.parentTaskId)) count++;
-    }
-    return count;
+    return await mainAssigneePendingCount(ctx, userId);
   },
 });
+
+/** Helper deliverables waiting on `userId` as the main task's assignee. */
+async function mainAssigneePendingCount(ctx: QueryCtx, userId: Id<"users">) {
+  const myTasks = await ctx.db
+    .query("tasks")
+    .withIndex("by_assignee", (q) => q.eq("assigneeId", userId))
+    .collect();
+  const myTaskIds = new Set(myTasks.map((t) => t._id));
+
+  // Awaiting the main assignee, or approved by them but never routed on.
+  const candidates = [
+    ...(await ctx.db
+      .query("deliverables")
+      .withIndex("by_mainAssigneeStatus_teamLeadStatus", (q) => q.eq("mainAssigneeStatus", "pending"))
+      .collect()),
+    ...(await ctx.db
+      .query("deliverables")
+      .withIndex("by_mainAssigneeStatus_teamLeadStatus", (q) =>
+        q.eq("mainAssigneeStatus", "approved").eq("teamLeadStatus", undefined)
+      )
+      .collect()),
+  ];
+  let count = 0;
+  for (const d of candidates) {
+    // Sent back later in the chain, it waits for the helper, not for you.
+    if (d.submittedBy === userId || changeRequestOf(d)) continue;
+    const subTask = await ctx.db.get(d.taskId);
+    if (subTask?.isHelper && subTask.status !== "done" && subTask.parentTaskId && myTaskIds.has(subTask.parentTaskId)) count++;
+  }
+  return count;
+}
 
 export const mainAssigneeApprove = mutation({
   args: {
@@ -2090,6 +2171,8 @@ export const mainAssigneeApprove = mutation({
     if (!parentTask || parentTask.assigneeId !== userId) {
       throw new Error("Only the main task assignee can review this");
     }
+    assertNotSentBack(deliverable);
+    if (deliverable.mainAssigneeStatus === "approved") throw new Error("This deliverable is already approved");
 
     await ctx.db.patch(deliverableId, {
       mainAssigneeStatus: "approved",
@@ -2137,6 +2220,8 @@ export const mainAssigneeReject = mutation({
     if (!parentTask || parentTask.assigneeId !== userId) {
       throw new Error("Only the main task assignee can review this");
     }
+    assertNotSentBack(deliverable);
+    assertNote(note);
 
     await ctx.db.patch(deliverableId, {
       mainAssigneeStatus: "changes_requested",
@@ -2199,6 +2284,7 @@ export const passSubTaskToTeamLead = mutation({
     }
 
     if (deliverable.teamLeadStatus) throw new Error("Already passed to the team lead");
+    assertNotSentBack(deliverable);
     await routeHelperDeliverableToTeamLead(ctx, deliverable, subTask, parentTask, userId);
   },
 });
@@ -2235,6 +2321,8 @@ export const approveDeliverable = mutation({
         throw new Error("Not authorized to approve");
       }
     }
+    assertNotSentBack(deliverable);
+    if (deliverable.status === "approved") throw new Error("This deliverable is already approved");
 
     await ctx.db.patch(deliverableId, {
       status: "approved",
@@ -2306,6 +2394,8 @@ export const rejectDeliverable = mutation({
         throw new Error("Not authorized to reject");
       }
     }
+    assertNotSentBack(deliverable);
+    assertNote(note);
 
     await ctx.db.patch(deliverableId, {
       status: "rejected",
@@ -2340,11 +2430,12 @@ export const rejectDeliverable = mutation({
       await syncBriefStatusFromTasks(ctx, task.briefId);
     }
 
+    const reviewer = await ctx.db.get(userId);
     await ctx.db.insert("notifications", {
       recipientId: deliverable.submittedBy,
       type: "deliverable_rejected",
       title: "Changes requested",
-      message: `Changes requested on your deliverable for "${task?.title ?? "a task"}": ${note}`,
+      message: `${reviewer?.name ?? "Your reviewer"} requested changes on your deliverable for "${task?.title ?? "a task"}": ${note}`,
       briefId: task?.briefId,
       taskId: deliverable.taskId,
       triggeredBy: userId,
@@ -2368,7 +2459,17 @@ export const reassignAfterClientFeedback = mutation({
 
     const task = await ctx.db.get(taskId);
     if (!task) throw new Error("Task not found");
-    const brief = await ctx.db.get(task.briefId);
+
+    // The deliverable the client sent back. None left means it was already
+    // sent back to the team: refuse, so one click is one send-back.
+    const deliverables = await ctx.db
+      .query("deliverables")
+      .withIndex("by_task", (q) => q.eq("taskId", taskId))
+      .collect();
+    const latestDeliverable = deliverables
+      .filter((d) => d.clientStatus === "client_changes_requested" || d.clientStatus === "client_denied")
+      .sort((a, b) => b.submittedAt - a.submittedAt)[0];
+    if (!latestDeliverable) throw new Error("This task was already sent back to the team");
 
     const oldAssigneeId = task.assigneeId;
     await ctx.db.patch(taskId, {
@@ -2379,20 +2480,10 @@ export const reassignAfterClientFeedback = mutation({
     await resyncBriefStatus(ctx, task.briefId);
 
     // Reset the latest deliverable so it goes through the flow again
-    const deliverables = await ctx.db
-      .query("deliverables")
-      .withIndex("by_task", (q) => q.eq("taskId", taskId))
-      .collect();
-    const latestDeliverable = deliverables
-      .filter((d) => d.clientStatus === "client_changes_requested" || d.clientStatus === "client_denied")
-      .sort((a, b) => b.submittedAt - a.submittedAt)[0];
-
-    if (latestDeliverable) {
-      await ctx.db.patch(latestDeliverable._id, {
-        status: "rejected",
-        clientStatus: undefined,
-      });
-    }
+    await ctx.db.patch(latestDeliverable._id, {
+      status: "rejected",
+      clientStatus: undefined,
+    });
 
     const newAssignee = await ctx.db.get(newAssigneeId);
     await ctx.db.insert("notifications", {
@@ -2457,6 +2548,8 @@ export const forwardToTeamMember = mutation({
     if (!isManager) {
       throw new Error("Only the brand manager can forward deliverables");
     }
+    assertNotSentBack(deliverable);
+    assertNote(note);
 
     const oldAssigneeId = task.assigneeId;
 
@@ -3098,7 +3191,9 @@ export const getHandoffHistory = query({
 });
 
 /**
- * Counts deliverables pending the current user's review.
+ * Counts what on the Deliverables page needs the current user: their own work
+ * sent back for changes, helper work waiting on them as main assignee, and the
+ * review queues below.
  *
  * - Super admins: all deliverables awaiting manager review (TL approved, not yet manager-acted).
  * - Brand managers (admins): same, scoped to their managed brands.
@@ -3121,7 +3216,9 @@ export const getPendingDeliverableCount = query({
       .collect();
     const isTeamLead = ledTeams.length > 0;
 
-    if (!isAdmin && !isTeamLead) return 0;
+    // Your own rework counts as My Deliverables shows it: one per task.
+    const own = (await myReworkTaskIds(ctx, userId)).size + (await mainAssigneePendingCount(ctx, userId));
+    if (!isAdmin && !isTeamLead) return own;
 
     // Only the open queues: waiting on a team lead, or passed by one and not
     // yet decided by the manager (status pending or never set).
@@ -3153,7 +3250,7 @@ export const getPendingDeliverableCount = query({
       if (!briefCache.has(id)) briefCache.set(id, await ctx.db.get(id as Id<"briefs">));
       return briefCache.get(id);
     };
-    let count = 0;
+    let count = own;
 
     // ── Team lead count: deliverables pending TL review from their team members ──
     if (isTeamLead) {

@@ -7,7 +7,7 @@ import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { syncSingleTaskBriefStatus, syncBriefStatusFromTasks, reopenBriefForNewTask } from "./lib/syncBriefStatus";
 import { cascadeDoneToChildren } from "./lib/cascadeTaskStatus";
-import { autoApproveDeliverablesForTaskTree } from "./lib/autoApproveDeliverables";
+import { autoApproveDeliverablesForTaskTree, openChangeRequest, requesterName } from "./lib/autoApproveDeliverables";
 import { cascadeDeleteTask } from "./lib/cascadeDeleteTask";
 import { recomputeBriefDeadline } from "./lib/recomputeBriefDeadline";
 import { tagForOversight } from "./lib/tagForOversight";
@@ -352,7 +352,10 @@ export const getTaskDetail = query({
       : null;
     // Whoever runs a recruitment brief runs its tasks, whatever their role; nobody else does.
     const manage = brief?.briefType === "recruitment" ? (await recruitmentBriefView(ctx, meDoc, brief)) === "all" : null;
-    return { task, brief, assignee, assignedBy, deliverables, candidate, manage };
+    // Changes asked for and not yet answered by a new submission.
+    const request = openChangeRequest(raw, deliverables);
+    const changeRequest = request ? { ...request, requestedBy: await requesterName(ctx, request) } : null;
+    return { task, brief, assignee, assignedBy, deliverables, candidate, manage, changeRequest };
   },
 });
 
@@ -890,6 +893,8 @@ export const requestTaskRedo = mutation({
 
     const trimmedNote = note?.trim();
     if (!trimmedNote) throw new Error("A reason is required for redo");
+    // A redo reopens a done task, once: a second click finds it open already.
+    if (task.status !== "done") throw new Error("This task was already reopened");
 
     // Reopen the task itself. A redo starts a fresh cycle, so clear the
     // stale overdue acknowledgements (otherwise the old overdue state
@@ -918,13 +923,14 @@ export const requestTaskRedo = mutation({
 
     // Reopen the latest deliverable on this task (if one exists) so the
     // approval flow re-runs end-to-end. Earlier deliverables are left as-is
-    // for audit history.
+    // for audit history. One already sent back takes the redo's reason and
+    // time too, so what is shown as asked for is this redo.
     const dels = await ctx.db
       .query("deliverables")
       .withIndex("by_task", (q) => q.eq("taskId", taskId))
       .collect();
     const latest = dels.sort((a, b) => b.submittedAt - a.submittedAt)[0];
-    if (latest && latest.status !== "rejected") {
+    if (latest) {
       await ctx.db.patch(latest._id, {
         status: "rejected",
         reviewedBy: userId,
@@ -1052,7 +1058,7 @@ export const reassignTask = mutation({
     }
 
     const oldAssignee = task.assigneeId;
-    await ctx.db.patch(taskId, { assigneeId: newAssigneeId });
+    await ctx.db.patch(taskId, { assigneeId: newAssigneeId, assignedAt: Date.now() });
 
     await ctx.db.insert("notifications", {
       recipientId: oldAssignee,

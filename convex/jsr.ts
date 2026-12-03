@@ -612,7 +612,7 @@ export const reassignClientTask = mutation({
     if (!clientTask.linkedTaskId) throw new Error("Task has not been accepted yet");
 
     if (await ctx.db.get(clientTask.linkedTaskId)) {
-      await ctx.db.patch(clientTask.linkedTaskId, { assigneeId, assignedBy: userId });
+      await ctx.db.patch(clientTask.linkedTaskId, { assigneeId, assignedBy: userId, assignedAt: Date.now() });
     }
     // Track the assignment explicitly so the Client Requests queue reflects it
     // regardless of the placeholder assignee used on accept.

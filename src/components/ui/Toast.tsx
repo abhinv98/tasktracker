@@ -5,14 +5,21 @@ import { CheckCircle2, XCircle, Info, X } from "lucide-react";
 
 type ToastType = "success" | "error" | "info";
 
+/** A button on the toast, for a toast that brings something to act on. */
+interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
 interface ToastItem {
   id: number;
   type: ToastType;
   message: string;
+  action?: ToastAction;
 }
 
 interface ToastContextType {
-  toast: (type: ToastType, message: string) => void;
+  toast: (type: ToastType, message: string, action?: ToastAction) => void;
 }
 
 const ToastContext = createContext<ToastContextType>({ toast: () => {} });
@@ -41,9 +48,12 @@ export function plainMessage(message: string): string {
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
-  const toast = useCallback((type: ToastType, message: string) => {
+  // Only a failure carries a server error to tidy. Other toasts are shown as
+  // written: a reviewer's note saying "look at the logo (top left)" would
+  // otherwise be cut where it looks like a stack line.
+  const toast = useCallback((type: ToastType, message: string, action?: ToastAction) => {
     const id = nextId++;
-    setToasts((prev) => [...prev, { id, type, message: plainMessage(message) }]);
+    setToasts((prev) => [...prev, { id, type, message: type === "error" ? plainMessage(message) : message, action }]);
   }, []);
 
   const dismiss = useCallback((id: number) => {
@@ -86,13 +96,15 @@ function ToastMessage({ item, onDismiss }: { item: ToastItem; onDismiss: () => v
   const [paused, setPaused] = useState(false);
 
   // Errors stay until dismissed — a failed save that disappears in 3.5s while
-  // the user is looking at the form is a support message later. Hovering holds
-  // the others open so a long message can actually be read.
+  // the user is looking at the form is a support message later. So does a
+  // toast with an action: it brings something to act on. Hovering holds the
+  // others open so a long message can actually be read.
+  const stays = item.type === "error" || !!item.action;
   useEffect(() => {
-    if (item.type === "error" || paused) return;
+    if (stays || paused) return;
     const timer = setTimeout(onDismiss, 3500);
     return () => clearTimeout(timer);
-  }, [onDismiss, item.type, paused]);
+  }, [onDismiss, stays, paused]);
 
   const ICONS = {
     success: <CheckCircle2 className="h-4 w-4 text-[var(--accent-employee-text)]" />,
@@ -115,9 +127,23 @@ function ToastMessage({ item, onDismiss }: { item: ToastItem; onDismiss: () => v
       className={`pointer-events-auto flex items-start gap-2.5 px-4 py-3 rounded-lg shadow-lg border ${SURFACE[item.type]} animate-slideInRight min-w-[260px] max-w-[380px]`}
     >
       <div className="shrink-0 mt-0.5">{ICONS[item.type]}</div>
-      <p className="flex-1 text-[13px] text-[var(--text-primary)] leading-snug">
-        {item.message}
-      </p>
+      <div className="flex-1 min-w-0">
+        <p className="text-[13px] text-[var(--text-primary)] leading-snug whitespace-pre-wrap break-words">
+          {item.message}
+        </p>
+        {item.action && (
+          <button
+            type="button"
+            onClick={() => {
+              item.action!.onClick();
+              onDismiss();
+            }}
+            className="mt-1.5 text-[13px] font-medium text-[var(--accent-admin-text)] hover:underline underline-offset-2"
+          >
+            {item.action.label}
+          </button>
+        )}
+      </div>
       <button
         onClick={onDismiss}
         aria-label="Dismiss notification"

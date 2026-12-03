@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useLayoutEffect } from "react";
 import { Calendar as CalendarIcon, ChevronLeft, ChevronRight } from "lucide-react";
 
 const DAYS = ["S", "M", "T", "W", "T", "F", "S"];
@@ -56,6 +56,7 @@ export function DatePicker({
   // Fixed to the viewport, not absolute: inside a modal's scrolling body an
   // absolute calendar was clipped and had to be scrolled to.
   const [pos, setPos] = useState<React.CSSProperties>({});
+  const popRef = useRef<HTMLDivElement>(null);
   const [viewDate, setViewDate] = useState(() => {
     const base = value ? new Date(value) : new Date();
     return new Date(base.getFullYear(), base.getMonth(), 1);
@@ -81,10 +82,11 @@ export function DatePicker({
       const width = 280;
       const left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8));
       const dropUp = window.innerHeight - rect.bottom < 380 && rect.top > 380;
+      // All four sides are set: a popover's own style puts it at inset 0.
       setPos(
         dropUp
-          ? { position: "fixed", left, bottom: window.innerHeight - rect.top + 4 }
-          : { position: "fixed", left, top: rect.bottom + 4 }
+          ? { position: "fixed", left, right: "auto", top: "auto", bottom: window.innerHeight - rect.top + 4 }
+          : { position: "fixed", left, right: "auto", top: rect.bottom + 4, bottom: "auto" }
       );
     }
     place();
@@ -96,6 +98,19 @@ export function DatePicker({
       window.removeEventListener("resize", place);
     };
   }, [open]);
+
+  // The calendar opens in the browser's top layer (a manual popover). An
+  // ancestor with a transform or translate (the brief page's sliding Create
+  // task panel has translate-x-0) makes position: fixed measure from that
+  // ancestor instead of the screen, which put the calendar off to the side
+  // where the panel's overflow-hidden parent cut it away. The top layer is
+  // always placed against the screen and never clipped, and the calendar
+  // stays where it is in the page, so click-outside and Tab order hold.
+  const isPopover = typeof HTMLElement !== "undefined" && "showPopover" in HTMLElement.prototype;
+  useLayoutEffect(() => {
+    const el = popRef.current;
+    if (el && isPopover && !el.matches(":popover-open")) el.showPopover();
+  }, [open, pos.position, isPopover]);
 
   const displayLabel = value
     ? new Date(value).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })
@@ -139,7 +154,12 @@ export function DatePicker({
       </button>
 
       {open && pos.position && (
-        <div style={pos} className="z-50 w-[280px] bg-white rounded-xl border border-[var(--border)] shadow-lg overflow-hidden">
+        <div
+          ref={popRef}
+          popover={isPopover ? "manual" : undefined}
+          style={pos}
+          className="z-50 m-0 p-0 w-[280px] bg-white rounded-xl border border-[var(--border)] shadow-lg overflow-hidden"
+        >
           {/* Header */}
           <div className="flex items-center justify-between px-3 py-2 border-b border-[var(--border)]">
             <span className="font-semibold text-[15px] text-[var(--text-primary)]">

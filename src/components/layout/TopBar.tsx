@@ -7,7 +7,7 @@ import { useState, useEffect, useRef } from "react";
 import { Bell, Menu, X, Search, Square } from "lucide-react";
 import { api } from "@/convex/_generated/api";
 import { Doc } from "@/convex/_generated/dataModel";
-import { Badge } from "@/components/ui";
+import { Badge, TaskDetailModal, useToast } from "@/components/ui";
 import { formatMinutes } from "@/components/ui/TaskTimeSection";
 import { getDisplayRole } from "@/lib/roles";
 
@@ -56,6 +56,18 @@ const PATH_TO_TITLE: Record<string, string> = {
   "/reports": "Reports",
 };
 
+// Notification kinds that also pop up when one arrives while the app is open,
+// with what the pop-up says. Another kind is one more line here.
+const POP_UP: Partial<Record<Doc<"notifications">["type"], (n: Doc<"notifications">) => string>> = {
+  // Says who asked for changes, on which task, and what they wrote.
+  deliverable_rejected: (n) => n.message,
+};
+
+/** A pop-up shows the start of a long note; the task holds all of it. */
+function clip(text: string) {
+  return text.length > 240 ? `${text.slice(0, 239)}…` : text;
+}
+
 function getPageTitle(pathname: string): string {
   // Longest matching prefix wins, so /recruitment/candidates beats /recruitment.
   let best = "";
@@ -77,6 +89,47 @@ export function TopBar({ user, onMenuToggle, onSearchClick }: TopBarProps) {
   const [showNotifs, setShowNotifs] = useState(false);
   const panelRef = useRef<HTMLDivElement>(null);
   const role = user.role ?? "employee";
+  const { toast } = useToast();
+  const [openTaskId, setOpenTaskId] = useState<string | null>(null);
+
+  // New notifications of a POP_UP kind pop up once each. Whatever was already
+  // there when the page loaded is only remembered, never shown, and so is an
+  // older one that slides into the list later (when newer ones are deleted
+  // with their brief): only one made after the newest seen at load pops up.
+  // Both times come from the server, so the computer's clock does not matter.
+  const seenNotifs = useRef<{ ids: Set<string>; since: number } | null>(null);
+  useEffect(() => {
+    const list = notificationsData?.notifications;
+    if (!list) return;
+    if (!seenNotifs.current) {
+      seenNotifs.current = {
+        ids: new Set(list.map((n) => n._id)),
+        since: Math.max(0, ...list.map((n) => n.createdAt)),
+      };
+      return;
+    }
+    const seen = seenNotifs.current;
+    for (const n of list) {
+      if (seen.ids.has(n._id)) continue;
+      seen.ids.add(n._id);
+      const popUp = POP_UP[n.type];
+      if (n.read || !popUp || n.createdAt <= seen.since) continue;
+      const taskId = n.taskId;
+      toast(
+        "info",
+        clip(popUp(n)),
+        taskId
+          ? {
+              label: "Open task",
+              onClick: () => {
+                setOpenTaskId(taskId);
+                void markAsRead({ notificationId: n._id }).catch(() => {});
+              },
+            }
+          : undefined
+      );
+    }
+  }, [notificationsData, toast, markAsRead]);
 
   // Close panel on outside click
   useEffect(() => {
@@ -108,6 +161,7 @@ export function TopBar({ user, onMenuToggle, onSearchClick }: TopBarProps) {
   }
 
   return (
+    <>
     <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-2 px-4 sm:px-6 bg-white border-b border-[var(--border)]">
       <div className="flex items-center gap-3 sm:gap-4 min-w-0">
         <button
@@ -204,7 +258,7 @@ export function TopBar({ user, onMenuToggle, onSearchClick }: TopBarProps) {
                           <p className="font-medium text-[13px] text-[var(--text-primary)] truncate">
                             {notif.title}
                           </p>
-                          <p className="text-[12px] text-[var(--text-secondary)] mt-0.5 line-clamp-2">
+                          <p className="text-[12px] text-[var(--text-secondary)] mt-0.5 line-clamp-2 whitespace-pre-wrap break-words">
                             {notif.message}
                           </p>
                           <p className="text-[12px] text-[var(--text-muted)] mt-1">
@@ -246,6 +300,9 @@ export function TopBar({ user, onMenuToggle, onSearchClick }: TopBarProps) {
         </button>
       </div>
     </header>
+    {/* Opened from a pop-up; outside the header so it sits above the page, not inside the header's layer. */}
+    {openTaskId && <TaskDetailModal taskId={openTaskId} onClose={() => setOpenTaskId(null)} />}
+    </>
   );
 }
 

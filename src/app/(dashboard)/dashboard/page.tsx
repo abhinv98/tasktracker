@@ -17,7 +17,7 @@ import { TodayList } from "@/components/dashboard/TodayList";
 import { TodayMeetings } from "@/components/dashboard/TodayMeetings";
 import { MyInterviews } from "@/components/dashboard/MyInterviews";
 import { EchoNudge } from "@/components/dashboard/EchoNudge";
-import { X, ArrowRight, ChevronDown, ChevronRight, ClipboardCheck, AlertTriangle, Phone, Clock, Play, CalendarClock, UserX, CalendarOff, Trash2, Calendar, LayoutGrid, List as ListIcon, Inbox, Plus, type LucideIcon } from "lucide-react";
+import { X, ArrowRight, ChevronDown, ChevronRight, ClipboardCheck, AlertTriangle, Phone, Clock, Play, CalendarClock, UserX, CalendarOff, Trash2, Calendar, LayoutGrid, List as ListIcon, Inbox, Plus, RotateCcw, type LucideIcon } from "lucide-react";
 
 function getGreeting() {
   const hour = new Date().getHours();
@@ -45,6 +45,14 @@ const EMPLOYEE_STATUSES = (["pending", "in-progress", "review", "done"] as const
   dot: TASK_STATUS_META[key].dot,
 }));
 
+/** Your work sent back for changes and not yet resubmitted (approvals.listMyChangeRequests). */
+type ChangeRow = { taskId: string; taskTitle: string; briefTitle: string; requestedBy: string; requestedAt: number; note: string };
+
+function changeContext(c: ChangeRow) {
+  const when = new Date(c.requestedAt).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+  return `Changes requested by ${c.requestedBy} · ${when} · ${c.briefTitle}`;
+}
+
 const VIEW_STORAGE_KEY = "employeeQueueView";
 const TAB_STORAGE_KEY = "employeeQueueTab";
 
@@ -54,6 +62,7 @@ function EmployeeTaskCard({
   onStart,
   isStarting,
   compact = false,
+  change,
 }: {
   task: EmployeeTask;
   onSelect: (id: string) => void;
@@ -61,6 +70,8 @@ function EmployeeTaskCard({
   isStarting: boolean;
   /** Inside a status column: tighter, and the status is not repeated. */
   compact?: boolean;
+  /** Changes asked for on this task and not yet answered. */
+  change?: ChangeRow;
 }) {
   const meta = taskStatusMeta(task.status);
   const t = task as EmployeeTask & {
@@ -107,8 +118,9 @@ function EmployeeTaskCard({
                 : ""}
             </span>
           </p>
-          {(overdue || t.isHelper || t.deadlineExtended || isOnHold || creatives > 0) && (
+          {(change || overdue || t.isHelper || t.deadlineExtended || isOnHold || creatives > 0) && (
             <div className="mt-1.5 flex items-center gap-1 flex-wrap">
+              {change && <Badge variant="danger">Changes requested</Badge>}
               {overdue && <Badge variant="danger">Overdue</Badge>}
               {isOnHold && <Badge>On hold</Badge>}
               {!!t.isHelper && <Badge>Helper</Badge>}
@@ -122,7 +134,11 @@ function EmployeeTaskCard({
               )}
             </div>
           )}
-          {(task.description || t.briefDescription) && (
+          {change ? (
+            <p className="text-[12px] text-[var(--text-secondary)] mt-1.5 line-clamp-3 whitespace-pre-wrap break-words" title={change.note}>
+              <span className="font-medium text-[var(--text-primary)]">{change.requestedBy}:</span> {change.note}
+            </p>
+          ) : (task.description || t.briefDescription) && (
             <p className="text-[12px] text-[var(--text-muted)] mt-1.5 line-clamp-2">
               {task.description || t.briefDescription}
             </p>
@@ -154,11 +170,14 @@ function EmployeeTaskViews({
   onSelectTask,
   onStartTask,
   startingTaskId,
+  changes,
 }: {
   tasks: EmployeeTask[];
   onSelectTask: (id: string) => void;
   onStartTask: (id: string) => void;
   startingTaskId: string | null;
+  /** Tasks sent back for changes, by task id. */
+  changes: Map<string, ChangeRow>;
 }) {
   type ViewState = {
     viewMode: "kanban" | "list";
@@ -257,8 +276,11 @@ function EmployeeTaskViews({
       0
     );
   };
+  // Sent back for changes comes first in its column: it is waiting on you.
   for (const status of Object.keys(grouped)) {
-    grouped[status].sort((a, b) => dateKey(b) - dateKey(a));
+    grouped[status].sort(
+      (a, b) => Number(changes.has(b._id)) - Number(changes.has(a._id)) || dateKey(b) - dateKey(a)
+    );
   }
 
   if (tasks.length === 0) {
@@ -347,6 +369,7 @@ function EmployeeTaskViews({
                         onStart={onStartTask}
                         isStarting={startingTaskId === task._id}
                         compact
+                        change={changes.get(task._id)}
                       />
                     ))
                   )}
@@ -399,6 +422,7 @@ function EmployeeTaskViews({
                   onSelect={onSelectTask}
                   onStart={onStartTask}
                   isStarting={startingTaskId === task._id}
+                  change={changes.get(task._id)}
                 />
               ))
             )}
@@ -482,6 +506,7 @@ function AdminDashboard() {
   const pendingClientRequests = useQuery(api.jsr.listPendingClientRequests, {});
   const adminOverdueHalt = useQuery(api.tasks.getOverdueHaltStatus);
   const myWork = useQuery(api.tasks.listMyWork);
+  const changeRequests = useQuery(api.approvals.listMyChangeRequests);
   const resumeOverdueTask = useMutation(api.tasks.resumeOverdueTask);
   const extendTaskDeadline = useMutation(api.tasks.extendTaskDeadline);
   const confirmOverdueContact = useMutation(api.tasks.confirmOverdueContact);
@@ -560,18 +585,33 @@ function AdminDashboard() {
     iconClass: string;
     title: string;
     context: string;
-    href: string;
+    /** Where the row goes; rows without one open the task panel instead. */
+    href?: string;
+    onOpen?: () => void;
+    /** The first lines of a reviewer's note, kept as written. */
+    note?: string;
     /** Inline action next to the row (e.g. Contact manager). */
     action?: React.ReactNode;
   };
   const attentionLoaded =
+    changeRequests !== undefined &&
     adminOverdueHalt !== undefined &&
     overdueTasksForManager !== undefined &&
     actionNeededTasks !== undefined &&
     pendingClientRequests !== undefined;
   const needsReview = myWork?.counts.needsReview ?? 0;
   const attentionRows: AttentionRow[] = [
-    // Your own overdue work first: it needs you, not someone you manage.
+    // Your own work sent back for changes first, then your own overdue work:
+    // they need you, not someone you manage.
+    ...(changeRequests ?? []).map((c): AttentionRow => ({
+      key: `changes-${c.taskId}`,
+      icon: RotateCcw,
+      iconClass: "text-[var(--danger)]",
+      title: c.taskTitle,
+      context: changeContext(c),
+      note: c.note,
+      onOpen: () => setAdminSelectedTaskId(c.taskId),
+    })),
     ...(adminOverdueHalt ?? []).map((ot): AttentionRow => {
       const contacted = ot.overdueContacted || adminContactedTasks.has(ot._id);
       return {
@@ -784,30 +824,44 @@ function AdminDashboard() {
             <Skeleton className="h-[13px] w-[52%]" />
           </div>
         ) : attentionTotal === 0 ? (
-          <PanelEmpty>Nothing overdue, nothing waiting on your review, and the client queue is empty.</PanelEmpty>
+          <PanelEmpty>Nothing sent back to you, nothing overdue, nothing waiting on your review, and the client queue is empty.</PanelEmpty>
         ) : (
           <ul className="divide-y divide-[var(--border-subtle)]">
             {attentionVisible.map((row) => {
               const RowIcon = row.icon;
+              // The whole row is the target, not a 40px "View" link at the
+              // end of it — this is the thing you're here to click.
+              const rowClass = "group flex-1 min-w-0 flex items-center gap-3 pl-4 pr-1 py-3 text-left focus-visible:outline-offset-[-2px]";
+              const body = (
+                <>
+                  <RowIcon className={`h-4 w-4 shrink-0 ${row.iconClass}`} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[14px] font-medium text-[var(--text-primary)] truncate">
+                      {row.title}
+                    </span>
+                    <span className="block text-[12px] text-[var(--text-muted)] truncate">
+                      {row.context}
+                    </span>
+                    {row.note && (
+                      <span className="block mt-0.5 text-[12px] text-[var(--text-secondary)] line-clamp-2 whitespace-pre-wrap break-words">
+                        {row.note}
+                      </span>
+                    )}
+                  </span>
+                  <ArrowRight className="h-4 w-4 shrink-0 text-[var(--text-disabled)] group-hover:text-[var(--text-primary)] group-hover:translate-x-0.5 transition-[color,transform]" />
+                </>
+              );
               return (
                 <li key={row.key} className="flex items-center gap-2 pr-4 hover:bg-[var(--bg-hover)] transition-colors">
-                  <Link
-                    href={row.href}
-                    // The whole row is the target, not a 40px "View" link at
-                    // the end of it — this is the thing you're here to click.
-                    className="group flex-1 min-w-0 flex items-center gap-3 pl-4 pr-1 py-3 focus-visible:outline-offset-[-2px]"
-                  >
-                    <RowIcon className={`h-4 w-4 shrink-0 ${row.iconClass}`} />
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-[14px] font-medium text-[var(--text-primary)] truncate">
-                        {row.title}
-                      </span>
-                      <span className="block text-[12px] text-[var(--text-muted)] truncate">
-                        {row.context}
-                      </span>
-                    </span>
-                    <ArrowRight className="h-4 w-4 shrink-0 text-[var(--text-disabled)] group-hover:text-[var(--text-primary)] group-hover:translate-x-0.5 transition-[color,transform]" />
-                  </Link>
+                  {row.href ? (
+                    <Link href={row.href} className={rowClass}>
+                      {body}
+                    </Link>
+                  ) : (
+                    <button type="button" onClick={row.onOpen} className={rowClass}>
+                      {body}
+                    </button>
+                  )}
                   {row.action}
                 </li>
               );
@@ -1402,6 +1456,8 @@ function EmployeeDashboard() {
   const { user, tasks, displayName, greeting } = useDashboardBase();
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const overdueStatus = useQuery(api.tasks.getOverdueHaltStatus);
+  const changeRequests = useQuery(api.approvals.listMyChangeRequests);
+  const changesByTask = new Map((changeRequests ?? []).map((c) => [c.taskId as string, c]));
   const contactManager = useMutation(api.tasks.contactManagerForOverdue);
   const { toast } = useToast();
   const updateTaskStatus = useUpdateTaskStatus();
@@ -1452,11 +1508,32 @@ function EmployeeDashboard() {
         <StatTile label="Done this week" value={doneThisWeek} href="/worklog" />
       </StatStrip>
 
-      {/* Needs attention: your overdue tasks, each with its next step */}
-      {isHalted && (
-        <Panel title="Needs attention" count={overdueStatus.length} tone="danger" className="mb-4">
+      {/* Needs attention: work sent back to you, then your overdue tasks, each with its next step */}
+      {(isHalted || changesByTask.size > 0) && (
+        <Panel title="Needs attention" count={(overdueStatus?.length ?? 0) + changesByTask.size} tone="danger" className="mb-4">
           <ul className="divide-y divide-[var(--border-subtle)]">
-            {overdueStatus.map((ot) => {
+            {(changeRequests ?? []).map((c) => (
+              <li key={`changes-${c.taskId}`}>
+                <button
+                  type="button"
+                  onClick={() => setSelectedTaskId(c.taskId)}
+                  className="w-full flex items-start gap-3 px-4 py-3 text-left hover:bg-[var(--bg-hover)] transition-colors"
+                >
+                  <RotateCcw className="h-4 w-4 mt-0.5 shrink-0 text-[var(--danger)]" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[14px] font-medium text-[var(--text-primary)] truncate">{c.taskTitle}</span>
+                    <span className="block text-[12px] text-[var(--text-muted)] truncate">{changeContext(c)}</span>
+                    {c.note && (
+                      <span className="block mt-0.5 text-[12px] text-[var(--text-secondary)] line-clamp-2 whitespace-pre-wrap break-words">
+                        {c.note}
+                      </span>
+                    )}
+                  </span>
+                  <ArrowRight className="h-4 w-4 mt-0.5 shrink-0 text-[var(--text-disabled)]" />
+                </button>
+              </li>
+            ))}
+            {(overdueStatus ?? []).map((ot) => {
               const isContacted = ot.overdueContacted || justContactedTasks.has(ot._id);
               return (
                 <li key={ot._id} className="flex flex-wrap items-center gap-3 px-4 py-3">
@@ -1512,6 +1589,7 @@ function EmployeeDashboard() {
           );
         }}
         startingTaskId={startingTaskId}
+        changes={changesByTask}
       />
 
       {/* Task Detail Modal */}

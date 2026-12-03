@@ -1,6 +1,7 @@
 export { Badge, StatusBadge } from "./Badge";
 export { Button } from "./Button";
 export { Card } from "./Card";
+export { ChangeRequestForm } from "./ChangeRequestForm";
 export { PageHeader } from "./PageHeader";
 export { ConfirmModal, ConfirmProvider, useConfirm } from "./ConfirmModal";
 export { DatePicker } from "./DatePicker";

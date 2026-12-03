@@ -28,6 +28,19 @@ function StatusPill({ status }: { status: string }) {
   return <StatusBadge color={meta.dot} label={meta.label} />;
 }
 
+/** Under a task's title: who asked for changes, and the first lines of what they wrote. */
+function ChangeNote({ change }: { change?: { requestedBy: string; note: string } }) {
+  if (!change) return null;
+  return (
+    <span
+      className="block mt-0.5 text-[12px] font-normal text-[var(--text-secondary)] line-clamp-2 whitespace-pre-wrap break-words"
+      title={change.note}
+    >
+      {change.requestedBy}: {change.note}
+    </span>
+  );
+}
+
 /** Brand identity as a dot + name, the way the dashboard rows show it. */
 function BrandTag({ name, color }: { name?: string; color?: string }) {
   return (
@@ -42,6 +55,8 @@ export default function MyTasksPage() {
   const router = useRouter();
   const user = useQuery(api.users.getCurrentUser);
   const data = useQuery(api.tasks.listMyWork);
+  // Your work sent back for changes and not yet resubmitted, by task.
+  const changeRequests = useQuery(api.approvals.listMyChangeRequests);
   const [openTaskId, setOpenTaskId] = useState<string | null>(null);
   const [navTaskId, setNavTaskId] = useState<string | null>(null);
 
@@ -49,7 +64,7 @@ export default function MyTasksPage() {
   const [statusFilter, setStatusFilter] = useState<string>("");
   const [brandFilter, setBrandFilter] = useState<string>("");
   const [search, setSearch] = useState("");
-  const [scope, setScope] = useState<"all" | "mine" | "supervising">("all");
+  const [scope, setScope] = useState<"all" | "mine" | "supervising" | "changes">("all");
   const [hideDone, setHideDone] = useState(true);
 
   if (user === undefined || data === undefined) {
@@ -71,6 +86,7 @@ export default function MyTasksPage() {
   }
 
   const { assignedToMe, supervising, counts } = data;
+  const changes = new Map((changeRequests ?? []).map((c) => [c.taskId as string, c]));
 
   // Build brand filter options from whatever brands appear in either list.
   const brandMap = new Map<string, string>();
@@ -88,6 +104,7 @@ export default function MyTasksPage() {
     if (statusFilter && t.status !== statusFilter) return false;
     if (brandFilter && t.brandId !== brandFilter) return false;
     if (hidingDone && t.status === "done") return false;
+    if (scope === "changes" && !changes.has(t._id)) return false;
     if (s) {
       const hay = [
         t.title,
@@ -103,8 +120,11 @@ export default function MyTasksPage() {
     }
     return true;
   };
-  const filteredMine = (assignedToMe as any[]).filter(matches);
-  const filteredSup = (supervising as any[]).filter(matches);
+  // Sent back for changes sorts ahead of everything else: it is waiting on you.
+  const changesFirst = (a: { _id: string }, b: { _id: string }) => Number(changes.has(b._id)) - Number(changes.has(a._id));
+  const filteredMine = (assignedToMe as any[]).filter(matches).sort(changesFirst);
+  const filteredSup = (supervising as any[]).filter(matches).sort(changesFirst);
+  const changesCount = [...assignedToMe, ...supervising].filter((t) => changes.has(t._id)).length;
 
   const filtersActive =
     !!statusFilter || !!brandFilter || !!search.trim() || !hideDone || scope !== "all";
@@ -127,7 +147,7 @@ export default function MyTasksPage() {
   // "Awaiting my review" is Supervising narrowed to the Review status.
   const chip =
     scope === "supervising" && statusFilter === "review" ? "review" : scope;
-  const pickChip = (next: "all" | "mine" | "supervising" | "review") => {
+  const pickChip = (next: "all" | "mine" | "supervising" | "review" | "changes") => {
     if (next === "review") {
       setScope("supervising");
       setStatusFilter("review");
@@ -159,6 +179,7 @@ export default function MyTasksPage() {
           { value: "mine", label: "Assigned to me", count: counts.assignedToMeOpen },
           { value: "supervising", label: "Supervising", count: counts.supervisingOpen },
           { value: "review", label: "Awaiting my review", count: counts.needsReview, dot: TASK_STATUS_META.review.dot },
+          { value: "changes", label: "Changes requested", count: changesCount, dot: "var(--danger)" },
         ]}
       />
 
@@ -231,6 +252,7 @@ export default function MyTasksPage() {
                   >
                     <td className="px-4 py-2.5 text-[var(--text-primary)] font-medium max-w-[260px]">
                       <span className="line-clamp-2">{t.title}</span>
+                      <ChangeNote change={changes.get(t._id)} />
                     </td>
                     <td className="px-4 py-2.5">
                       <BrandTag name={t.brandName} color={t.brandColor} />
@@ -242,7 +264,10 @@ export default function MyTasksPage() {
                       {t.assignedByName}
                     </td>
                     <td className="px-4 py-2.5">
-                      <StatusPill status={t.status} />
+                      <div className="flex items-center gap-2">
+                        <StatusPill status={t.status} />
+                        {changes.has(t._id) && <Badge variant="danger">Changes requested</Badge>}
+                      </div>
                     </td>
                     <td className={`px-4 py-2.5 tabular-nums whitespace-nowrap ${isTaskOverdue(t) ? "text-[var(--danger)]" : "text-[var(--text-secondary)]"}`}>
                       {fmt(t.deadline)}
@@ -290,6 +315,7 @@ export default function MyTasksPage() {
                   >
                     <td className="px-4 py-2.5 text-[var(--text-primary)] font-medium max-w-[240px]">
                       <span className="line-clamp-2">{t.title}</span>
+                      <ChangeNote change={changes.get(t._id)} />
                     </td>
                     <td className="px-4 py-2.5 text-[var(--text-secondary)]">
                       {t.assigneeName}
@@ -302,6 +328,7 @@ export default function MyTasksPage() {
                         <StatusPill status={t.status} />
                         {/* The one row state the viewer has to act on. */}
                         {t.needsReview && <Badge variant="warning">Review now</Badge>}
+                        {changes.has(t._id) && <Badge variant="danger">Changes requested</Badge>}
                       </div>
                     </td>
                     <td className={`px-4 py-2.5 tabular-nums whitespace-nowrap ${isTaskOverdue(t) ? "text-[var(--danger)]" : "text-[var(--text-secondary)]"}`}>

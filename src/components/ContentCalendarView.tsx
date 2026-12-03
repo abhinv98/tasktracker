@@ -6,7 +6,7 @@ import { useUpdateTaskStatus } from "@/lib/useUpdateTaskStatus";
 import { useState, useRef, useMemo, useEffect } from "react";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
-import { Badge, Button, Card, ConfirmModal, StatusBadge, useToast, useConfirm } from "@/components/ui";
+import { Badge, Button, Card, ChangeRequestForm, ConfirmModal, StatusBadge, useToast, useConfirm } from "@/components/ui";
 import { TASK_STATUS_META, taskStatusMeta } from "@/lib/status";
 import {
   Plus,
@@ -2792,7 +2792,7 @@ export function ContentCalendarEntrySidebar({
                       </span>
                     </div>
                     {d.teamLeadReviewNote && (
-                      <p className="text-[12px] text-[var(--text-secondary)] pl-5">
+                      <p className="text-[12px] text-[var(--text-secondary)] pl-5 whitespace-pre-wrap break-words">
                         {d.teamLeadReviewNote}
                       </p>
                     )}
@@ -2812,7 +2812,7 @@ export function ContentCalendarEntrySidebar({
                       </div>
                     )}
                     {d.reviewNote && (
-                      <p className="text-[12px] text-[var(--text-secondary)] pl-5">
+                      <p className="text-[12px] text-[var(--text-secondary)] pl-5 whitespace-pre-wrap break-words">
                         {d.reviewNote}
                       </p>
                     )}
@@ -2952,12 +2952,12 @@ function RequestChangesControl({
   const [open, setOpen] = useState(false);
   const [note, setNote] = useState("");
   const [newDeadline, setNewDeadline] = useState("");
-  const [submitting, setSubmitting] = useState(false);
+  // Read once, not on every render.
+  const [now] = useState(() => Date.now());
 
   if (!canRedo) return null;
 
-  const deadlinePast =
-    currentDeadlineMs != null && currentDeadlineMs < Date.now();
+  const deadlinePast = currentDeadlineMs != null && currentDeadlineMs < now;
 
   if (!open) {
     return (
@@ -2982,90 +2982,49 @@ function RequestChangesControl({
         Reopens this task (status returns to In Progress), pushes the latest
         deliverable back through approvals, and counts as one more iteration.
       </p>
-      <textarea
+      <ChangeRequestForm
         value={note}
-        onChange={(e) => setNote(e.target.value)}
-        placeholder="Why does this need to be redone? (required)"
-        rows={2}
-        aria-label="Why does this need to be redone?"
-        className={TEXTAREA}
-        autoFocus
-      />
-      <div>
-        <label className={LABEL}>
-          New deadline
-          {deadlinePast ? " (required, old deadline has passed)" : " (optional)"}
-        </label>
-        <DeadlineInput
-          value={newDeadline}
-          onChange={setNewDeadline}
-          className={FIELD}
-        />
-        {deadlinePast && !newDeadline && (
-          <p className="text-[12px] text-[var(--warning)] mt-1">
-            The old deadline already passed. Set a new one so the assignee
-            isn't flagged overdue immediately.
-          </p>
-        )}
-      </div>
-      <div className="flex items-center gap-2">
-        <Button
-          type="button"
-          variant="secondary"
-          loading={submitting}
-          disabled={
-            submitting ||
-            !note.trim() ||
-            (deadlinePast && !newDeadline)
-          }
-          onClick={async () => {
-            if (!note.trim()) return;
-            if (deadlinePast && !newDeadline) {
-              toast("error", "Set a new deadline. The old one has passed.");
-              return;
-            }
-            setSubmitting(true);
-            try {
-              await requestTaskRedo({
-                taskId,
-                note: note.trim(),
-                ...(newDeadline
-                  ? {
-                      newDeadline: deadlineInputToMs(newDeadline),
-                    }
-                  : {}),
-              });
-              setOpen(false);
-              setNote("");
-              setNewDeadline("");
-              toast("success", "Changes requested");
-            } catch (err) {
-              toast(
-                "error",
-                err instanceof Error
-                  ? err.message
-                  : "Could not request changes"
-              );
-            } finally {
-              setSubmitting(false);
-            }
-          }}
-        >
-          <RotateCcw className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-          Send back for changes
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          onClick={() => {
+        onChange={setNote}
+        sendDisabled={deadlinePast && !newDeadline}
+        onCancel={() => {
+          setOpen(false);
+          setNote("");
+          setNewDeadline("");
+        }}
+        onSend={async (text) => {
+          try {
+            await requestTaskRedo({
+              taskId,
+              note: text,
+              ...(newDeadline ? { newDeadline: deadlineInputToMs(newDeadline) } : {}),
+            });
             setOpen(false);
             setNote("");
             setNewDeadline("");
-          }}
-        >
-          Cancel
-        </Button>
-      </div>
+            toast("success", "Changes requested");
+          } catch (err) {
+            toast("error", err instanceof Error ? err.message : "Could not request changes");
+          }
+        }}
+      >
+        <div>
+          <label className={LABEL}>
+            New deadline
+            {deadlinePast ? " (required, old deadline has passed)" : " (optional)"}
+          </label>
+          <DeadlineInput
+            value={newDeadline}
+            onChange={setNewDeadline}
+            className={FIELD}
+          />
+          {deadlinePast && !newDeadline && (
+            <p className="text-[12px] text-[var(--warning)] mt-1">
+              The old deadline already passed. Set a new one so the assignee
+              isn't flagged overdue immediately.
+            </p>
+          )}
+        </div>
+      </ChangeRequestForm>
     </div>
   );
 }

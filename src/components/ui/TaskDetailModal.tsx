@@ -49,6 +49,7 @@ import { BRIEF_STATUS_COLORS } from "@/lib/statusColors";
 import { taskUsesCreativeSlots, taskCreativesTarget } from "@/lib/briefCreatives";
 import { fieldBaseClass, iconButtonClass, iconButtonDangerClass } from "@/components/ui/classes";
 import { useConfirm } from "./ConfirmModal";
+import { ChangeRequestForm } from "./ChangeRequestForm";
 
 function parseDuration(str: string): number {
   const m = str.match(/^(\d+)(m|h|d)$/i);
@@ -118,7 +119,6 @@ export function TaskDetailModal({ taskId, onClose, autoEdit }: TaskDetailModalPr
   const [redoDeadline, setRedoDeadline] = useState("");
   const [editingTag, setEditingTag] = useState(false);
   const [tagDraft, setTagDraft] = useState("");
-  const [isSubmittingRedo, setIsSubmittingRedo] = useState(false);
   const briefId = detail?.task?.briefId;
   const graphData = useQuery(
     api.briefs.getBriefGraphData,
@@ -204,11 +204,14 @@ export function TaskDetailModal({ taskId, onClose, autoEdit }: TaskDetailModalPr
     }
   }, [autoEdit, detail, autoEditTriggered, showEditForm]);
 
+  // A redo note being written is not lost to a stray click outside or to
+  // Escape; the close button still closes.
+  const keepOpen = showRedoForm && redoNote.trim() !== "";
   const handleKey = useCallback(
     (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" && !keepOpen) onClose();
     },
-    [onClose]
+    [onClose, keepOpen]
   );
 
   useEffect(() => {
@@ -430,7 +433,7 @@ export function TaskDetailModal({ taskId, onClose, autoEdit }: TaskDetailModalPr
       {/* Backdrop */}
       <div
         className="fixed inset-0 bg-black/40 z-50 animate-fadeIn"
-        onClick={onClose}
+        onClick={keepOpen ? undefined : onClose}
       />
 
       {/* Slide-over panel */}
@@ -717,27 +720,69 @@ export function TaskDetailModal({ taskId, onClose, autoEdit }: TaskDetailModalPr
               )}
             </div>
 
+            {/* Changes asked for and not yet answered: the first thing the
+                person reworking it sees, with the note as it was written. */}
+            {detail.changeRequest && (
+              <div className="rounded-lg border border-[var(--danger)]/30 bg-[var(--danger-dim)] p-3 space-y-1.5">
+                <p className="flex flex-wrap items-center gap-x-1.5 text-[13px] font-semibold text-[var(--danger)]">
+                  <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+                  Changes requested by {detail.changeRequest.requestedBy}
+                  <span className="font-normal text-[12px]">
+                    {new Date(detail.changeRequest.at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}
+                  </span>
+                </p>
+                {detail.changeRequest.note && (
+                  <p className="max-h-60 overflow-y-auto text-[13px] text-[var(--text-primary)] whitespace-pre-wrap break-words">
+                    {detail.changeRequest.note}
+                  </p>
+                )}
+                {isAssignee && (
+                  <p className="text-[12px] text-[var(--text-secondary)]">
+                    Rework it, then submit a new deliverable below.
+                  </p>
+                )}
+              </div>
+            )}
+
             {/* Redo prompt: visible only when admin clicked Request Redo on a done task */}
-            {showRedoForm && isDelivered && isAdmin && (
-              <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] p-3 space-y-2">
-                <p className="text-[13px] font-medium text-[var(--text-primary)]">
-                  Request a redo for this task
-                </p>
-                <p className="text-[12px] text-[var(--text-secondary)]">
-                  This reopens the task (status returns to In Progress) and pushes the latest deliverable back through the approval flow. The brief will move out of Completed automatically.
-                </p>
-                <textarea
-                  value={redoNote}
-                  onChange={(e) => setRedoNote(e.target.value)}
-                  placeholder="Why does this need to be redone? (required)"
-                  rows={2}
-                  className={`w-full py-1.5 ${FIELD}`}
-                  autoFocus
-                />
-                {(() => {
-                  const deadlinePast =
-                    !!task.deadline && task.deadline < Date.now();
-                  return (
+            {showRedoForm && isDelivered && isAdmin && (() => {
+              const deadlinePast = !!task.deadline && task.deadline < Date.now();
+              return (
+                <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] p-3 space-y-2">
+                  <p className="text-[13px] font-medium text-[var(--text-primary)]">
+                    Request a redo for this task
+                  </p>
+                  <p className="text-[12px] text-[var(--text-secondary)]">
+                    This reopens the task (status returns to In Progress) and pushes the latest deliverable back through the approval flow. The brief will move out of Completed automatically.
+                  </p>
+                  <ChangeRequestForm
+                    value={redoNote}
+                    onChange={setRedoNote}
+                    sendLabel="Send Back for Redo"
+                    sendDisabled={deadlinePast && !redoDeadline}
+                    onCancel={() => {
+                      setShowRedoForm(false);
+                      setRedoNote("");
+                      setRedoDeadline("");
+                    }}
+                    onSend={async (note) => {
+                      try {
+                        await requestTaskRedo({
+                          taskId: taskId as Id<"tasks">,
+                          note,
+                          ...(redoDeadline
+                            ? { newDeadline: new Date(redoDeadline + "T23:59:59").getTime() }
+                            : {}),
+                        });
+                        setShowRedoForm(false);
+                        setRedoNote("");
+                        setRedoDeadline("");
+                        toast("success", "Redo requested");
+                      } catch (err) {
+                        toast("error", err instanceof Error ? err.message : "Could not request redo");
+                      }
+                    }}
+                  >
                     <div>
                       <label className={FIELD_LABEL}>
                         New deadline{deadlinePast ? " (required, old deadline has passed)" : " (optional)"}
@@ -754,75 +799,10 @@ export function TaskDetailModal({ taskId, onClose, autoEdit }: TaskDetailModalPr
                         </p>
                       )}
                     </div>
-                  );
-                })()}
-                <div className="flex items-center gap-2">
-                  <Button
-                    type="button"
-                    disabled={
-                      isSubmittingRedo ||
-                      !redoNote.trim() ||
-                      (!!task.deadline &&
-                        task.deadline < Date.now() &&
-                        !redoDeadline)
-                    }
-                    onClick={async () => {
-                      if (!redoNote.trim()) return;
-                      const deadlinePast =
-                        !!task.deadline && task.deadline < Date.now();
-                      if (deadlinePast && !redoDeadline) {
-                        toast(
-                          "error",
-                          "Set a new deadline. The old one has passed."
-                        );
-                        return;
-                      }
-                      setIsSubmittingRedo(true);
-                      try {
-                        await requestTaskRedo({
-                          taskId: taskId as Id<"tasks">,
-                          note: redoNote.trim(),
-                          ...(redoDeadline
-                            ? {
-                                newDeadline: new Date(
-                                  redoDeadline + "T23:59:59"
-                                ).getTime(),
-                              }
-                            : {}),
-                        });
-                        setShowRedoForm(false);
-                        setRedoNote("");
-                        setRedoDeadline("");
-                        toast("success", "Redo requested");
-                      } catch (err) {
-                        toast(
-                          "error",
-                          err instanceof Error
-                            ? err.message
-                            : "Could not request redo"
-                        );
-                      } finally {
-                        setIsSubmittingRedo(false);
-                      }
-                    }}
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    Send Back for Redo
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    onClick={() => {
-                      setShowRedoForm(false);
-                      setRedoNote("");
-                      setRedoDeadline("");
-                    }}
-                  >
-                    Cancel
-                  </Button>
+                  </ChangeRequestForm>
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
           </div>
 
@@ -1363,9 +1343,16 @@ export function TaskDetailModal({ taskId, onClose, autoEdit }: TaskDetailModalPr
             {/* Deliverables list */}
             <div className="space-y-2">
               {sortedDeliverables.map((d, idx) => {
-                const ds =
-                  DELIVERABLE_STATUS[d.status ?? "pending"] ??
-                  DELIVERABLE_STATUS.pending;
+                // Sent back at any gate (team lead, main assignee, client too) reads as Changes requested.
+                const ds = d.sentBack
+                  ? DELIVERABLE_STATUS.rejected
+                  : DELIVERABLE_STATUS[d.status ?? "pending"] ?? DELIVERABLE_STATUS.pending;
+                const notes = [
+                  { who: d.reviewerName ?? "Reviewer", text: d.reviewNote },
+                  { who: `${d.teamLeadReviewerName ?? "Team lead"} (team lead)`, text: d.teamLeadStatus === "changes_requested" ? d.teamLeadReviewNote : undefined },
+                  { who: `${d.mainAssigneeReviewerName ?? "Main assignee"} (main assignee)`, text: d.mainAssigneeStatus === "changes_requested" ? d.mainAssigneeReviewNote : undefined },
+                  { who: "Client", text: d.clientStatus !== "client_approved" ? d.clientNote : undefined },
+                ].filter((n) => n.text);
                 return (
                   <div
                     key={d._id}
@@ -1429,19 +1416,19 @@ export function TaskDetailModal({ taskId, onClose, autoEdit }: TaskDetailModalPr
                         })}
                       </div>
                     )}
-                    {d.reviewNote && (
-                      <div className="flex items-start gap-1.5 mt-2 px-2.5 py-2 rounded-md bg-white border border-[var(--border-subtle)]">
+                    {notes.map((n) => (
+                      <div key={n.who} className="flex items-start gap-1.5 mt-2 px-2.5 py-2 rounded-md bg-white border border-[var(--border-subtle)]">
                         <MessageSquare className="h-3.5 w-3.5 text-[var(--text-muted)] mt-0.5 shrink-0" />
-                        <div>
+                        <div className="min-w-0">
                           <p className="text-[12px] font-medium text-[var(--text-secondary)]">
-                            {d.reviewerName ?? "Reviewer"}:
+                            {n.who}:
                           </p>
-                          <p className="text-[12px] text-[var(--text-secondary)]">
-                            {d.reviewNote}
+                          <p className="text-[12px] text-[var(--text-secondary)] whitespace-pre-wrap break-words">
+                            {n.text}
                           </p>
                         </div>
                       </div>
-                    )}
+                    ))}
                     {confirmDeleteDeliverableId === d._id && (
                       <div className="flex items-center justify-between gap-2 mt-2 pt-2 border-t border-[var(--border-subtle)]">
                         <p className="text-[12px] text-[var(--danger)] font-medium">Delete this deliverable?</p>
