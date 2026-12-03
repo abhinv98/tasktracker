@@ -5,12 +5,21 @@ import { useAuthActions } from "@convex-dev/auth/react";
 import { useRouter, usePathname } from "next/navigation";
 import { useEffect, useState, useCallback } from "react";
 import { api } from "@/convex/_generated/api";
-import { Sidebar } from "@/components/layout/Sidebar";
-import { TopBar } from "@/components/layout/TopBar";
+import { Frame } from "@/components/layout/Frame";
 import { CommandPalette } from "@/components/layout/CommandPalette";
 import { useNavDepthTracker } from "@/lib/useSmartBack";
 import { canAccessPettyCash } from "@/lib/pettyCash";
 import { isReviewerRoute } from "@/lib/reviewer";
+import { useUiLab } from "@/lib/uiLab";
+import { Shell as V1Shell } from "@/components/ui-lab/v1/Shell";
+import { Shell as V2Shell } from "@/components/ui-lab/v2/Shell";
+import { Shell as V3Shell } from "@/components/ui-lab/v3/Shell";
+import "@/app/ui-lab/v1.css";
+import "@/app/ui-lab/v2.css";
+import "@/app/ui-lab/v3.css";
+
+// The frame each UI lab version draws around the page (staging only, see lib/uiLab).
+const SHELLS = { current: Frame, v1: V1Shell, v2: V2Shell, v3: V3Shell };
 
 // Note: /oversight is gated server-side by oversight access (super-admins,
 // oversight admins, brand managers, and team leads). Don't list it here or
@@ -37,13 +46,8 @@ export default function DashboardLayout({
   const { signOut } = useAuthActions();
   const router = useRouter();
   const pathname = usePathname();
-  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
-
-  // Close sidebar on route change (mobile)
-  useEffect(() => {
-    setSidebarOpen(false);
-  }, [pathname]);
+  const lab = useUiLab();
 
   // Which side they were last on, so a super admin signing in again lands
   // there (src/app/page.tsx). Kept per person, for a shared machine.
@@ -193,26 +197,17 @@ export default function DashboardLayout({
     );
   }
 
+  const Shell = SHELLS[lab];
+  // data-ui-lab lets a version's stylesheet scope its rules; "contents" keeps
+  // this wrapper out of the layout so the current frame lays out as before.
   return (
-    <div className="min-h-screen flex bg-[var(--bg-primary)]">
-      <Sidebar
-        user={user}
-        open={sidebarOpen}
-        onClose={() => setSidebarOpen(false)}
-      />
-      <div className="flex-1 flex flex-col min-w-0 ml-0 md:ml-60">
-
-        <TopBar
-          user={user}
-          onMenuToggle={() => setSidebarOpen(!sidebarOpen)}
-          onSearchClick={() => setSearchOpen(true)}
-        />
-        <main className="flex-1 overflow-auto min-h-0">{children}</main>
-      </div>
+    <div data-ui-lab={lab === "current" ? undefined : lab} className="contents">
+      <Shell user={user} onSearch={() => setSearchOpen(true)}>
+        {children}
+      </Shell>
 
       {/* Command Palette */}
       <CommandPalette isOpen={searchOpen} onClose={() => setSearchOpen(false)} />
-
     </div>
   );
 }
