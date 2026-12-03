@@ -45,6 +45,9 @@ export type Field = {
   /** Kept as it was typed before a better field replaced it: never a box in the
    *  form, shown read-only beside its replacement until HR clears it. */
   old?: boolean;
+  /** For `user`: only HR and the founders can be picked (hrOrFounder). Someone
+   *  picked before stays, and shows. */
+  hrOrFounder?: boolean;
 };
 
 import { webLink } from "./links";
@@ -385,7 +388,7 @@ export const TRACKERS = {
     boardClosed: ["Implemented", "On Hold"],
     fields: [
       f("name", "Task", "text", { required: true, ...col }),
-      f("owner", "Assigned to", "user", { initial: "@me", ...col }),
+      f("owner", "Assigned to", "user", { initial: "@me", hrOrFounder: true, ...col }),
       f("nextDue", "Due", "date", col),
       f("stage", "Status", "select", {
         options: [
@@ -593,3 +596,12 @@ export function standing(fields: Fields): string {
   const stage = String(fields.stage ?? "");
   return CLOSED.includes(stage) ? stage : "Active";
 }
+
+/**
+ * HR, or a founder: who an HR task can be given to (Field.hrOrFounder). A
+ * founder is a super admin whose designation says so.
+ * ponytail: reads the designation text; give users an isFounder flag if that
+ * ever stops being enough.
+ */
+export const hrOrFounder = (user: { isHR?: boolean; isSuperAdmin?: boolean; designation?: string }) =>
+  user.isHR === true || (user.isSuperAdmin === true && /founder/i.test(user.designation ?? ""));

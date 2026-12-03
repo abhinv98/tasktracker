@@ -1,7 +1,7 @@
 "use client";
 
 import { Check, ChevronDown, Search, X, type LucideIcon } from "lucide-react";
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 /**
  * The HRMS app's list furniture, in this app's colours:
@@ -36,11 +36,31 @@ export function Tray({
   /** Tailwind width classes for the tray. By default it grows to fit its
    *  longest row, and is never narrower than the button it hangs from. */
   width?: string;
+  /** The side of the button the tray lines up with, where it can all be seen; else it goes the other way. */
   align?: "start" | "end";
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+
+  // A row that wraps can put the button at either end of it, so where the tray goes is settled once it is open
+  // and its width is known, before it is drawn: lined up with the side asked for if it can all be seen there,
+  // else with the other side; on a screen too narrow for either, moved over just enough to be seen.
+  useLayoutEffect(() => {
+    const el = panel.current;
+    if (!open || !ref.current || !el) return;
+    const button = ref.current.getBoundingClientRect();
+    const seen = visibleSpan(ref.current);
+    const width = el.offsetWidth;
+    const fits = (left: number) => left >= seen.left && left + width <= seen.right;
+    const [asked, other] = align === "end" ? [button.right - width, button.left] : [button.left, button.right - width];
+    const left = fits(asked) ? asked : fits(other) ? other : Math.max(seen.left, Math.min(asked, seen.right - width));
+    el.style.left = `${left - button.left}px`;
+    el.style.right = "auto";
+    // After every draw while it is open, not only when it opens: a pick that leaves the tray open can move the button
+    // to the other end of its row (a position added on Recruitment Access wraps it).
+  });
 
   // Click outside or Escape closes it. The tray sits inside its own wrapper,
   // so a pick inside it (a date in a calendar, say) does not count as outside.
@@ -78,6 +98,7 @@ export function Tray({
       </button>
       {open && (
         <div
+          ref={panel}
           className={`animate-scaleIn absolute top-full z-30 mt-1.5 flex max-h-[24rem] flex-col gap-0.5 overflow-y-auto rounded-lg border border-[var(--border)] bg-white p-1 shadow-lg min-w-[max(100%,11rem)] ${width} ${
             align === "end" ? "right-0" : "left-0"
           }`}
@@ -90,6 +111,16 @@ export function Tray({
       )}
     </div>
   );
+}
+
+/** The left and right edges of where an element can be seen: those of its nearest ancestor that cuts off what
+ *  spills sideways (the page that scrolls beside the sidebar, a side panel), within the screen's. */
+function visibleSpan(el: HTMLElement) {
+  let clip = el.parentElement;
+  while (clip && getComputedStyle(clip).overflowX === "visible") clip = clip.parentElement;
+  // Inside its border and scrollbar, where there is one.
+  const left = clip ? clip.getBoundingClientRect().left + clip.clientLeft : 0;
+  return { left: Math.max(left, 0), right: Math.min(clip ? left + clip.clientWidth : window.innerWidth, window.innerWidth) };
 }
 
 /** One row in a tray. `active` marks the single current choice. */

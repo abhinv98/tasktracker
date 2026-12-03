@@ -15,7 +15,7 @@ import { TRACKERS, TRACKER_KEYS, contactsText, type TrackerKey } from "@/convex/
 import { webLink } from "@/convex/lib/links";
 import { ATTENTION, derived, health, isLive, type Row } from "@/lib/hrHealth";
 import { parseCtcLpa, parseYears } from "@/lib/recruitParse";
-import { CandidateWorkspace } from "./CandidateWorkspace";
+import { CandidateFacts, CandidateWorkspace } from "./CandidateWorkspace";
 import { CopyLink } from "./CopyLink";
 import { ALL_TIME, DateRange, inRange, type Range } from "./DateRange";
 import { OpenRoundModal, noLink } from "./OpenRound";
@@ -653,6 +653,9 @@ function RecordPanel({
       )
     : [];
   const resume = row?.fields.resume;
+  // An interview's or assignment's candidate, as their own panel shows them. Only one this person may open:
+  // the server sends no one else (hrOps.all).
+  const candidate = row && (tracker === "interviews" || tracker === "assignments") ? data.byId.get(String(row.fields.candidateId ?? "")) : undefined;
 
   return (
     <>
@@ -700,6 +703,7 @@ function RecordPanel({
 
         <form onSubmit={submit} className="flex min-h-0 flex-1 flex-col">
           <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
+            {candidate?.tracker === "pipeline" && <CandidateFacts row={candidate} data={data} />}
             {row && (
               <div className="mb-4 flex flex-wrap items-center gap-x-5 gap-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] px-3 py-2.5 text-[12px]">
                 <HealthBadge label={health(row, data.book, data.today)} />

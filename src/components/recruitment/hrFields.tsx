@@ -96,7 +96,8 @@ export function FieldInput({
           : field.type === "team"
             ? teamsIn(draft, value, data)
           : field.type === "user"
-            ? data.people.map((p) => ({ value: p._id, label: p.name }))
+            ? // Only HR and the founders where the field says so; whoever it is set to stays on the list.
+              data.people.filter((p) => !field.hrOrFounder || p.hrOrFounder || p._id === value).map((p) => ({ value: p._id, label: p.name }))
             : data.book[field.ref as TrackerKey].map((r) => ({ value: r._id, label: `${r.code} · ${rowTitle(r, data)}` }));
     return (
       <select {...common} className={`${fieldClass} w-full`}>

@@ -7,7 +7,7 @@ import { CalendarPlus, Check, ChevronLeft, ChevronRight, Copy, FileText, Plus, T
 import { formatLpa, formatYears, parseCtcLpa, parseYears } from "@/lib/recruitParse";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
-import { Button, PageHeader, useToast } from "@/components/ui";
+import { Button, PageHeader, Select, useToast } from "@/components/ui";
 import { Modal } from "@/components/ui/Modal";
 import { GoogleMeetingForm, LinkRow, MeetingMadeModal, type Made } from "@/components/meet/GoogleMeeting";
 import { fieldBaseClass, fieldClass, iconButtonClass, iconButtonDangerClass } from "@/components/ui/classes";
@@ -63,7 +63,15 @@ export default function CalendarPage() {
   const [made, setMade] = useState<Made | null>(null);
   const [shownGoogle, setShownGoogle] = useState<GoogleEvent | null>(null);
   // My interviews, and for whoever recruits, those of the candidates they may work on.
-  const interviews = useQuery(api.hrOps.calendarInterviews, { from: dayKey(week), to: dayKey(week + 6 * DAY) });
+  const all = useQuery(api.hrOps.calendarInterviews, { from: dayKey(week), to: dayKey(week + 6 * DAY) });
+  // HR and super admins pick whose calendar it is: mine, everyone's, or one interviewer's. Null for anyone
+  // else, who has no choice and sees what the page has always shown them.
+  const people = useQuery(api.hrOps.calendarPeople, {});
+  const [who, setWho] = useState("me");
+  const person = people?.find((p) => p._id === who);
+  const view = people === null || who === "all" ? "all" : (person?._id ?? "me");
+  // Not until it is known whether there is a choice: someone without one must not see only their own for a moment.
+  const interviews = people === undefined ? undefined : all?.filter((i) => view === "all" || (view === "me" ? i.mine : i.interviewerId === view));
   const [shownInterview, setShownInterview] = useState<Interview | null>(null);
   const slots = useQuery(api.booking.slots, {});
   const create = useAction(api.meet.create);
@@ -96,8 +104,10 @@ export default function CalendarPage() {
   const [starting, setStarting] = useState(false);
 
   const days = [...Array(7)].map((_, i) => week + i * DAY);
+  // Someone else's calendar is their interviews only: my meetings, my Google Calendar and my free hours are not theirs.
+  const mineToo = view === "me" || view === "all";
   const items: Item[] = [
-    ...(meetings ?? []).map((m) => ({
+    ...(mineToo ? (meetings ?? []) : []).map((m) => ({
       key: m.code,
       start: m.startsAt,
       minutes: m.minutes,
@@ -118,7 +128,7 @@ export default function CalendarPage() {
         interview: i,
       })),
     // An interview's own event on Google is the same meeting: it shows once, as the interview.
-    ...(google?.week === week ? google.events : []).filter((g) => !g.joinUrl || !(interviews ?? []).some((i) => i.meetLink === g.joinUrl)).map((g) => ({
+    ...(mineToo && google?.week === week ? google.events : []).filter((g) => !g.joinUrl || !(interviews ?? []).some((i) => i.meetLink === g.joinUrl)).map((g) => ({
       key: `g-${g.id}`,
       start: g.start,
       minutes: Math.max(15, Math.round((g.end - g.start) / 60_000)),
@@ -161,7 +171,23 @@ export default function CalendarPage() {
     <div className="p-4 sm:p-8">
       <PageHeader
         title="Calendar"
-        subtitle="Your meetings and interviews. Make a meeting here and it goes on your Google Calendar with a Google Meet link."
+        titleAside={
+          people && (
+            <div className="w-44">
+              <Select
+                aria-label="Whose calendar"
+                value={view}
+                onChange={(e) => setWho(e.target.value)}
+                options={[{ value: "me", label: "My calendar" }, { value: "all", label: "Everyone" }, ...people.map((p) => ({ value: p._id, label: p.name }))]}
+              />
+            </div>
+          )
+        }
+        subtitle={
+          person
+            ? `Showing ${person.name}'s interviews. Your own meetings and Google Calendar are not shown here.`
+            : "Your meetings and interviews. Make a meeting here and it goes on your Google Calendar with a Google Meet link."
+        }
         actions={
           <>
             <Link href="/interview-slots" className="text-[13px] font-medium text-[var(--text-secondary)] underline-offset-2 hover:underline">
@@ -300,7 +326,7 @@ export default function CalendarPage() {
           </div>
           {days.map((d) => {
             const todays = items.filter((it) => dayKey(it.start) === dayKey(d));
-            const free = (slots?.windows ?? []).filter((w) => w.day === new Date(d).getDay());
+            const free = (mineToo ? (slots?.windows ?? []) : []).filter((w) => w.day === new Date(d).getDay());
             return (
               <div
                 key={d}

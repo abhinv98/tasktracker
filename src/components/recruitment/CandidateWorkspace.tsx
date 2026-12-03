@@ -52,6 +52,32 @@ type Adding = TrackerKey | "tasks" | "email" | null;
 const OFF = ["Cancelled", "No Show", "Rescheduled"];
 
 /**
+ * Who a candidate is, at a glance: experience, what they earn and expect (only where this person sees pay; the
+ * server leaves it out for anyone else, hrOps.all), notice, and when they applied and were shortlisted. On the
+ * candidate's own panel, and on the panels of their interviews and assignments.
+ */
+export function CandidateFacts({ row, data }: { row: Row; data: HrData }) {
+  const facts = [
+    ["Experience", formatYears(parseYears(text(row, "experience")))],
+    ...(data.pay ? [["Current CTC", formatLpa(parseCtcLpa(text(row, "currentCtc")))], ["Expected CTC", formatLpa(parseCtcLpa(text(row, "expectedCtc")))]] : []),
+    ["Notice", text(row, "noticePeriod")],
+    ["Applied", text(row, "appliedOn") && fmtDate(text(row, "appliedOn"), data.today)],
+    ["Shortlisted", text(row, "firstContact") && fmtDate(text(row, "firstContact"), data.today)],
+  ].filter(([, value]) => value);
+  if (facts.length === 0) return null;
+  return (
+    <dl className="mb-4 flex flex-wrap gap-x-6 gap-y-2">
+      {facts.map(([label, value]) => (
+        <div key={label}>
+          <dt className="text-[12px] text-[var(--text-muted)]">{label}</dt>
+          <dd className="text-[13px] font-medium tabular-nums text-[var(--text-primary)]">{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+/**
  * Everything about one candidate in one place, in the order it is needed: who
  * they are, what to do now, what happens next, and what has happened so far.
  * Replaces the plain form for the Candidates tracker, because a candidate is
@@ -157,13 +183,6 @@ export function CandidateWorkspace({ row, data, onClose }: { row: Row; data: HrD
     void quickSave(row, { nextAction: what, nextDue: due, ...(who ? { actionOwner: who } : {}) });
   };
   const after = !closed && at >= 0 ? steps[at + 1] : undefined;
-  const facts = [
-    ["Experience", formatYears(parseYears(text(row, "experience")))],
-    ...(data.pay ? [["Current CTC", formatLpa(parseCtcLpa(text(row, "currentCtc")))], ["Expected CTC", formatLpa(parseCtcLpa(text(row, "expectedCtc")))]] : []),
-    ["Notice", text(row, "noticePeriod")],
-    ["Applied", text(row, "appliedOn") && fmtDate(text(row, "appliedOn"), today)],
-    ["Shortlisted", text(row, "firstContact") && fmtDate(text(row, "firstContact"), today)],
-  ].filter(([, value]) => value);
   const lineOf = (r: Row): (string | false | undefined)[] =>
     r.tracker === "interviews"
       ? [text(r, "round") || "Interview", fmtDate(text(r, "date"), today), text(r, "time"), data.personName(text(r, "interviewer"))]
@@ -252,17 +271,7 @@ export function CandidateWorkspace({ row, data, onClose }: { row: Row; data: HrD
             </div>
           )}
 
-          {/* Who they are, at a glance. */}
-          {facts.length > 0 && (
-            <dl className="mb-4 flex flex-wrap gap-x-6 gap-y-2">
-              {facts.map(([label, value]) => (
-                <div key={label}>
-                  <dt className="text-[12px] text-[var(--text-muted)]">{label}</dt>
-                  <dd className="text-[13px] font-medium tabular-nums text-[var(--text-primary)]">{value}</dd>
-                </div>
-              ))}
-            </dl>
-          )}
+          <CandidateFacts row={row} data={data} />
 
           {/* Where they are, and the one thing to do about it. */}
           <section aria-label="Stage" className="rounded-lg border border-[var(--border)]">
