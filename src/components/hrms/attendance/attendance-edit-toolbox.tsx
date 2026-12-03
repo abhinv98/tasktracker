@@ -35,6 +35,8 @@ export type AttendanceCell = {
   workedMinutes: number | null;
   note: string | null;
   source: "web" | "manual" | null;
+  /** "Marked on leave by <name> on <date>" (hrAttendance markedNote). */
+  marked?: string | null;
 };
 
 /**
@@ -70,7 +72,7 @@ export function AttendanceEditToolbox({
       trigger={trigger}
       nativeButton={nativeButton}
       title={`${employeeName} · ${dayLabel(date)}`}
-      description={`${current}${cell.source === "manual" ? " · edited by HR" : ""}`}
+      description={`${current}${cell.marked ? ` · ${cell.marked}` : cell.source === "manual" ? " · edited by HR" : ""}`}
       width="w-72"
     >
       {open && <EditForm employeeId={employeeId} date={date} cell={cell} />}

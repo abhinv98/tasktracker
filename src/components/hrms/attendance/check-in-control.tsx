@@ -14,7 +14,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/hrms/ui/dialog";
-import { useStoredState } from "@/components/hrms/hooks/use-stored-state";
 import { formatDuration } from "@/lib/hrms/format";
 import { errorText } from "@/lib/hrms/utils";
 import { useMutation, useQuery } from "convex/react";
@@ -25,6 +24,8 @@ import { api } from "@/convex/_generated/api";
 
 type Geo = { lat: number; lng: number; accuracy: number };
 type Step = "in" | "out";
+/** need: no point, no check-in. try: go on without, and say so. quiet: go on without. */
+type Want = "need" | "try" | "quiet";
 
 /** The phone's position now, or why there is none. */
 function locate(): Promise<{ geo: Geo } | { error: string }> {
@@ -82,10 +83,6 @@ export function CheckInControl() {
   const checkIn = useMutation(api.hrAttendance.checkIn);
   const checkOut = useMutation(api.hrAttendance.checkOut);
   const agree = useMutation(api.hrAttendance.agreeLocation);
-  const [mode, setMode] = useStoredState<"office" | "remote">(
-    "hrms.check-in.mode",
-    "office",
-  );
   const [location, setLocation] = useState(false);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
@@ -99,24 +96,32 @@ export function CheckInControl() {
   const record = today.record;
   const checked = settings.mode !== "off";
   const required = settings.mode === "required";
+  // The server decides office or remote (hrAttendance.checkIn); this only says which.
+  const work = today.workMode;
+  const workLabel =
+    work.mode === "office"
+      ? "Office"
+      : work.approvedBy
+        ? `Working from home today, approved by ${work.approvedBy}`
+        : "Working remotely";
 
-  /** Check in or out; at the office with location on, with where they are. */
-  async function go(step: Step, withLocation: boolean, unrecorded = "") {
+  /** Check in or out, with where they are when `want` asks for it. */
+  async function go(step: Step, want?: Want, unrecorded = "") {
     setBusy(true);
     setNote(null);
     let geo: Geo | undefined;
-    if (withLocation) {
+    if (want) {
       setNote("Finding your location...");
       const found = await locate();
       if ("geo" in found) geo = found.geo;
-      else if (required) {
+      else if (want === "need") {
         setNote(found.error);
         setBusy(false);
         return;
-      } else unrecorded = " Location was not recorded.";
+      } else if (want === "try") unrecorded = " Location was not recorded.";
     }
     try {
-      if (step === "in") await checkIn({ mode, geo, ...device() });
+      if (step === "in") await checkIn({ geo, ...device() });
       else await checkOut({ geo, ...device() });
       setNote(null);
       toast.success(
@@ -130,12 +135,14 @@ export function CheckInControl() {
   }
 
   function start(step: Step) {
-    // The office the day started at, for check-out; off sends a point only when they ask.
-    const atOffice =
-      (step === "in" ? mode : (record?.mode ?? "office")) !== "remote";
-    if (!checked) return void go(step, step === "in" && location);
-    if (atOffice && !settings?.agreedAt) return setAsking(step);
-    void go(step, atOffice);
+    // Off sends a point only when they ask. A remote day needs none, but one
+    // from someone who already agreed can still show they were at the office.
+    const remote =
+      work.mode === "remote" || (step === "out" && record?.mode === "remote");
+    if (!checked) return void go(step, step === "in" && location ? "try" : undefined);
+    if (remote) return void go(step, settings?.agreedAt ? "quiet" : undefined);
+    if (!settings?.agreedAt) return setAsking(step);
+    void go(step, required ? "need" : "try");
   }
 
   const place = record?.place?.checkIn;
@@ -155,19 +162,16 @@ export function CheckInControl() {
           </Button>
           <Toolbox
             title="Work location"
-            width="w-60"
+            width="w-64"
             align="end"
             trigger={
-              <Button
-                variant="outline"
-                aria-label={`Work location: ${mode === "office" ? "Office" : "Remote"}`}
-              >
-                {mode === "office" ? (
+              <Button variant="outline" aria-label={`Work location: ${workLabel}`}>
+                {work.mode === "office" ? (
                   <Building2 data-icon="inline-start" aria-hidden />
                 ) : (
                   <House data-icon="inline-start" aria-hidden />
                 )}
-                {mode === "office" ? "Office" : "Remote"}
+                {workLabel}
                 <ChevronDown
                   data-icon="inline-end"
                   className="text-muted-foreground"
@@ -176,27 +180,21 @@ export function CheckInControl() {
               </Button>
             }
           >
-            <ToolboxItem
-              icon={Building2}
-              label="Office"
-              active={mode === "office"}
-              onSelect={() => setMode("office")}
-            />
-            <ToolboxItem
-              icon={House}
-              label="Remote"
-              active={mode === "remote"}
-              onSelect={() => setMode("remote")}
-            />
-            {checked ? (
-              <ToolboxBody className="pt-0">
-                <p className="text-xs text-muted-foreground">
-                  {required
-                    ? "At the office, your location is checked when you check in and out."
-                    : "At the office, your location is noted when you check in and out."}
-                </p>
-              </ToolboxBody>
-            ) : (
+            <ToolboxBody>
+              <p className="text-xs text-muted-foreground">
+                {work.mode === "remote"
+                  ? work.approvedBy
+                    ? "HR approved working from home today. Check in from anywhere."
+                    : "HR has set you as working remotely."
+                  : "Today is an office day. To work from home, ask for it on the Attendance page; HR approves it."}
+                {checked &&
+                  work.mode === "office" &&
+                  (required
+                    ? " Your location is checked when you check in and out."
+                    : " Your location is noted when you check in and out.")}
+              </p>
+            </ToolboxBody>
+            {!checked && (
               <>
                 <ToolboxSeparator />
                 <ToolboxItem
@@ -277,9 +275,9 @@ export function CheckInControl() {
                 if (!step) return;
                 if (required) {
                   setNote(
-                    "Location is needed to check in at the office. Choose Remote if you are working from elsewhere.",
+                    "Location is needed to check in at the office. To work from home, ask for it on the Attendance page; HR approves it.",
                   );
-                } else void go(step, false, " Location was not recorded.");
+                } else void go(step, undefined, " Location was not recorded.");
               }}
             >
               Not now
@@ -295,7 +293,7 @@ export function CheckInControl() {
                   setNote(errorText(e, "Could not save. Please try again."));
                   return;
                 }
-                void go(step, true);
+                void go(step, required ? "need" : "try");
               }}
             >
               Agree

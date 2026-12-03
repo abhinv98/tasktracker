@@ -88,7 +88,7 @@ export function MyRange({
                   {cell.source === "manual" && (
                     <span className="flex items-center gap-1 text-xs text-muted-foreground">
                       <Pencil className="size-3" aria-hidden />
-                      edited by HR
+                      {cell.marked ?? "edited by HR"}
                     </span>
                   )}
                 </div>
@@ -228,6 +228,7 @@ export function MyRange({
                     {formatDuration(c.workedMinutes)}
                   </TableCell>
                   <TableCell className="max-w-56 truncate pr-3 text-sm text-muted-foreground">
+                    {c.marked && <div className="truncate">{c.marked}</div>}
                     {c.note ?? ""}
                   </TableCell>
                 </TableRow>

@@ -44,7 +44,8 @@ export type Verdict<Id> =
 
 /**
  * May this check-in or check-out go ahead, and where was it? Off: always,
- * nothing worked out. Remote: always, no office. Record: always, with the
+ * nothing worked out. Remote: always, with an office only when the point is
+ * inside one (check-in then records the day as office). Record: always, with the
  * nearest active office when there is a point. Required, at the office: only
  * from inside an active office, with a good enough, real fix. Inside means
  * within the radius plus the phone's reported accuracy, and only for a real
@@ -60,7 +61,11 @@ export function locationVerdict<Id>(a: {
 }): Verdict<Id> {
   if (a.mode === "off") return { ok: true };
   if (a.geo && !validPoint(a.geo)) return { ok: false, reason: "That location is not valid." };
-  if (a.workMode === "remote") return { ok: true };
+  if (a.workMode === "remote") {
+    if (!a.geo) return { ok: true };
+    const there = locationVerdict({ ...a, mode: "record", workMode: "office" });
+    return there.ok && there.inside ? there : { ok: true };
+  }
   const required = a.mode === "required";
   if (!a.geo) return required ? { ok: false, reason: "Turn on location to check in at the office." } : { ok: true };
   if (required && a.geo.mocked) return { ok: false, reason: "A mock location app is on. Turn it off to check in." };
@@ -81,7 +86,7 @@ export function locationVerdict<Id>(a: {
   if (required && !inside) {
     return {
       ok: false,
-      reason: `You are about ${distance} m from ${near.office.name}. Check in when you are there, or choose Remote.`,
+      reason: `You are about ${distance} m from ${near.office.name}. Check in when you are there, or ask HR to let you work from home.`,
     };
   }
   return { ok: true, officeId: near.office._id, distanceMeters: distance, inside };

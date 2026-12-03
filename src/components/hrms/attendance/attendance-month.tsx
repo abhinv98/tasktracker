@@ -136,6 +136,7 @@ export function AttendanceMonth({
                         {formatDuration(day.workedMinutes)}
                       </div>
                     )}
+                    {day.marked && <div className="opacity-80">{day.marked}</div>}
                     {day.note && <div className="opacity-80">{day.note}</div>}
                   </div>
                 </TooltipContent>

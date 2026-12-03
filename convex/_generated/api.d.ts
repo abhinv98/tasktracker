@@ -57,6 +57,7 @@ import type * as hrReimbursements from "../hrReimbursements.js";
 import type * as hrSalaryRevisions from "../hrSalaryRevisions.js";
 import type * as hrShifts from "../hrShifts.js";
 import type * as hrTaxDeclarations from "../hrTaxDeclarations.js";
+import type * as hrWorkFromHome from "../hrWorkFromHome.js";
 import type * as hrms from "../hrms.js";
 import type * as http from "../http.js";
 import type * as invoices from "../invoices.js";
@@ -211,6 +212,7 @@ declare const fullApi: ApiFromModules<{
   hrSalaryRevisions: typeof hrSalaryRevisions;
   hrShifts: typeof hrShifts;
   hrTaxDeclarations: typeof hrTaxDeclarations;
+  hrWorkFromHome: typeof hrWorkFromHome;
   hrms: typeof hrms;
   http: typeof http;
   invoices: typeof invoices;

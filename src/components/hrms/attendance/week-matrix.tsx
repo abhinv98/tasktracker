@@ -256,6 +256,7 @@ export function MatrixCell({
               {formatDuration(cell.workedMinutes)}
             </div>
           )}
+          {cell.marked && <div className="opacity-80">{cell.marked}</div>}
           {cell.note && <div className="opacity-80">{cell.note}</div>}
         </div>
       </TooltipContent>

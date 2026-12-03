@@ -22,6 +22,7 @@ import { Id } from "@/convex/_generated/dataModel";
 
 import { CheckInControl } from "@/components/hrms/attendance/check-in-control";
 import { RegularizationPanel } from "@/components/hrms/attendance/regularization-panel";
+import { WorkFromHomePanel } from "@/components/hrms/attendance/work-from-home-panel";
 
 type View = "day" | "week" | "month";
 type Scope = "me" | "team";
@@ -156,6 +157,7 @@ export default function AttendancePage() {
 
       {content}
       <RegularizationPanel canDecide={canSeeTeam} />
+      <WorkFromHomePanel canSeeTeam={canSeeTeam} />
     </div>
   );
 }

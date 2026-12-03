@@ -17,6 +17,7 @@ import { atLeast } from "./lib/hrmsRole";
 import { toDateKey } from "./lib/hrDates";
 import { hrRecipients, notify, notifyMany } from "./lib/hrNotify";
 import { markDayStale } from "./hrPayroll";
+import { logMarkedLeave, markedFields } from "./hrAttendance";
 import {
   isWorkingDayOn,
   lateMinutesFor,
@@ -336,6 +337,8 @@ export async function decideRegularization(
           : undefined,
       note: `Regularized: ${req.reason}`,
       source: "manual" as const,
+      // A reporting manager may mark a past day on leave this way; it draws no balance and is recorded.
+      ...markedFields(viewer, status),
     };
     // A draft run for the month counts the day as it was.
     await markDayStale(ctx, req.date, current, { ...current, ...patch });
@@ -353,11 +356,14 @@ export async function decideRegularization(
           overtimeMinutes: current.overtimeMinutes,
           note: current.note,
           source: current.source,
+          markedBy: current.markedBy,
+          markedOn: current.markedOn,
         },
         createdRow: false,
       });
+      if (status === "on_leave") await logMarkedLeave(ctx, viewer, current._id, employee, req.date);
     } else {
-      await ctx.db.insert("hrAttendance", {
+      const rowId = await ctx.db.insert("hrAttendance", {
         employeeId: req.employeeId,
         date: req.date,
         ...patch,
@@ -367,6 +373,7 @@ export async function decideRegularization(
         previous: undefined,
         createdRow: true,
       });
+      if (status === "on_leave") await logMarkedLeave(ctx, viewer, rowId, employee, req.date);
     }
   } else {
     await ctx.db.patch(requestId, decision);
@@ -463,6 +470,8 @@ export const undoDecision = mutation({
           overtimeMinutes: p.overtimeMinutes,
           note: p.note,
           source: (p.source as Doc<"hrAttendance">["source"]) ?? "web",
+          markedBy: p.markedBy,
+          markedOn: p.markedOn,
         });
       }
     }

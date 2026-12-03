@@ -1813,9 +1813,13 @@ export default defineSchema({
     checkOutDistanceMeters: v.optional(v.number()),
     checkOutInside: v.optional(v.boolean()),
     checkOutAuto: v.optional(v.boolean()),
+    /** Office or remote, worked out at check-in (hrAttendance.checkIn); older rows may say hybrid. */
     mode: v.optional(workModeValidator),
     lateMinutes: v.optional(v.number()),
     overtimeMinutes: v.optional(v.number()),
+    /** A day set on leave by hand (HR's edit or an approved fix): who did it and the India date they did it. */
+    markedBy: v.optional(v.id("employees")),
+    markedOn: v.optional(v.string()),
   })
     .index("by_employee_and_date", ["employeeId", "date"])
     .index("by_date", ["date"]),
@@ -1941,11 +1945,37 @@ export default defineSchema({
         overtimeMinutes: v.optional(v.number()),
         note: v.optional(v.string()),
         source: v.optional(v.string()),
+        markedBy: v.optional(v.id("employees")),
+        markedOn: v.optional(v.string()),
       }),
     ),
     createdRow: v.optional(v.boolean()),
   })
     .index("by_employee", ["employeeId", "date"])
+    .index("by_status", ["status"]),
+
+  /**
+   * Asking to work from home on a day or a run of days (India dates). HR or a
+   * super admin approves; on an approved day check-in is remote and needs no
+   * location (hrWorkFromHome).
+   */
+  hrWorkFromHome: defineTable({
+    employeeId: v.id("employees"),
+    startDate: v.string(), // YYYY-MM-DD
+    endDate: v.string(), // YYYY-MM-DD, inclusive
+    reason: v.string(),
+    status: v.union(
+      v.literal("pending"),
+      v.literal("approved"),
+      v.literal("rejected"),
+      v.literal("cancelled"),
+    ),
+    decidedBy: v.optional(v.id("employees")),
+    decidedAt: v.optional(v.number()),
+    decisionNote: v.optional(v.string()),
+    createdAt: v.number(),
+  })
+    .index("by_employee", ["employeeId", "startDate"])
     .index("by_status", ["status"]),
 
   /** Working pattern. Employees point at one through `employees.shiftId`. */

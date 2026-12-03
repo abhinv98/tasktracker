@@ -124,10 +124,14 @@ describe("lib/hrGeo", () => {
     expect(verdict({ mode: "off", geo: { lat: 500, lng: 0 } })).toEqual({ ok: true });
   });
 
-  it("remote is never blocked and gets no office", () => {
+  it("remote is never blocked, and gets an office only from a real point inside one", () => {
     for (const mode of ["record", "required"] as const) {
       expect(verdict({ mode, workMode: "remote", geo: undefined })).toEqual({ ok: true });
       expect(verdict({ mode, workMode: "remote", geo: { ...north(5000, 900), mocked: true }, offices: [] })).toEqual({ ok: true });
+      expect(verdict({ mode, workMode: "remote", geo: north(300) })).toEqual({ ok: true });
+      expect(verdict({ mode, workMode: "remote", geo: { ...north(20), mocked: true } })).toEqual({ ok: true });
+      expect(verdict({ mode, workMode: "remote", geo: north(20, 151) })).toEqual({ ok: true });
+      expect(verdict({ mode, workMode: "remote", geo: north(20) })).toEqual({ ok: true, officeId: "hq", distanceMeters: 20, inside: true });
     }
   });
 
@@ -188,7 +192,7 @@ describe("lib/hrGeo", () => {
       });
       expect(refused({ geo: north(300, 20) })).toEqual({
         ok: false,
-        reason: "You are about 300 m from Head office. Check in when you are there, or choose Remote.",
+        reason: "You are about 300 m from Head office. Check in when you are there, or ask HR to let you work from home.",
       });
       expect(refused({ geo: north(20) })).toEqual({ ok: true, officeId: "hq", distanceMeters: 20, inside: true });
     }
@@ -241,7 +245,7 @@ describe("check-in with the location mode off", () => {
     await locate(env, "off");
     // No agreement, far away, mocked: off asks nothing.
     const geo = { ...north(5000, 900), mocked: true };
-    await env.employee.mutation(api.hrAttendance.checkIn, { mode: "office", geo, deviceId: DEVICE_A });
+    await env.employee.mutation(api.hrAttendance.checkIn, { geo, deviceId: DEVICE_A });
     vi.advanceTimersByTime(5 * 60 * 60 * 1000); // 20:30 in India, the same day
     await env.employee.mutation(api.hrAttendance.checkOut, {});
     const row = (await rowOf(env, env.ids.employee.employee))!;
@@ -286,7 +290,9 @@ describe("consent", () => {
     await expect(env.employee.mutation(api.hrAttendance.checkIn, { geo: north(10) })).rejects.toThrow(
       "Agree to location use first.",
     );
-    await expect(env.employee.mutation(api.hrAttendance.checkIn, { mode: "remote", geo: north(10) })).rejects.toThrow(
+    // A remote day carrying a point needs it too.
+    await env.t.run((ctx) => ctx.db.patch(env.ids.peer.employee, { workMode: "remote" }));
+    await expect(env.peer.mutation(api.hrAttendance.checkIn, { geo: north(10) })).rejects.toThrow(
       "Agree to location use first.",
     );
     expect(await rows(env)).toHaveLength(0);
@@ -315,7 +321,7 @@ describe("record mode", () => {
     const env = await setup();
     const officeId = await locate(env, "record");
     await env.employee.mutation(api.hrAttendance.agreeLocation, {});
-    await env.employee.mutation(api.hrAttendance.checkIn, { mode: "office", geo: { ...north(800, 500), mocked: true } });
+    await env.employee.mutation(api.hrAttendance.checkIn, { geo: { ...north(800, 500), mocked: true } });
     vi.advanceTimersByTime(5 * 60 * 60 * 1000); // 20:30 in India, the same day
     await env.employee.mutation(api.hrAttendance.checkOut, { geo: north(40, 20), auto: true });
     expect(await rowOf(env, env.ids.employee.employee)).toMatchObject({
@@ -336,7 +342,7 @@ describe("record mode", () => {
     expect((await rowOf(env, env.ids.other.employee))?.officeId).toBeUndefined();
     // A fix coarser than HR accepts, from right by the office: kept with its distance, never inside.
     await env.peer.mutation(api.hrAttendance.agreeLocation, {});
-    await env.peer.mutation(api.hrAttendance.checkIn, { mode: "office", geo: north(30, 400) });
+    await env.peer.mutation(api.hrAttendance.checkIn, { geo: north(30, 400) });
     expect(await rowOf(env, env.ids.peer.employee)).toMatchObject({ geo: north(30, 400), officeId, distanceMeters: 30, inside: false });
   });
 });
@@ -347,14 +353,14 @@ describe("required mode", () => {
     const officeId = await locate(env, "required");
     await env.employee.mutation(api.hrAttendance.agreeLocation, {});
     const tryIn = (geo?: { lat: number; lng: number; accuracy?: number; mocked?: boolean }) =>
-      env.employee.mutation(api.hrAttendance.checkIn, { mode: "office", geo });
+      env.employee.mutation(api.hrAttendance.checkIn, { geo });
 
     await expect(tryIn()).rejects.toThrow("Turn on location to check in at the office.");
     await expect(tryIn(north(20, 151))).rejects.toThrow("not accurate enough yet");
     await expect(tryIn({ ...north(20), mocked: true })).rejects.toThrow("A mock location app is on.");
     // The edge: 115 m away, 100 m radius, 20 m accuracy is inside; 125 m is not.
     await expect(tryIn(north(125, 20))).rejects.toThrow(
-      "You are about 125 m from Head office. Check in when you are there, or choose Remote.",
+      "You are about 125 m from Head office. Check in when you are there, or ask HR to let you work from home.",
     );
     await env.hr.mutation(api.hrOffices.setActive, { officeId, active: false });
     await expect(tryIn(north(20))).rejects.toThrow("No office has been set up for check-in yet. HR must add one");
@@ -371,20 +377,21 @@ describe("required mode", () => {
     expect(await rowOf(env, env.ids.employee.employee)).toMatchObject({ checkOutInside: true, checkOutDistanceMeters: 30 });
   });
 
-  it("never blocks remote work, and keeps a remote point with no office", async () => {
+  it("never blocks someone HR set remote, and keeps a remote point with no office", async () => {
     const env = await setup();
     await locate(env, "required");
-    await env.other.mutation(api.hrAttendance.checkIn, { mode: "remote" });
+    await env.t.run(async (ctx) => {
+      await ctx.db.patch(env.ids.other.employee, { workMode: "remote" });
+      await ctx.db.patch(env.ids.employee.employee, { workMode: "remote" });
+    });
+    await env.other.mutation(api.hrAttendance.checkIn, {});
     await env.other.mutation(api.hrAttendance.checkOut, {});
     await env.employee.mutation(api.hrAttendance.agreeLocation, {});
-    await env.employee.mutation(api.hrAttendance.checkIn, { mode: "remote", geo: north(50_000) });
+    await env.employee.mutation(api.hrAttendance.checkIn, { geo: north(50_000) });
     const row = await rowOf(env, env.ids.employee.employee);
     expect(row).toMatchObject({ mode: "remote", geo: north(50_000) });
     expect(row?.officeId).toBeUndefined();
     expect(row?.inside).toBeUndefined();
-    // Their profile says remote and they pick nothing: remote too.
-    await env.t.run((ctx) => ctx.db.patch(env.ids.peer.employee, { workMode: "remote" }));
-    await env.peer.mutation(api.hrAttendance.checkIn, {});
   });
 });
 
@@ -394,7 +401,7 @@ describe("one phone per person", () => {
     await locate(env, "record");
     await env.hr.mutation(api.hrAttendance.setLocationSettings, { oneDevice: true });
     const checkIn = (deviceId?: string) =>
-      env.employee.mutation(api.hrAttendance.checkIn, { mode: "remote", deviceId, deviceLabel: "iPhone" });
+      env.employee.mutation(api.hrAttendance.checkIn, { deviceId, deviceLabel: "iPhone" });
     const registered = async () =>
       (await env.t.run((ctx) => ctx.db.query("hrDevices").collect())).find((d) => d.employeeId === env.ids.employee.employee)?.deviceId;
 
@@ -448,12 +455,12 @@ describe("one phone per person", () => {
     await checkIn(DEVICE_B);
     expect(await registered()).toBe(DEVICE_B);
 
-    await env.hr.mutation(api.hrAttendance.checkIn, { mode: "remote", deviceId: DEVICE_A });
+    await env.hr.mutation(api.hrAttendance.checkIn, { deviceId: DEVICE_A });
     await expect(env.hr.mutation(api.hrAttendance.resetDevice, { employeeId: env.ids.hr.employee })).rejects.toThrow(
       "You cannot change your own registered phone.",
     );
     const boss = await env.t.run((ctx) => person(ctx, "boss", { role: "admin", isSuperAdmin: true }));
-    await env.as(boss).mutation(api.hrAttendance.checkIn, { mode: "remote", deviceId: DEVICE_A });
+    await env.as(boss).mutation(api.hrAttendance.checkIn, { deviceId: DEVICE_A });
     await env.as(boss).mutation(api.hrAttendance.resetDevice, { employeeId: boss.employee });
     expect((await env.hr.query(api.hrAttendance.devices, {})).map((d) => d.name)).toEqual(["employee", "hr"]);
   });
@@ -463,9 +470,9 @@ describe("one phone per person", () => {
     await env.hr.mutation(api.hrAttendance.setLocationSettings, { oneDevice: true });
     const boss = await env.t.run((ctx) => person(ctx, "boss", { role: "admin", isSuperAdmin: true }));
     const boss2 = await env.t.run((ctx) => person(ctx, "boss2", { role: "admin", isSuperAdmin: true }));
-    await env.as(boss).mutation(api.hrAttendance.checkIn, { mode: "remote", deviceId: DEVICE_A });
-    await env.employee.mutation(api.hrAttendance.checkIn, { mode: "remote", deviceId: DEVICE_B });
-    await env.hr.mutation(api.hrAttendance.checkIn, { mode: "remote", deviceId: DEVICE_A });
+    await env.as(boss).mutation(api.hrAttendance.checkIn, { deviceId: DEVICE_A });
+    await env.employee.mutation(api.hrAttendance.checkIn, { deviceId: DEVICE_B });
+    await env.hr.mutation(api.hrAttendance.checkIn, { deviceId: DEVICE_A });
     const offered = async (who: Env["hr"]) =>
       Object.fromEntries((await who.query(api.hrAttendance.devices, {})).map((d) => [d.name, d.canReset]));
 
@@ -488,7 +495,7 @@ describe("who sees where someone checked in", () => {
     await locate(env, "record");
     await env.employee.mutation(api.hrAttendance.agreeLocation, {});
     const geo = north(40, 12);
-    await env.employee.mutation(api.hrAttendance.checkIn, { mode: "office", geo });
+    await env.employee.mutation(api.hrAttendance.checkIn, { geo });
     const full = { officeName: "Head office", inside: true, auto: false, point: geo, distanceMeters: 40 };
     const month = { employeeId: env.ids.employee.employee, year: 2026, month: 9 };
     const dayOf = (r: { days: { date: string; place: unknown }[] }) => r.days.find((d) => d.date === "2026-09-15")?.place;
@@ -527,7 +534,7 @@ describe("who sees where someone checked in", () => {
     const env = await setup();
     const officeId = await locate(env, "record");
     await env.employee.mutation(api.hrAttendance.agreeLocation, {});
-    await env.employee.mutation(api.hrAttendance.checkIn, { mode: "office", geo: north(40) });
+    await env.employee.mutation(api.hrAttendance.checkIn, { geo: north(40) });
     const requestId = await env.employee.mutation(api.hrRegularizations.request, {
       date: "2026-09-15",
       requestedCheckOutAt: Date.parse("2026-09-15T13:00:00Z"),
@@ -601,7 +608,7 @@ describe("offices and settings", () => {
     await locate(env, "required");
     await env.employee.mutation(api.hrAttendance.agreeLocation, {});
     await expect(
-      env.employee.mutation(api.hrAttendance.checkIn, { mode: "office", geo: north(10, 61), deviceId: DEVICE_A }),
+      env.employee.mutation(api.hrAttendance.checkIn, { geo: north(10, 61), deviceId: DEVICE_A }),
     ).rejects.toThrow("not accurate enough");
     await env.hr.mutation(api.hrAttendance.setLocationSettings, { mode: "required" }); // no change, no line
     const audit = (await env.t.run((ctx) => ctx.db.query("hrAuditLog").collect())).filter((a) => a.action === "attendance.location");

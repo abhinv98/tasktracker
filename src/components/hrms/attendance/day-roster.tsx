@@ -145,7 +145,7 @@ export function DayRoster({
                     {row.source === "manual" && (
                       <Pencil
                         className="size-3 text-muted-foreground"
-                        aria-label="Edited by HR"
+                        aria-label={row.marked ?? "Edited by HR"}
                       />
                     )}
                   </span>
@@ -210,6 +210,7 @@ export function DayRoster({
                       )}
                     </TableCell>
                     <TableCell className="max-w-56 truncate pr-3 text-sm text-muted-foreground">
+                      {row.marked && <div className="truncate">{row.marked}</div>}
                       {row.note ?? ""}
                     </TableCell>
                   </TableRow>

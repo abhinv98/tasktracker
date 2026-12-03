@@ -31,7 +31,7 @@ export function RegularizationPanel({ canDecide }: { canDecide: boolean }) {
   const cancel = useMutation(api.hrRegularizations.cancel);
   const [open, setOpen] = useState(false);
   const [date, setDate] = useState(todayKey());
-  const [status, setStatus] = useState<"present" | "half_day">("present");
+  const [status, setStatus] = useState<"present" | "half_day" | "on_leave">("present");
   const [checkIn, setCheckIn] = useState("");
   const [checkOut, setCheckOut] = useState("");
   const [reason, setReason] = useState("");
@@ -133,6 +133,8 @@ export function RegularizationPanel({ canDecide }: { canDecide: boolean }) {
             options={[
               { value: "present", label: "Present" },
               { value: "half_day", label: "Half day" },
+              // No leave balance is drawn; whoever approves it is recorded on the day.
+              { value: "on_leave", label: "On leave" },
             ]}
           />
           <div className="grid grid-cols-2 gap-3">

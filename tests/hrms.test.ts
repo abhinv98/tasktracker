@@ -191,7 +191,7 @@ describe("leave accounting", () => {
   it("uses the IST date at the UTC day boundary", async () => {
     const { t, employee } = await setup();
     vi.setSystemTime(new Date("2026-09-15T19:00:00Z"));
-    await employee.mutation(api.hrAttendance.checkIn, { mode: "remote" });
+    await employee.mutation(api.hrAttendance.checkIn, {});
     expect((await t.run((ctx) => ctx.db.query("hrAttendance").collect()))[0].date).toBe("2026-09-16");
     expect((await employee.query(api.hrAttendance.today, {})).date).toBe("2026-09-16");
   });

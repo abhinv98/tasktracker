@@ -3,6 +3,7 @@ import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/s
 import { Doc, Id } from "./_generated/dataModel";
 import {
   diffFields,
+  displayPerson,
   joiningDateOf,
   logAudit,
   nameOf,
@@ -14,6 +15,7 @@ import {
   staffOne,
   visibleEmployeeIds,
   writeSettings,
+  type StaffRow,
   type Viewer,
 } from "./lib/hrms";
 import { atLeast, maySetManager } from "./lib/hrmsRole";
@@ -22,10 +24,10 @@ import {
   attendanceStatusValidator,
   locationModeValidator,
   pointValidator,
-  workModeValidator,
 } from "./lib/hrValidators";
 import { DEFAULT_MAX_ACCURACY, locationVerdict, type Point } from "./lib/hrGeo";
-import { eachDay, isWeekend, monthRange, parseDateKey, toDateKey } from "./lib/hrDates";
+import { dateLabel, eachDay, indiaDate, isWeekend, monthRange, parseDateKey, toDateKey } from "./lib/hrDates";
+import { remoteDay } from "./hrWorkFromHome";
 import {
   ensureDefaultShift,
   isWorkingDayOn,
@@ -48,9 +50,15 @@ export const today = query({
       )
       .unique();
     const shift = await resolveShift(ctx, viewer);
+    const day = await remoteDay(ctx, viewer, date);
     return {
       date,
       record: record ? withPlace(viewer, record, await officeNames(ctx)) : null,
+      // What check-in will record: never the person's pick (checkIn).
+      workMode: {
+        mode: day.remote ? ("remote" as const) : ("office" as const),
+        approvedBy: day.request?.decidedBy ? (await displayPerson(ctx, new Map(), day.request.decidedBy)).name : null,
+      },
       shift: {
         name: shift.name,
         startTime: shift.startTime,
@@ -305,9 +313,15 @@ async function onePhone(
   await ctx.db.patch(same._id, { lastUsedAt: now });
 }
 
+/**
+ * Check in. The person never picks office or remote: the day is remote only
+ * when HR set them remote or approved working from home today
+ * (hrWorkFromHome), and then needs no location. Every other day, hybrid
+ * included, is office, under HR's location rules. A remote day checked in from
+ * inside an office is recorded as office.
+ */
 export const checkIn = mutation({
   args: {
-    mode: v.optional(workModeValidator),
     geo: v.optional(pointValidator),
     /** Set by the phone app when it checks in on its own. */
     auto: v.optional(v.boolean()),
@@ -325,8 +339,9 @@ export const checkIn = mutation({
       .unique();
 
     if (existing?.checkInAt) throw new Error("You already checked in today.");
-    const mode = args.mode ?? viewer.workMode;
-    const place = await placeCheck(ctx, viewer, { ...args, workMode: mode, checkIn: true });
+    const { remote } = await remoteDay(ctx, viewer, date);
+    const place = await placeCheck(ctx, viewer, { ...args, workMode: remote ? "remote" : "office", checkIn: true });
+    const mode = remote && !place.inside ? ("remote" as const) : ("office" as const);
 
     // First check-in ever seeds the default shift so lateness has a baseline.
     await ensureDefaultShift(ctx);
@@ -382,8 +397,9 @@ export const checkOut = mutation({
 
     if (!existing?.checkInAt) throw new Error("You have not checked in today.");
     if (existing.checkOutAt) throw new Error("You already checked out today.");
-    // Checked in remote, checks out remote: the day's work mode is the check-in's.
-    const place = await placeCheck(ctx, viewer, { ...args, workMode: existing.mode, checkIn: false });
+    // Checked in remote, or allowed to work from home today: no location needed to leave.
+    const remote = existing.mode === "remote" || (await remoteDay(ctx, viewer, date)).remote;
+    const place = await placeCheck(ctx, viewer, { ...args, workMode: remote ? "remote" : "office", checkIn: false });
 
     const shift = await resolveShift(ctx, viewer);
     const checkOutAt = Date.now();
@@ -499,7 +515,8 @@ export const forEmployeeMonth = query({
     const byDate = new Map(records.map((r) => [r.date, r]));
     const offices = await officeNames(ctx);
     const todayKey = toDateKey(Date.now() + 19_800_000);
-    const employee = await staffOne(ctx, employeeId);
+    const staff = await staffLine(ctx);
+    const employee = staff.find((e) => e._id === employeeId) ?? null;
     // Their shift says which days they work; Saturday and Sunday when they left.
     const shift = employee ? await resolveShift(ctx, employee) : null;
 
@@ -530,6 +547,7 @@ export const forEmployeeMonth = query({
         mode: record?.mode ?? null,
         note: record?.note ?? null,
         source: record?.source ?? null,
+        marked: markedNote(record, staff),
         place: record ? withPlace(viewer, record, offices).place : null,
         isFuture: date > todayKey,
         outsideTenure: !employed,
@@ -556,6 +574,43 @@ export const forEmployeeMonth = query({
 });
 
 type AttendanceStatus = Doc<"hrAttendance">["status"];
+
+/**
+ * A day set on leave by hand, by HR's edit (upsertManual) or an approved fix
+ * (hrRegularizations): who did it and the India date they did it go on the
+ * row; any other status set by hand clears them. No leave balance is drawn.
+ */
+export function markedFields(viewer: Pick<Viewer, "_id">, status: AttendanceStatus) {
+  return status === "on_leave"
+    ? { markedBy: viewer._id, markedOn: indiaDate() }
+    : { markedBy: undefined, markedOn: undefined };
+}
+
+/** Its audit line: "Mayur marked 28 Nov 2026 as on leave for Sakshi, on 3 Dec 2026". */
+export async function logMarkedLeave(
+  ctx: MutationCtx,
+  viewer: Viewer,
+  rowId: Id<"hrAttendance">,
+  employee: StaffRow,
+  date: string,
+) {
+  const on = indiaDate();
+  await logAudit(ctx, viewer, {
+    action: "attendance.markLeave",
+    entityTable: "hrAttendance",
+    entityId: rowId,
+    employeeId: employee._id,
+    summary: `${viewer.name} marked ${dateLabel(date)} as on leave for ${nameOf(employee.user)}, on ${dateLabel(on)}`,
+    after: { date, status: "on_leave", markedOn: on },
+  });
+}
+
+/** "Marked on leave by Mayur on 3 Dec 2026" for a day set on leave by hand, else null. */
+function markedNote(row: Doc<"hrAttendance"> | undefined, staff: StaffRow[]) {
+  if (!row?.markedBy || !row.markedOn || row.status !== "on_leave" || row.leaveRequestId) return null;
+  const by = staff.find((e) => e._id === row.markedBy);
+  return `Marked on leave by ${by ? nameOf(by.user) : "a former employee"} on ${dateLabel(row.markedOn)}`;
+}
 
 /** A working day on this shift; with no shift, Monday to Friday. */
 export function workingOn(shift: ShiftLike | null | undefined, date: string) {
@@ -645,6 +700,7 @@ export const rosterForDay = query({
           mode: record?.mode ?? null,
           note: record?.note ?? null,
           source: record?.source ?? null,
+          marked: markedNote(record, employees),
           place: record ? withPlace(viewer, record, offices).place : null,
         };
       })
@@ -754,6 +810,7 @@ export const rangeMatrix = query({
             mode: record?.mode ?? null,
             note: record?.note ?? null,
             source: record?.source ?? null,
+            marked: markedNote(record, employees),
             outsideTenure: !employed,
           };
         });
@@ -847,7 +904,7 @@ export const dayRoster = query({
   },
 });
 
-/** HR override for corrections and back-dated entries. */
+/** HR override for corrections and back-dated entries. A day set on leave here is marked (markedFields). */
 export const upsertManual = mutation({
   args: {
     employeeId: v.id("employees"),
@@ -896,6 +953,7 @@ export const upsertManual = mutation({
       note: args.note,
       source: "manual" as const,
       ...derived,
+      ...markedFields(viewer, args.status),
     };
     const summary = `Set ${nameOf(employee.user)}'s ${args.date} to ${args.status}`;
 
@@ -913,6 +971,7 @@ export const upsertManual = mutation({
         before,
         after,
       });
+      if (args.status === "on_leave") await logMarkedLeave(ctx, viewer, existing._id, employee, args.date);
       return existing._id;
     }
     const id = await ctx.db.insert("hrAttendance", {
@@ -928,6 +987,7 @@ export const upsertManual = mutation({
       summary,
       after: patch,
     });
+    if (args.status === "on_leave") await logMarkedLeave(ctx, viewer, id, employee, args.date);
     return id;
   },
 });

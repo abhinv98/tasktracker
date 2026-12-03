@@ -20,6 +20,10 @@ export function parseDateKey(key: string): Date {
   return new Date(`${key}T00:00:00.000Z`);
 }
 
+/** "28 Nov 2026", as the screens write a date (src/lib/hrms/format formatDate). */
+export const dateLabel = (key: string) =>
+  parseDateKey(key).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+
 /** A real calendar date written YYYY-MM-DD. */
 export const isDateKey = (key: string) => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return false;
