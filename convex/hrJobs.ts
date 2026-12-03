@@ -5,6 +5,7 @@ import { addDays, indiaDate, isWeekend, parseDateKey } from "./lib/hrDates";
 import { joiningDateOf, logAudit, nameOf, readSettings, setLoginOff, staffLine, type StaffRow } from "./lib/hrms";
 import { hrRecipients, notify, notifyMany } from "./lib/hrNotify";
 import { accruedToDate } from "./hrLeaves";
+import { markStale } from "./hrPayroll";
 import { labelForKind } from "./hrDocuments";
 
 /**
@@ -142,6 +143,8 @@ export const autoMarkAbsent = internalMutation({
     }
 
     if (marked > 0) {
+      // Absent days are unpaid: a draft run for the month counts them only once generated again.
+      await markStale(ctx, (p) => p === date.slice(0, 7));
       await logAudit(ctx, null, {
         action: "attendance.auto_absent",
         entityTable: "hrAttendance",

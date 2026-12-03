@@ -47,7 +47,9 @@ export type Verdict<Id> =
  * nothing worked out. Remote: always, no office. Record: always, with the
  * nearest active office when there is a point. Required, at the office: only
  * from inside an active office, with a good enough, real fix. Inside means
- * within the radius plus the phone's reported accuracy.
+ * within the radius plus the phone's reported accuracy, and only for a real
+ * fix within the accuracy HR accepts: record mode keeps a mocked or coarse
+ * point and its distance, but never calls it inside.
  */
 export function locationVerdict<Id>(a: {
   mode: LocationMode;
@@ -63,7 +65,8 @@ export function locationVerdict<Id>(a: {
   if (!a.geo) return required ? { ok: false, reason: "Turn on location to check in at the office." } : { ok: true };
   if (required && a.geo.mocked) return { ok: false, reason: "A mock location app is on. Turn it off to check in." };
   // Written as !(a <= b) so a missing or NaN accuracy is refused too.
-  if (required && !((a.geo.accuracy ?? NaN) <= a.maxAccuracyMeters)) {
+  const coarse = !((a.geo.accuracy ?? NaN) <= a.maxAccuracyMeters);
+  if (required && coarse) {
     return { ok: false, reason: "Your phone's location is not accurate enough yet. Wait a moment and try again." };
   }
   const near = nearestOffice(a.geo, a.offices.filter((o) => o.active));
@@ -73,7 +76,7 @@ export function locationVerdict<Id>(a: {
       : { ok: true };
   }
   const accuracy = a.geo.accuracy ?? 0;
-  const inside = near.distanceMeters <= near.office.radiusMeters + accuracy;
+  const inside = !a.geo.mocked && !coarse && near.distanceMeters <= near.office.radiusMeters + accuracy;
   const distance = Math.round(near.distanceMeters);
   if (required && !inside) {
     return {

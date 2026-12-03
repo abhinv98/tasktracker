@@ -75,14 +75,10 @@ export function periodsOfFinancialYear(financialYear: string) {
 /** Months left in the financial year, this one included: April 12, March 1. */
 export const monthsLeftInFinancialYear = (month: number) => (month >= 4 ? 16 - month : 4 - month);
 
-/** The next date salaries go out, on or after `today`. A shorter month pays on its last day. */
-export function nextPayDay(today: string, payDay: number) {
-  const on = (periodKey: string) => {
-    const [y, m] = periodKey.split("-").map(Number);
-    return `${periodKey}-${String(Math.min(payDay, monthRange(y, m).days)).padStart(2, "0")}`;
-  };
-  const thisMonth = on(today.slice(0, 7));
-  return thisMonth >= today ? thisMonth : on(nextPeriod(today.slice(0, 7)));
+/** The date a month's salaries go out. A shorter month pays on its last day. */
+export function payDayOf(periodKey: string, payDay: number) {
+  const [y, m] = periodKey.split("-").map(Number);
+  return `${periodKey}-${String(Math.min(payDay, monthRange(y, m).days)).padStart(2, "0")}`;
 }
 
 // ------------------------------------------------------------------ pay days

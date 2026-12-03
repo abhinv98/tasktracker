@@ -20,6 +20,16 @@ export function parseDateKey(key: string): Date {
   return new Date(`${key}T00:00:00.000Z`);
 }
 
+/** A real calendar date written YYYY-MM-DD. */
+export const isDateKey = (key: string) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return false;
+  const ms = parseDateKey(key).getTime();
+  return !Number.isNaN(ms) && toDateKey(ms) === key;
+};
+
+/** A month written YYYY-MM. */
+export const isPeriodKey = (key: string) => /^\d{4}-(0[1-9]|1[0-2])$/.test(key);
+
 export function addDays(key: string, days: number): string {
   const d = parseDateKey(key);
   d.setUTCDate(d.getUTCDate() + days);

@@ -10,6 +10,7 @@ import { PayPage, PayPageLoading, ReportTable } from "@/components/hrms/payroll/
 import { Input } from "@/components/hrms/ui/input";
 import { Label } from "@/components/hrms/ui/label";
 import { api } from "@/convex/_generated/api";
+import { isDateKey, isPeriodKey } from "@/convex/lib/hrDates";
 import { monthRange } from "@/lib/hrms/dates";
 import { todayKey } from "@/lib/hrms/format";
 import { periodLabel, recentFinancialYears, thisPeriod } from "@/lib/hrms/payroll";
@@ -46,15 +47,20 @@ function PayrollReports() {
   const report = (REPORTS.some((r) => r.value === state.report) ? state.report : "register") as Report;
   const spec = REPORTS.find((r) => r.value === report)!;
   const on = (r: Report) => !!access && report === r;
-  const rangeOk = !!state.from && !!state.to && state.from <= state.to;
+  // What the URL says, checked before anything is asked: anything else falls back to the default.
+  const period = isPeriodKey(state.period) ? state.period : thisPeriod();
+  const year = years.includes(state.year) ? state.year : years[0];
+  const from = isDateKey(state.from) ? state.from : month.start;
+  const to = isDateKey(state.to) ? state.to : month.end;
+  const rangeOk = from <= to;
 
   const results = {
-    register: useQuery(api.hrPayReports.payRegister, on("register") ? { periodKey: state.period } : "skip"),
-    department: useQuery(api.hrPayReports.byDepartment, on("department") ? { periodKey: state.period } : "skip"),
-    statutory: useQuery(api.hrPayReports.statutory, on("statutory") ? { periodKey: state.period } : "skip"),
-    reimbursements: useQuery(api.hrPayReports.reimbursements, on("reimbursements") && rangeOk ? { from: state.from, to: state.to } : "skip"),
+    register: useQuery(api.hrPayReports.payRegister, on("register") ? { periodKey: period } : "skip"),
+    department: useQuery(api.hrPayReports.byDepartment, on("department") ? { periodKey: period } : "skip"),
+    statutory: useQuery(api.hrPayReports.statutory, on("statutory") ? { periodKey: period } : "skip"),
+    reimbursements: useQuery(api.hrPayReports.reimbursements, on("reimbursements") && rangeOk ? { from, to } : "skip"),
     loans: useQuery(api.hrPayReports.loansOutstanding, on("loans") ? {} : "skip"),
-    ytd: useQuery(api.hrPayReports.yearToDate, on("ytd") ? { financialYear: state.year } : "skip"),
+    ytd: useQuery(api.hrPayReports.yearToDate, on("ytd") ? { financialYear: year } : "skip"),
     ctc: useQuery(api.hrPayReports.ctc, on("ctc") ? {} : "skip"),
   };
 
@@ -63,9 +69,9 @@ function PayrollReports() {
   const status = data && "runStatus" in data ? data.runStatus : undefined;
   const title =
     spec.needs === "month"
-      ? `${spec.label}, ${periodLabel(state.period)}`
+      ? `${spec.label}, ${periodLabel(period)}`
       : spec.needs === "year"
-        ? `${spec.label}, ${state.year}`
+        ? `${spec.label}, ${year}`
         : spec.label;
 
   return (
@@ -85,25 +91,25 @@ function PayrollReports() {
         {spec.needs === "month" && (
           <div className="w-44 space-y-2">
             <Label htmlFor="report-month">Month</Label>
-            <Input id="report-month" type="month" value={state.period} onChange={(e) => e.target.value && setState({ period: e.target.value })} />
+            <Input id="report-month" type="month" value={period} onChange={(e) => e.target.value && setState({ period: e.target.value })} />
           </div>
         )}
         {spec.needs === "range" && (
           <>
             <div className="w-40 space-y-2">
               <Label htmlFor="report-from">From</Label>
-              <Input id="report-from" type="date" value={state.from} max={state.to} onChange={(e) => setState({ from: e.target.value })} />
+              <Input id="report-from" type="date" value={from} max={to} onChange={(e) => setState({ from: e.target.value })} />
             </div>
             <div className="w-40 space-y-2">
               <Label htmlFor="report-to">To</Label>
-              <Input id="report-to" type="date" value={state.to} min={state.from} onChange={(e) => setState({ to: e.target.value })} />
+              <Input id="report-to" type="date" value={to} min={from} onChange={(e) => setState({ to: e.target.value })} />
             </div>
           </>
         )}
         {spec.needs === "year" && (
           <div className="w-40 space-y-2">
             <Label htmlFor="report-year">Financial year</Label>
-            <AppSelect id="report-year" value={state.year} onChange={(v) => setState({ year: v })} options={years.map((y) => ({ value: y, label: y }))} />
+            <AppSelect id="report-year" value={year} onChange={(v) => setState({ year: v })} options={years.map((y) => ({ value: y, label: y }))} />
           </div>
         )}
       </div>

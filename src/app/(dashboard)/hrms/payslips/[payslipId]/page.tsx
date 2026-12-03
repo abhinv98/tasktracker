@@ -13,7 +13,6 @@ import { Button } from "@/components/hrms/ui/button";
 import { Card, CardContent } from "@/components/hrms/ui/card";
 import { Skeleton } from "@/components/hrms/ui/skeleton";
 import { api } from "@/convex/_generated/api";
-import { Id } from "@/convex/_generated/dataModel";
 import { formatDate } from "@/lib/hrms/format";
 import { formatMoney, periodLabel } from "@/lib/hrms/payroll";
 
@@ -42,11 +41,12 @@ export default function PayslipPage({ params }: { params: Promise<{ payslipId: s
   const router = useRouter();
   // The server throws on a payslip the viewer may not see, which would take
   // the whole page down. Anyone but payroll asks only for one of their own paid ones.
+  // An id that is not a payslip's comes back as not found.
   const access = usePayAccess();
   const mine = useQuery(api.hrPayroll.myPayslips, access && !access.payroll ? {} : "skip");
   const allowed = !!access?.payroll || !!mine?.some((s) => s._id === payslipId);
   const refused = access !== null && !access.payroll && mine !== undefined && !allowed;
-  const queried = useQuery(api.hrPayroll.payslip, allowed ? { payslipId: payslipId as Id<"hrPayslips"> } : "skip");
+  const queried = useQuery(api.hrPayroll.payslip, allowed ? { payslipId } : "skip");
   const slip = refused ? null : queried;
 
   return (
@@ -70,7 +70,7 @@ export default function PayslipPage({ params }: { params: Promise<{ payslipId: s
           <p className="py-16 text-center text-sm text-muted-foreground">
             {refused
               ? "You cannot view this payslip. Your own shows here once that month's pay is marked paid."
-              : "This payslip no longer exists."}
+              : "Payslip not found."}
           </p>
         ) : (
           <>

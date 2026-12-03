@@ -141,14 +141,31 @@ describe("lib/hrGeo", () => {
     expect(verdict({ mode: "record", geo: undefined })).toEqual({ ok: true });
     expect(verdict({ mode: "record", offices: [] })).toEqual({ ok: true });
     expect(verdict({ mode: "record", offices: [office({ active: false })] })).toEqual({ ok: true });
+    // A mocked, coarse fix is kept with its distance but is never inside, however wide its error.
     expect(verdict({ mode: "record", geo: { ...north(800, 900), mocked: true } })).toEqual({
       ok: true,
       officeId: "hq",
       distanceMeters: 800,
-      inside: true, // 800 m away, but the phone says it could be 900 m out
+      inside: false,
     });
     expect(verdict({ mode: "record", geo: north(800) })).toEqual({ ok: true, officeId: "hq", distanceMeters: 800, inside: false });
-    expect(verdict({ mode: "record", geo: { lat: north(80).lat, lng: OFFICE.lng } })).toMatchObject({ inside: true });
+    expect(verdict({ mode: "record", geo: north(80) })).toMatchObject({ inside: true });
+  });
+
+  it("record mode calls a point inside only when it is real and as accurate as HR asks", () => {
+    // 40 m from a 100 m office: inside with a good fix.
+    expect(verdict({ mode: "record", geo: north(40, 150) })).toEqual({ ok: true, officeId: "hq", distanceMeters: 40, inside: true });
+    // The same place with a mock location app, or a fix coarser than the 150 m HR accepts: kept, not inside.
+    expect(verdict({ mode: "record", geo: { ...north(40, 10), mocked: true } })).toEqual({
+      ok: true,
+      officeId: "hq",
+      distanceMeters: 40,
+      inside: false,
+    });
+    expect(verdict({ mode: "record", geo: north(40, 151) })).toEqual({ ok: true, officeId: "hq", distanceMeters: 40, inside: false });
+    expect(verdict({ mode: "record", geo: north(40, 151), maxAccuracyMeters: 200 })).toMatchObject({ inside: true });
+    // No accuracy at all reads as not accurate enough, as in required mode.
+    expect(verdict({ mode: "record", geo: { lat: north(40).lat, lng: OFFICE.lng } })).toMatchObject({ distanceMeters: 40, inside: false });
   });
 
   it("required mode at the office refuses five ways, for office, hybrid and an unset work mode", () => {
@@ -317,6 +334,10 @@ describe("record mode", () => {
     await env.other.mutation(api.hrAttendance.checkIn, { auto: true });
     expect(await rowOf(env, env.ids.other.employee)).toMatchObject({ auto: true });
     expect((await rowOf(env, env.ids.other.employee))?.officeId).toBeUndefined();
+    // A fix coarser than HR accepts, from right by the office: kept with its distance, never inside.
+    await env.peer.mutation(api.hrAttendance.agreeLocation, {});
+    await env.peer.mutation(api.hrAttendance.checkIn, { mode: "office", geo: north(30, 400) });
+    expect(await rowOf(env, env.ids.peer.employee)).toMatchObject({ geo: north(30, 400), officeId, distanceMeters: 30, inside: false });
   });
 });
 
@@ -368,17 +389,22 @@ describe("required mode", () => {
 });
 
 describe("one phone per person", () => {
-  it("registers the first phone, refuses another until HR resets it, and asks for one in required mode", async () => {
+  it("registers the first phone, refuses another or none until HR resets it, in any location mode", async () => {
     const env = await setup();
     await locate(env, "record");
     await env.hr.mutation(api.hrAttendance.setLocationSettings, { oneDevice: true });
     const checkIn = (deviceId?: string) =>
       env.employee.mutation(api.hrAttendance.checkIn, { mode: "remote", deviceId, deviceLabel: "iPhone" });
+    const registered = async () =>
+      (await env.t.run((ctx) => ctx.db.query("hrDevices").collect())).find((d) => d.employeeId === env.ids.employee.employee)?.deviceId;
 
     await expect(checkIn("short")).rejects.toThrow("This phone's id is not valid.");
     await checkIn(DEVICE_A);
+    // The person sees which phone and when, never its id: anyone with the id could check in from elsewhere.
     const mine = await env.employee.query(api.hrAttendance.locationSettings, {});
-    expect(mine.device).toEqual({ deviceId: DEVICE_A, label: "iPhone", registeredAt: Date.now(), lastUsedAt: Date.now() });
+    expect(mine.device).toEqual({ label: "iPhone", registeredAt: Date.now(), lastUsedAt: Date.now() });
+    expect(JSON.stringify(mine)).not.toContain(DEVICE_A);
+    expect(await registered()).toBe(DEVICE_A);
     await expect(env.employee.mutation(api.hrAttendance.checkOut, { deviceId: DEVICE_B })).rejects.toThrow(
       "This is not the phone you checked in from before. Ask HR to reset your phone.",
     );
@@ -393,11 +419,20 @@ describe("one phone per person", () => {
 
     nextDay();
     await expect(checkIn(DEVICE_B)).rejects.toThrow("This is not the phone you checked in from before.");
-    // Without an id: allowed unless the mode is required.
-    await checkIn(undefined);
+    // Without an id: refused in every mode, check-in and check-out alike, or one phone means nothing.
+    for (const mode of ["off", "record", "required"] as const) {
+      await env.hr.mutation(api.hrAttendance.setLocationSettings, { mode });
+      await expect(checkIn(undefined)).rejects.toThrow("This phone could not be identified.");
+    }
+    await env.hr.mutation(api.hrAttendance.setLocationSettings, { mode: "record" });
+    await checkIn(DEVICE_A);
+    await expect(env.employee.mutation(api.hrAttendance.checkOut, {})).rejects.toThrow("This phone could not be identified.");
+    await env.employee.mutation(api.hrAttendance.checkOut, { deviceId: DEVICE_A });
+    // With the rule off, no id is needed.
     nextDay();
-    await env.hr.mutation(api.hrAttendance.setLocationSettings, { mode: "required" });
-    await expect(checkIn(undefined)).rejects.toThrow("This phone could not be identified.");
+    await env.hr.mutation(api.hrAttendance.setLocationSettings, { oneDevice: false });
+    await checkIn(undefined);
+    await env.hr.mutation(api.hrAttendance.setLocationSettings, { oneDevice: true });
 
     // Only HR and above see or reset phones, and never their own unless a super admin.
     await expect(env.employee.query(api.hrAttendance.devices, {})).rejects.toThrow("Not authorized");
@@ -409,8 +444,9 @@ describe("one phone per person", () => {
     expect(await env.t.run((ctx) => ctx.db.query("hrAuditLog").filter((q) => q.eq(q.field("action"), "attendance.resetPhone")).collect())).toMatchObject([
       { employeeId: env.ids.employee.employee, summary: "Reset employee's phone" },
     ]);
+    nextDay();
     await checkIn(DEVICE_B);
-    expect((await env.employee.query(api.hrAttendance.locationSettings, {})).device?.deviceId).toBe(DEVICE_B);
+    expect(await registered()).toBe(DEVICE_B);
 
     await env.hr.mutation(api.hrAttendance.checkIn, { mode: "remote", deviceId: DEVICE_A });
     await expect(env.hr.mutation(api.hrAttendance.resetDevice, { employeeId: env.ids.hr.employee })).rejects.toThrow(
@@ -419,6 +455,29 @@ describe("one phone per person", () => {
     const boss = await env.t.run((ctx) => person(ctx, "boss", { role: "admin", isSuperAdmin: true }));
     await env.as(boss).mutation(api.hrAttendance.checkIn, { mode: "remote", deviceId: DEVICE_A });
     await env.as(boss).mutation(api.hrAttendance.resetDevice, { employeeId: boss.employee });
+    expect((await env.hr.query(api.hrAttendance.devices, {})).map((d) => d.name)).toEqual(["employee", "hr"]);
+  });
+
+  it("leaves a super admin's phone to a super admin, and the list offers Reset only where it would work", async () => {
+    const env = await setup();
+    await env.hr.mutation(api.hrAttendance.setLocationSettings, { oneDevice: true });
+    const boss = await env.t.run((ctx) => person(ctx, "boss", { role: "admin", isSuperAdmin: true }));
+    const boss2 = await env.t.run((ctx) => person(ctx, "boss2", { role: "admin", isSuperAdmin: true }));
+    await env.as(boss).mutation(api.hrAttendance.checkIn, { mode: "remote", deviceId: DEVICE_A });
+    await env.employee.mutation(api.hrAttendance.checkIn, { mode: "remote", deviceId: DEVICE_B });
+    await env.hr.mutation(api.hrAttendance.checkIn, { mode: "remote", deviceId: DEVICE_A });
+    const offered = async (who: Env["hr"]) =>
+      Object.fromEntries((await who.query(api.hrAttendance.devices, {})).map((d) => [d.name, d.canReset]));
+
+    expect(await offered(env.hr)).toEqual({ boss: false, employee: true, hr: false });
+    expect(await offered(env.as(boss2))).toEqual({ boss: true, employee: true, hr: true });
+    expect(await offered(env.as(boss))).toEqual({ boss: true, employee: true, hr: true });
+
+    await expect(env.hr.mutation(api.hrAttendance.resetDevice, { employeeId: boss.employee })).rejects.toThrow(
+      "Only a super admin can reset a super admin's phone.",
+    );
+    expect((await env.hr.query(api.hrAttendance.devices, {})).map((d) => d.name)).toContain("boss");
+    await env.as(boss2).mutation(api.hrAttendance.resetDevice, { employeeId: boss.employee });
     expect((await env.hr.query(api.hrAttendance.devices, {})).map((d) => d.name)).toEqual(["employee", "hr"]);
   });
 });

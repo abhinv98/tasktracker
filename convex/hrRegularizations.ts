@@ -16,6 +16,7 @@ import {
 import { atLeast } from "./lib/hrmsRole";
 import { toDateKey } from "./lib/hrDates";
 import { hrRecipients, notify, notifyMany } from "./lib/hrNotify";
+import { markDayStale } from "./hrPayroll";
 import {
   isWorkingDayOn,
   lateMinutesFor,
@@ -336,6 +337,8 @@ export async function decideRegularization(
       note: `Regularized: ${req.reason}`,
       source: "manual" as const,
     };
+    // A draft run for the month counts the day as it was.
+    await markDayStale(ctx, req.date, current, { ...current, ...patch });
 
     if (current) {
       await ctx.db.patch(current._id, patch);
@@ -445,8 +448,10 @@ export const undoDecision = mutation({
       const row = await attendanceOn(ctx, req.employeeId, req.date);
       if (row && req.createdRow) {
         await ctx.db.delete(row._id);
+        await markDayStale(ctx, req.date, row, null);
       } else if (row && req.previous) {
         const p = req.previous;
+        await markDayStale(ctx, req.date, row, { ...row, status: p.status as Doc<"hrAttendance">["status"] });
         // Put back only what approval changed (undefined clears a field). The
         // rest of the row, its leave and where they checked in, stays.
         await ctx.db.patch(row._id, {

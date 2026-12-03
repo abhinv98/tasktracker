@@ -15,7 +15,7 @@ import { StatusBadge } from "@/components/hrms/status-badge";
 import { Button } from "@/components/hrms/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/hrms/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/hrms/ui/table";
-import { perform } from "@/components/hrms/workflows/shared";
+import { ActionButton } from "@/components/hrms/workflows/shared";
 import { api } from "@/convex/_generated/api";
 import { Doc, Id } from "@/convex/_generated/dataModel";
 import { downloadCsv } from "@/lib/hrms/csv";
@@ -26,14 +26,15 @@ import { errorText } from "@/lib/hrms/utils";
 export default function PayRunPage({ params }: { params: Promise<{ runId: string }> }) {
   const { runId } = use(params);
   const access = usePayrollPage();
-  const data = useQuery(api.hrPayroll.getRun, access ? { runId: runId as Id<"hrPayrollRuns"> } : "skip");
+  // The server reads an id that is not a run's as not found, so a bad link never takes the page down.
+  const data = useQuery(api.hrPayroll.getRun, access ? { runId } : "skip");
 
   if (!access || data === undefined) return <PayPageLoading />;
   if (data === null) {
     return (
       <PayPage>
         <BackLink />
-        <p className="py-16 text-center text-sm text-muted-foreground">This pay run no longer exists.</p>
+        <p className="py-16 text-center text-sm text-muted-foreground">Pay run not found.</p>
       </PayPage>
     );
   }
@@ -89,27 +90,28 @@ function Run({ access, run, payslips }: { access: PayAccess; run: Doc<"hrPayroll
           <div className="flex flex-wrap gap-2">
             {run.status === "draft" && (
               <>
-                <Button
-                  variant="outline"
-                  onClick={() => void perform(() => generate({ year: run.year, month: run.month }), `${label} generated again.`)}
-                >
+                <ActionButton action={() => generate({ year: run.year, month: run.month })} message={`${label} generated again.`}>
                   Generate again
-                </Button>
-                <Button
+                </ActionButton>
+                <ActionButton
+                  variant="default"
                   disabled={!!approveBlock}
-                  onClick={() => void perform(() => setStatus({ runId: run._id, status: "approved" }), `${label} approved and locked.`)}
+                  action={() => setStatus({ runId: run._id, status: "approved" })}
+                  message={`${label} approved and locked.`}
                 >
                   Approve
-                </Button>
+                </ActionButton>
               </>
             )}
             {run.status === "approved" && (
-              <Button
+              <ActionButton
+                variant="default"
                 disabled={!access.superAdmin}
-                onClick={() => void perform(() => setStatus({ runId: run._id, status: "paid" }), `${label} marked paid. Payslips are now with each person.`)}
+                action={() => setStatus({ runId: run._id, status: "paid" })}
+                message={`${label} marked paid. Payslips are now with each person.`}
               >
                 Mark paid
-              </Button>
+              </ActionButton>
             )}
           </div>
           {run.status === "draft" && approveBlock && <p className="text-xs text-muted-foreground">{approveBlock}</p>}
@@ -124,8 +126,8 @@ function Run({ access, run, payslips }: { access: PayAccess; run: Doc<"hrPayroll
 
       {run.stale && run.status === "draft" && (
         <Banner>
-          A salary, an adjustment or an expense claim changed after this run was generated. Generate it again before it can
-          be approved.
+          Something this run is worked out from changed after it was generated: a salary, an adjustment, attendance, leave,
+          a loan, a tax declaration or the payroll settings. Generate it again before it can be approved.
         </Banner>
       )}
       {notes.length > 0 && (

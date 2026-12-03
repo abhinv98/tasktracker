@@ -16,7 +16,8 @@ import {
   writeSettings,
   type Viewer,
 } from "./lib/hrms";
-import { atLeast } from "./lib/hrmsRole";
+import { atLeast, maySetManager } from "./lib/hrmsRole";
+import { markDayStale } from "./hrPayroll";
 import {
   attendanceStatusValidator,
   locationModeValidator,
@@ -113,9 +114,9 @@ export const locationSettings = query({
       maxAccuracyMeters: settings?.maxAccuracyMeters ?? DEFAULT_MAX_ACCURACY,
       oneDevice: settings?.oneDevice ?? false,
       agreedAt: viewer.locationConsentAt ?? null,
+      // Never the id itself: that would let anyone signed in as them send it from another phone.
       device: device
         ? {
-            deviceId: device.deviceId,
             label: device.label ?? null,
             registeredAt: device.registeredAt,
             lastUsedAt: device.lastUsedAt,
@@ -173,44 +174,57 @@ export const agreeLocation = mutation({
   },
 });
 
-/** Who has a registered phone and when it was last used. HR and above. */
+/** Who has a registered phone and when it was last used, and whether this viewer may reset it. HR and above. */
 export const devices = query({
   args: {},
   handler: async (ctx) => {
-    await requireRole(ctx, "hr");
+    const viewer = await requireRole(ctx, "hr");
     const staff = new Map((await staffLine(ctx)).map((e) => [e._id, e]));
     return (await ctx.db.query("hrDevices").collect())
       .filter((d) => staff.has(d.employeeId))
-      .map((d) => ({
-        employeeId: d.employeeId,
-        name: nameOf(staff.get(d.employeeId)!.user),
-        label: d.label ?? null,
-        registeredAt: d.registeredAt,
-        lastUsedAt: d.lastUsedAt,
-      }))
+      .map((d) => {
+        const person = staff.get(d.employeeId)!;
+        return {
+          employeeId: d.employeeId,
+          name: nameOf(person.user),
+          label: d.label ?? null,
+          registeredAt: d.registeredAt,
+          lastUsedAt: d.lastUsedAt,
+          // resetDevice's rules: not their own unless a super admin, and only a super admin resets a super admin's.
+          canReset: (viewer.role === "admin" || d.employeeId !== viewer._id) && maySetManager(viewer.role, person.user),
+        };
+      })
       .sort((a, b) => a.name.localeCompare(b.name));
   },
 });
 
-/** HR forgets someone's phone; their next check-in registers the one they use then. Not their own, unless a super admin. */
+/**
+ * HR forgets someone's phone; their next check-in registers the one they use
+ * then. Not their own, unless a super admin, and only a super admin resets a
+ * super admin's.
+ */
 export const resetDevice = mutation({
   args: { employeeId: v.id("employees") },
   handler: async (ctx, args) => {
     const viewer = await requireRole(ctx, "hr");
     refuseOwn(viewer, args.employeeId, "registered phone");
+    const employee = await staffOne(ctx, args.employeeId);
+    if (!employee) throw new Error("Employee not found.");
+    if (!maySetManager(viewer.role, employee.user)) {
+      throw new Error("Only a super admin can reset a super admin's phone.");
+    }
     const rows = await ctx.db
       .query("hrDevices")
       .withIndex("by_employee", (q) => q.eq("employeeId", args.employeeId))
       .collect();
     if (rows.length === 0) return;
     for (const row of rows) await ctx.db.delete(row._id);
-    const employee = await staffOne(ctx, args.employeeId);
     await logAudit(ctx, viewer, {
       action: "attendance.resetPhone",
       entityTable: "hrDevices",
       entityId: args.employeeId,
       employeeId: args.employeeId,
-      summary: `Reset ${employee ? nameOf(employee.user) : "a former employee"}'s phone`,
+      summary: `Reset ${nameOf(employee.user)}'s phone`,
       before: rows.map((r) => ({ label: r.label ?? null, registeredAt: r.registeredAt })),
     });
   },
@@ -243,7 +257,7 @@ async function placeCheck(
   if (a.deviceId !== undefined && (a.deviceId.length < 8 || a.deviceId.length > 100)) {
     throw new Error("This phone's id is not valid. Reload the page and try again.");
   }
-  if (settings?.oneDevice) await onePhone(ctx, viewer, mode === "required", a);
+  if (settings?.oneDevice) await onePhone(ctx, viewer, a);
   if (mode !== "off" && a.geo && !viewer.locationConsentAt) {
     throw new Error("Agree to location use first.");
   }
@@ -258,17 +272,17 @@ async function placeCheck(
   return verdict;
 }
 
-/** One phone per person: the first check-in from a phone registers it, any other phone is refused. */
+/**
+ * One phone per person, in any location mode: the first check-in from a phone
+ * registers it, any other phone is refused, and so is a check-in or check-out
+ * that names no phone (it could come from anywhere).
+ */
 async function onePhone(
   ctx: MutationCtx,
   viewer: Viewer,
-  required: boolean,
   a: { deviceId?: string; deviceLabel?: string; checkIn: boolean },
 ) {
-  if (!a.deviceId) {
-    if (required) throw new Error("This phone could not be identified. Reload the page and try again.");
-    return;
-  }
+  if (!a.deviceId) throw new Error("This phone could not be identified. Reload the page and try again.");
   const now = Date.now();
   const mine = await ctx.db
     .query("hrDevices")
@@ -333,12 +347,10 @@ export const checkIn = mutation({
     };
 
     if (existing) {
-      await ctx.db.patch(existing._id, {
-        checkInAt: now,
-        status: existing.leaveRequestId ? existing.status : "present",
-        source: "web",
-        ...signals,
-      });
+      const status = existing.leaveRequestId ? existing.status : "present";
+      await ctx.db.patch(existing._id, { checkInAt: now, status, source: "web", ...signals });
+      // A day HR had marked absent is now worked.
+      await markDayStale(ctx, date, existing, { ...existing, status });
       return existing._id;
     }
     return await ctx.db.insert("hrAttendance", {
@@ -378,15 +390,18 @@ export const checkOut = mutation({
     const workedMinutes = Math.round(
       (checkOutAt - existing.checkInAt) / 60_000,
     );
+    const status = existing.leaveRequestId
+      ? existing.status
+      : workedMinutes < shift.halfDayMinutes
+        ? "half_day"
+        : "present";
+    // A short day costs half a day's pay.
+    await markDayStale(ctx, date, existing, { ...existing, status });
     await ctx.db.patch(existing._id, {
       checkOutAt,
       workedMinutes,
       overtimeMinutes: overtimeMinutesFor(workedMinutes, shift),
-      status: existing.leaveRequestId
-        ? existing.status
-        : workedMinutes < shift.halfDayMinutes
-          ? "half_day"
-          : "present",
+      status,
       checkOutGeo: args.geo,
       checkOutOfficeId: place.officeId,
       checkOutDistanceMeters: place.distanceMeters,
@@ -884,6 +899,8 @@ export const upsertManual = mutation({
     };
     const summary = `Set ${nameOf(employee.user)}'s ${args.date} to ${args.status}`;
 
+    // A draft run for the month counts the day as it was.
+    await markDayStale(ctx, args.date, existing, { ...existing, ...patch });
     if (existing) {
       const { before, after } = diffFields(existing, patch);
       await ctx.db.patch(existing._id, patch);

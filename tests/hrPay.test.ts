@@ -10,8 +10,8 @@ import {
   estimateTax,
   financialYearOf,
   monthsLeftInFinancialYear,
-  nextPayDay,
   nextPeriod,
+  payDayOf,
   payDays,
   paySettings,
   periodsOfFinancialYear,
@@ -206,9 +206,11 @@ describe("tax", () => {
     expect(periods).toHaveLength(12);
     expect([periods[0], periods[8], periods[9], periods[11]]).toEqual(["2026-04", "2026-12", "2027-01", "2027-03"]);
     expect(nextPeriod("2026-12")).toBe("2027-01");
-    expect(nextPayDay("2026-09-15", 7)).toBe("2026-10-07");
-    expect(nextPayDay("2026-09-15", 30)).toBe("2026-09-30");
-    expect(nextPayDay("2026-02-10", 31)).toBe("2026-02-28");
+    // A month's pay day; the dashboard picks the month (the first one not yet paid).
+    expect(payDayOf("2026-10", 7)).toBe("2026-10-07");
+    expect(payDayOf("2026-09", 30)).toBe("2026-09-30");
+    expect(payDayOf("2026-02", 31)).toBe("2026-02-28");
+    expect(payDayOf("2028-02", 31)).toBe("2028-02-29");
   });
 });
 

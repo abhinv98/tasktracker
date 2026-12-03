@@ -14,7 +14,8 @@ import {
 import { hrmsRoleOf } from "./lib/hrmsRole";
 import { notify, notifyMany } from "./lib/hrNotify";
 import { inr, round } from "./lib/hrPay";
-import { isPeriodKey, loanHolds, loanRepaid, payPerson } from "./hrPayroll";
+import { isPeriodKey } from "./lib/hrDates";
+import { loanHolds, loanRepaid, markStale, payPerson } from "./hrPayroll";
 
 /**
  * Loans and salary advances. An employee asks for one, or a payroll person
@@ -66,6 +67,16 @@ async function decorate(ctx: Ctx, loan: Doc<"hrLoans">) {
     requestedByName: (await payPerson(ctx, loan.requestedBy)).employeeName,
     decidedByName: loan.decidedBy ? (await payPerson(ctx, loan.decidedBy)).employeeName : null,
   };
+}
+
+/**
+ * A loan starting, pausing, resuming or closing changes what generateRun takes
+ * for it: in every month from its first one, and in the person's last month
+ * whatever its state. Drafts for those months are generated again.
+ */
+async function markLoanStale(ctx: MutationCtx, loan: Doc<"hrLoans">) {
+  const lastMonth = (await ctx.db.get(loan.employeeId))?.exitDate?.slice(0, 7);
+  await markStale(ctx, (p) => p >= loan.startPeriod || p === lastMonth);
 }
 
 async function superAdmins(ctx: Ctx) {
@@ -141,6 +152,7 @@ export const decide = mutation({
 
     const status = args.approve ? ("active" as const) : ("rejected" as const);
     await ctx.db.patch(args.id, { status, decidedBy: viewer._id, decidedAt: Date.now(), note });
+    if (args.approve) await markLoanStale(ctx, loan);
     await logAudit(ctx, viewer, {
       action: `loan.${args.approve ? "approved" : "rejected"}`,
       entityTable: "hrLoans",
@@ -173,6 +185,7 @@ async function running(ctx: MutationCtx, id: Id<"hrLoans">, what: string) {
 
 async function setStatus(ctx: MutationCtx, viewer: Viewer, loan: Doc<"hrLoans">, status: "active" | "paused", summary: string) {
   await ctx.db.patch(loan._id, { status });
+  await markLoanStale(ctx, loan);
   await logAudit(ctx, viewer, {
     action: `loan.${status === "paused" ? "paused" : "resumed"}`,
     entityTable: "hrLoans",
@@ -184,7 +197,7 @@ async function setStatus(ctx: MutationCtx, viewer: Viewer, loan: Doc<"hrLoans">,
   });
 }
 
-/** Stop recovering for now. A draft run already generated keeps its deduction until it is generated again. */
+/** Stop recovering for now. A draft run already generated has to be generated again before it is approved. */
 export const pause = mutation({
   args: { id: v.id("hrLoans") },
   handler: async (ctx, args) => {
@@ -205,7 +218,9 @@ export const resume = mutation({
 
 /**
  * Close a loan by hand. `settlementAmount` is what the person paid back
- * outside payroll, from zero (the rest is written off) up to what is owed.
+ * outside payroll, from zero up to what is owed. Any payroll person closes
+ * one settled in full; for less, the rest is written off, and that is a
+ * super admin's to do. Never your own.
  */
 export const close = mutation({
   args: { id: v.id("hrLoans"), settlementAmount: v.number(), note: v.optional(v.string()) },
@@ -220,8 +235,12 @@ export const close = mutation({
       throw new Error(`The settlement must be between zero and the ${inr(outstanding)} still owed.`);
     }
     const settledAmount = round(args.settlementAmount);
+    if (settledAmount < outstanding && viewer.role !== "admin") {
+      throw new Error(`Only a super admin can close it for less than the ${inr(outstanding)} still owed.`);
+    }
     const note = args.note?.trim() || loan.note;
     await ctx.db.patch(loan._id, { status: "closed", settledAmount, closedAt: Date.now(), note });
+    await markLoanStale(ctx, loan);
     await logAudit(ctx, viewer, {
       action: "loan.closed",
       entityTable: "hrLoans",

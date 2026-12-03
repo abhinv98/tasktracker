@@ -12,6 +12,7 @@ import { Input } from "@/components/hrms/ui/input";
 import { Label } from "@/components/hrms/ui/label";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
+import { financialYearOf } from "@/convex/lib/hrPay";
 import { periodLabel, recentFinancialYears, thisPeriod } from "@/lib/hrms/payroll";
 
 export default function TaxesPage() {
@@ -32,9 +33,12 @@ function Taxes() {
   const [period, setPeriod] = useState(thisPeriod());
   // The Employees page links here with ?person= to open someone's working.
   const linked = useSearchParams().get("person") as Id<"employees"> | null;
-  const [personId, setPersonId] = useState<Id<"employees"> | "">(linked ?? "");
+  const [picked, setPersonId] = useState<Id<"employees"> | "">(linked ?? "");
   const [year, setYear] = useState(years[0]);
   const [regime, setRegime] = useState<"" | "old" | "new">("");
+  // The picker's own list: a bad or stale ?person= is no choice, and nothing is asked about it.
+  const people = useQuery(api.hrEmployees.options, access ? {} : "skip");
+  const personId = people?.some((p) => p._id === picked) ? picked : "";
 
   const statutory = useQuery(api.hrPayReports.statutory, access ? { periodKey: period } : "skip");
   const tds = useQuery(
@@ -57,8 +61,12 @@ function Taxes() {
           ["Rebate under 87A", tds.rebateApplied ? "Applied" : "Not applied"],
           ["Cess", tds.cess],
           ["Tax for the year", tds.annualTds],
-          ["Tax a month, spread evenly", tds.monthlyTds],
-          ["TDS a month on the salary now", tds.currentMonthlyTds],
+          ["Tax for the year divided by 12", tds.monthlyTds],
+          ["TDS set on the salary", tds.currentMonthlyTds],
+          // What the pay run will take, worked out its way (hrPayroll.declaredTds).
+          ...(tds.next && financialYearOf(tds.next.periodKey) === tds.financialYear
+            ? [[`TDS on the ${periodLabel(tds.next.periodKey)} payslip`, tds.next.tds]]
+            : []),
         ] as (string | number)[][],
       }
     : undefined;

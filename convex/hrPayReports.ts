@@ -2,7 +2,8 @@ import { v } from "convex/values";
 import { query, QueryCtx } from "./_generated/server";
 import { requirePayroll, staffLine } from "./lib/hrms";
 import { LABEL, monthlyGross, periodsOfFinancialYear, pick, round } from "./lib/hrPay";
-import { activeStructure, isDateKey, loanRepaid, payPerson, runFor, slipsOf } from "./hrPayroll";
+import { isDateKey } from "./lib/hrDates";
+import { activeStructure, loanRepaid, payPerson, runFor, slipsOf } from "./hrPayroll";
 
 /**
  * Payroll reports, for payroll people only. Each returns a header, plain rows

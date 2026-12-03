@@ -37,11 +37,11 @@ export default function PayrollEmployeesPage() {
   );
 }
 
-/** Everyone on staff with their salary, or the lack of one. A first salary is set here; a change is proposed for a super admin. */
+/** Everyone the pay run pays (never a partner) with their salary, or the lack of one. A first salary is set here; a change is proposed for a super admin. */
 function PayrollEmployees() {
   const access = usePayrollPage();
   const allowed = !!access;
-  const people = useQuery(api.hrEmployees.options, allowed ? {} : "skip");
+  const people = useQuery(api.hrPayroll.listPayable, allowed ? {} : "skip");
   const structures = useQuery(api.hrPayroll.listStructures, allowed ? {} : "skip");
   const pending = useQuery(api.hrSalaryRevisions.pending, allowed ? {} : "skip");
   const declarations = useQuery(
@@ -53,7 +53,7 @@ function PayrollEmployees() {
   const params = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
-  const personId = params.get("person") as Id<"employees"> | null;
+  const asked = params.get("person");
 
   // All four, so nobody flashes as "Not declared" or offers a change that is already waiting.
   if (!access || people === undefined || structures === undefined || pending === undefined || declarations === undefined) {
@@ -67,7 +67,9 @@ function PayrollEmployees() {
     .filter((p) => (filter === "all" ? true : filter === "with" ? salaryOf.has(p._id) : !salaryOf.has(p._id)))
     .filter((p) => !q.trim() || `${p.name} ${p.designation}`.toLowerCase().includes(q.trim().toLowerCase()));
   const open = (id: Id<"employees"> | null) => router.replace(id ? `${pathname}?person=${id}` : pathname, { scroll: false });
-  const selected = personId ? people.find((p) => p._id === personId) : undefined;
+  // Only someone on this list opens: a bad or stale ?person= opens nothing rather than asking the server about it.
+  const selected = people.find((p) => p._id === asked);
+  const personId = selected?._id ?? null;
   const withSalary = people.filter((p) => salaryOf.has(p._id)).length;
 
   return (
@@ -239,7 +241,7 @@ function PersonPay({
               <Fact label="PF (employee)">{formatMoney(structure.pfEmployee)}</Fact>
               <Fact label="PF (employer)">{formatMoney(structure.pfEmployer ?? structure.pfEmployee)}</Fact>
               <Fact label="Professional tax">{formatMoney(structure.professionalTax)}</Fact>
-              <Fact label="TDS a month">{formatMoney(structure.incomeTax)}</Fact>
+              <Fact label="TDS set on the salary">{formatMoney(structure.incomeTax)}</Fact>
             </dl>
           )}
           {structure !== undefined && employeeId !== access.employeeId && (
@@ -282,7 +284,8 @@ function PersonPay({
                     <StatusBadge status={r.status} />
                   </div>
                   <p className="mt-1 text-xs text-muted-foreground">
-                    {r.reason}. Proposed by {r.proposedByName}
+                    {/* On your own sheet the server sends no reason or proposer (hrSalaryRevisions.revisionsOf). */}
+                    {r.reason ? `${r.reason}. Proposed by ${r.proposedByName}` : "Approved"}
                     {r.decidedByName ? `, decided by ${r.decidedByName}` : ""}.
                     {r.arrears ? ` Arrears of ${formatMoney(r.arrears.amount)} in ${periodLabel(r.arrears.periodKey)}.` : ""}
                   </p>
@@ -344,6 +347,9 @@ function PersonPay({
             <dl className="grid grid-cols-2 gap-3 rounded-lg border p-3">
               <Fact label="Regime">{tax.regime === "old" ? "Old" : "New"}</Fact>
               <Fact label={`Estimated tax, ${tax.financialYear}`}>{formatMoney(tax.annualTds)}</Fact>
+              {tax.next && (
+                <Fact label={`TDS on the ${periodLabel(tax.next.periodKey)} payslip`}>{formatMoney(tax.next.tds)}</Fact>
+              )}
             </dl>
           )}
           <Link

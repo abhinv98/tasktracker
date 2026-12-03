@@ -2,7 +2,7 @@
 import { convexTest } from "convex-test";
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 import schema from "../convex/schema";
-import { api } from "../convex/_generated/api";
+import { api, internal } from "../convex/_generated/api";
 import type { Doc, Id } from "../convex/_generated/dataModel";
 import type { MutationCtx } from "../convex/_generated/server";
 import { LABEL, pick } from "../convex/lib/hrPay";
@@ -434,10 +434,10 @@ describe("pay days", () => {
     const future = await s.add("future", {}, { joiningDate: "2026-10-05" });
     const later = await s.add("later");
     await setSalary(s, joiner, FULL, "2026-09-16");
-    await setSalary(s, partner);
     await setSalary(s, future, FULL, "2026-10-05");
     await setSalary(s, later, FULL, "2026-10-01");
-    for (const p of [leaver, gone]) await insertRow(s, "hrSalaryStructures", { ...salary(p), active: true });
+    // Nobody can give a partner a salary now; one left on file from before is still never paid.
+    for (const p of [leaver, gone, partner]) await insertRow(s, "hrSalaryStructures", { ...salary(p), active: true });
 
     const runId = await generate(s, 9);
     const slips = await slipsOf(s, runId);
@@ -879,19 +879,23 @@ describe("bank sheet and reports", () => {
       periodKey: "2026-09",
       state: "paid",
       totals: { gross: run.totalGross, deductions: run.totalDeductions, net: run.totalNet, employerContributions: run.totalEmployer },
-      pending: { reimbursements: 1, proofs: 1, revisions: 1, loans: 1 },
+      // Revisions and loans are a super admin's to decide, so the accountant has none waiting.
+      pending: { reimbursements: 1, proofs: 1, revisions: 0, loans: 0 },
       nextPayDay: "2026-10-07",
     });
+    expect((await s.admin.query(api.hrPayroll.dashboard, {})).pending).toEqual({ reimbursements: 1, proofs: 1, revisions: 1, loans: 1 });
     expect(home.noStructure.map((p) => p.name)).toEqual(["accountant", "admin", "admin2", "hr", "manager", "other"]);
   });
 
   it("splits a CTC by a template or the built-in split", async () => {
     const s = await setup();
-    const { accountant, employee } = s;
+    const { accountant, employee, hr, admin } = s;
     const lean = { name: "Lean", basicPercent: 50, hraPercent: 40, conveyanceCap: 0 };
     await expect(employee.mutation(api.hrPayroll.createTemplate, lean)).rejects.toThrow(/Not authorized/);
-    await expect(accountant.mutation(api.hrPayroll.createTemplate, { ...lean, basicPercent: 150 })).rejects.toThrow(/between 0 and 100/);
-    const templateId = await accountant.mutation(api.hrPayroll.createTemplate, lean);
+    // Templates are settings: super admins and HR change them, the accountant uses them, as the screen says.
+    await expect(accountant.mutation(api.hrPayroll.createTemplate, lean)).rejects.toThrow(/Not authorized/);
+    await expect(hr.mutation(api.hrPayroll.createTemplate, { ...lean, basicPercent: 150 })).rejects.toThrow(/between 0 and 100/);
+    const templateId = await hr.mutation(api.hrPayroll.createTemplate, lean);
     expect(await accountant.query(api.hrPayroll.suggestBreakdown, { ctcAnnual: 600_000, templateId })).toMatchObject({
       basic: 25_000,
       hra: 10_000,
@@ -899,9 +903,11 @@ describe("bank sheet and reports", () => {
       specialAllowance: 15_000,
     });
     expect(await accountant.query(api.hrPayroll.suggestBreakdown, { ctcAnnual: 600_000 })).toMatchObject({ basic: 20_000, conveyance: 1_600 });
-    await accountant.mutation(api.hrPayroll.updateTemplate, { id: templateId, ...lean, name: "Leaner" });
+    await expect(accountant.mutation(api.hrPayroll.updateTemplate, { id: templateId, ...lean, name: "Mine" })).rejects.toThrow(/Not authorized/);
+    await admin.mutation(api.hrPayroll.updateTemplate, { id: templateId, ...lean, name: "Leaner" });
     expect((await accountant.query(api.hrPayroll.listTemplates, {})).map((x) => x.name)).toEqual(["Leaner"]);
-    await accountant.mutation(api.hrPayroll.archiveTemplate, { id: templateId });
+    await expect(accountant.mutation(api.hrPayroll.archiveTemplate, { id: templateId })).rejects.toThrow(/Not authorized/);
+    await hr.mutation(api.hrPayroll.archiveTemplate, { id: templateId });
     expect(await accountant.query(api.hrPayroll.listTemplates, {})).toEqual([]);
   });
 
@@ -917,5 +923,305 @@ describe("bank sheet and reports", () => {
     await expect(hr.mutation(api.hrPayroll.saveSettings, { proofOpensOn: "2026-10-01", proofClosesOn: "2026-09-01" })).rejects.toThrow(
       /close before it opens/,
     );
+  });
+});
+
+describe("a draft run out of date", () => {
+  const stale = async (s: Setup, runId: Id<"hrPayrollRuns">) => (await s.t.run((ctx) => ctx.db.get(runId)))!.stale === true;
+
+  /**
+   * Generates September, makes the change, and says whether that left the
+   * draft out of date; if it did, approving it is refused. Then generates it
+   * again, which clears it.
+   */
+  async function marks(s: Setup, change: () => Promise<unknown>) {
+    const runId = await generate(s, 9);
+    await change();
+    const out = await stale(s, runId);
+    if (out) await expect(approve(s, runId)).rejects.toThrow(/Generate it again/);
+    await generate(s, 9);
+    expect(await stale(s, runId)).toBe(false);
+    return out;
+  }
+
+  it("after a tax declaration for its year is verified or reopened", async () => {
+    const s = await setup();
+    const { ids, employee, accountant } = s;
+    await setSalary(s, ids.employee, HIGH);
+    for (const financialYear of ["2026-27", "2025-26"]) {
+      await employee.mutation(api.hrTaxDeclarations.save, { financialYear, regime: "new", sections: [{ code: "80C", declared: 10_000 }] });
+      await employee.mutation(api.hrTaxDeclarations.submit, { financialYear });
+    }
+    const id = async (financialYear: string) => (await accountant.query(api.hrTaxDeclarations.listForYear, { financialYear }))[0]._id;
+    const verify = async (financialYear: string) =>
+      accountant.mutation(api.hrTaxDeclarations.verify, { id: await id(financialYear), codes: ["80C"], verified: true });
+    // Last year's declaration has nothing to do with September 2026.
+    expect(await marks(s, () => verify("2025-26"))).toBe(false);
+    expect(await marks(s, () => verify("2026-27"))).toBe(true);
+    expect(pick((await slipOf(s, (await generate(s, 9)), ids.employee)).deductions, LABEL.tds)).not.toBe(5_000);
+    expect(await marks(s, async () => accountant.mutation(api.hrTaxDeclarations.reopen, { id: await id("2026-27") }))).toBe(true);
+    expect(pick((await slipOf(s, await generate(s, 9), ids.employee)).deductions, LABEL.tds)).toBe(5_000);
+  });
+
+  it("after HR fixes a day, a fix is approved or undone, the night marks absence or a check-out is short; never a locked run", async () => {
+    const s = await setup();
+    const { t, ids, hr, employee, manager } = s;
+    await setSalary(s, ids.employee);
+    const august = await generate(s, 8);
+    await approve(s, august);
+    const fix = (date: string) =>
+      hr.mutation(api.hrAttendance.upsertManual, { employeeId: ids.employee.employee, date, status: "absent" });
+
+    // August is locked, and a day in August is not September's.
+    expect(await marks(s, () => fix("2026-08-14"))).toBe(false);
+    expect(await stale(s, august)).toBe(false);
+    expect(await marks(s, () => fix("2026-09-14"))).toBe(true);
+    // Absent again costs the same: nothing to redo.
+    expect(await marks(s, () => fix("2026-09-14"))).toBe(false);
+
+    const requestId = await employee.mutation(api.hrRegularizations.request, {
+      date: "2026-09-14",
+      requestedCheckInAt: Date.parse("2026-09-14T04:00:00Z"),
+      requestedCheckOutAt: Date.parse("2026-09-14T13:00:00Z"),
+      reason: "Was in all day",
+    });
+    expect(await marks(s, () => manager.mutation(api.hrRegularizations.decide, { requestId, approve: true }))).toBe(true);
+    expect(await marks(s, () => manager.mutation(api.hrRegularizations.undoDecision, { requestId }))).toBe(true);
+
+    await hr.mutation(api.hrAttendance.setStartDate, { startsOn: "2026-09-01" });
+    expect(await marks(s, () => t.mutation(internal.hrJobs.autoMarkAbsent, { date: "2026-09-11" }))).toBe(true);
+
+    // A check-in on a day with no row costs nothing; checking out an hour later is a half day.
+    expect(await marks(s, () => employee.mutation(api.hrAttendance.checkIn, {}))).toBe(false);
+    expect(
+      await marks(s, async () => {
+        vi.advanceTimersByTime(60 * 60 * 1000);
+        await employee.mutation(api.hrAttendance.checkOut, {});
+      }),
+    ).toBe(true);
+    await approve(s, (await s.t.run((ctx) => ctx.db.query("hrPayrollRuns").collect())).find((r) => r.periodKey === "2026-09")!._id);
+  });
+
+  it("after leave over its months is approved, undone or cancelled", async () => {
+    const s = await setup();
+    const { ids, hr, employee } = s;
+    await setSalary(s, ids.employee);
+    await hr.mutation(api.hrLeaves.setAllocation, { employeeId: ids.employee.employee, leaveTypeId: ids.leaveType, year: 2026, allocated: 5 });
+    const apply = (date: string) =>
+      employee.mutation(api.hrLeaves.apply, { leaveTypeId: ids.leaveType, startDate: date, endDate: date, reason: "Personal" });
+    const requestId = await apply("2026-09-17");
+    expect(await marks(s, () => hr.mutation(api.hrLeaves.decide, { requestId, approve: true }))).toBe(true);
+    expect(await marks(s, () => hr.mutation(api.hrLeaves.undoDecision, { requestId }))).toBe(true);
+    await hr.mutation(api.hrLeaves.decide, { requestId, approve: true });
+    expect(await marks(s, () => employee.mutation(api.hrLeaves.cancel, { requestId }))).toBe(true);
+    const october = await apply("2026-10-06");
+    expect(await marks(s, () => hr.mutation(api.hrLeaves.decide, { requestId: october, approve: true }))).toBe(false);
+  });
+
+  it("after a loan it takes from is approved, paused, resumed or closed", async () => {
+    const s = await setup();
+    const { ids, hr, admin, accountant } = s;
+    await setSalary(s, ids.employee);
+    const setUp = (startPeriod: string) =>
+      accountant.mutation(api.hrLoans.create, { employeeId: ids.employee.employee, ...loanArgs(5_000, 1_000, startPeriod) });
+    // A loan from October leaves September alone.
+    const later = await setUp("2026-10");
+    expect(await marks(s, () => admin.mutation(api.hrLoans.decide, { id: later, approve: true }))).toBe(false);
+    const loan = await setUp("2026-09");
+    expect(await marks(s, () => admin.mutation(api.hrLoans.decide, { id: loan, approve: true }))).toBe(true);
+    expect(await marks(s, () => hr.mutation(api.hrLoans.pause, { id: loan }))).toBe(true);
+    expect(await marks(s, () => hr.mutation(api.hrLoans.resume, { id: loan }))).toBe(true);
+    expect(await marks(s, () => hr.mutation(api.hrLoans.close, { id: loan, settlementAmount: 5_000 }))).toBe(true);
+  });
+
+  it("after a payroll settings change that alters pay, not after one that does not", async () => {
+    const s = await setup();
+    const { ids, hr } = s;
+    await setSalary(s, ids.employee);
+    expect(await marks(s, () => hr.mutation(api.hrPayroll.saveSettings, { legalName: "Ecultify", payDay: 7 }))).toBe(false);
+    expect(await marks(s, () => hr.mutation(api.hrPayroll.saveSettings, { legalName: "Ecultify", payDay: 7, pfEnabled: false }))).toBe(true);
+    expect(await marks(s, () => hr.mutation(api.hrPayroll.saveSettings, { legalName: "Ecultify", payDay: 7, pfEnabled: false, payDaysBasis: "fixed30" }))).toBe(true);
+  });
+});
+
+describe("review fixes", () => {
+  it("verifies only a submitted declaration, and one with nothing claimed only when told to", async () => {
+    const s = await setup();
+    const { employee, accountant } = s;
+    await employee.mutation(api.hrTaxDeclarations.save, { financialYear: "2026-27", regime: "new", sections: [] });
+    const [draft] = await accountant.query(api.hrTaxDeclarations.listForYear, { financialYear: "2026-27" });
+    await expect(accountant.mutation(api.hrTaxDeclarations.verify, { id: draft._id, codes: [], verified: true })).rejects.toThrow(
+      /not submitted yet/,
+    );
+    await employee.mutation(api.hrTaxDeclarations.submit, { financialYear: "2026-27" });
+    const status = async () => (await employee.query(api.hrTaxDeclarations.mine, {})).declaration?.status;
+    await accountant.mutation(api.hrTaxDeclarations.verify, { id: draft._id, codes: [], verified: false });
+    expect(await status()).toBe("submitted");
+    await accountant.mutation(api.hrTaxDeclarations.verify, { id: draft._id, codes: [], verified: true });
+    expect(await status()).toBe("verified");
+    // And back: unverifying it leaves it submitted, and reopened it is a draft no one can verify.
+    await accountant.mutation(api.hrTaxDeclarations.verify, { id: draft._id, codes: [], verified: false });
+    expect(await status()).toBe("submitted");
+    await accountant.mutation(api.hrTaxDeclarations.reopen, { id: draft._id });
+    await expect(accountant.mutation(api.hrTaxDeclarations.verify, { id: draft._id, codes: [], verified: true })).rejects.toThrow(
+      /not submitted yet/,
+    );
+  });
+
+  it("lets any payroll person close a loan paid back in full, and only a super admin write the rest off", async () => {
+    const s = await setup();
+    const { ids, hr, admin, admin2, accountant } = s;
+    const full = await approvedLoan(s, ids.employee, loanArgs(5_000, 1_000));
+    const part = await approvedLoan(s, ids.peer, loanArgs(5_000, 1_000));
+    for (const who of [hr, accountant]) {
+      await expect(who.mutation(api.hrLoans.close, { id: part, settlementAmount: 2_000 })).rejects.toThrow(
+        /Only a super admin can close it for less than the ₹5,000 still owed/,
+      );
+    }
+    await accountant.mutation(api.hrLoans.close, { id: full, settlementAmount: 5_000 });
+    expect(await outstanding(s, full)).toMatchObject({ status: "closed", settledAmount: 5_000 });
+    await admin.mutation(api.hrLoans.close, { id: part, settlementAmount: 2_000 });
+    expect(await outstanding(s, part)).toMatchObject({ status: "closed", settledAmount: 2_000 });
+    // Nobody closes their own, a super admin neither.
+    const own = await admin.mutation(api.hrLoans.request, loanArgs(5_000, 1_000));
+    await admin2.mutation(api.hrLoans.decide, { id: own, approve: true });
+    await expect(admin.mutation(api.hrLoans.close, { id: own, settlementAmount: 0 })).rejects.toThrow(/cannot close your own loan/);
+  });
+
+  it("shows a person their approved salary changes without payroll's reason, note or who proposed it", async () => {
+    const s = await setup();
+    const { ids, hr, admin, employee } = s;
+    await setSalary(s, ids.employee);
+    const id = await hr.mutation(api.hrSalaryRevisions.propose, {
+      employeeId: ids.employee.employee,
+      ...HIGH,
+      effectiveFrom: "2026-10-01",
+      reason: "Retention risk",
+    });
+    await admin.mutation(api.hrSalaryRevisions.decide, { id, approve: true, note: "Board signed off" });
+    const mine = await employee.query(api.hrSalaryRevisions.mine, {});
+    expect(mine).toMatchObject([{ status: "approved", ctcAnnual: HIGH.ctcAnnual, effectiveFrom: "2026-10-01" }]);
+    for (const field of ["reason", "decisionNote", "proposedBy", "proposedByName"] as const) expect(mine[0][field]).toBeUndefined();
+    for (const said of ["Retention risk", "Board signed off", ids.hr.employee]) expect(JSON.stringify(mine)).not.toContain(said);
+    // Their own history reads the same; payroll still sees it all.
+    expect(await employee.query(api.hrSalaryRevisions.history, { employeeId: ids.employee.employee })).toEqual(mine);
+    expect((await hr.query(api.hrSalaryRevisions.history, { employeeId: ids.employee.employee }))[0]).toMatchObject({
+      reason: "Retention risk",
+      decisionNote: "Board signed off",
+      proposedByName: "hr",
+    });
+  });
+
+  it("shows when a run was last generated, keeping when it was first made", async () => {
+    const s = await setup();
+    await setSalary(s, s.ids.employee);
+    const runId = await generate(s, 9);
+    const read = () => s.t.run((ctx) => ctx.db.get(runId));
+    const first = (await read())!;
+    vi.advanceTimersByTime(60 * 60 * 1000);
+    await generate(s, 9);
+    const again = (await read())!;
+    expect(again.createdAt).toBe(Date.now());
+    expect(again.createdAt).toBeGreaterThan(first.createdAt);
+    expect(again._creationTime).toBe(first._creationTime);
+  });
+
+  it("gives the pay day of the first month not yet paid", async () => {
+    const s = await setup();
+    await setSalary(s, s.ids.employee);
+    await s.hr.mutation(api.hrPayroll.saveSettings, { payDay: 30 });
+    const next = async () => (await s.accountant.query(api.hrPayroll.dashboard, {})).nextPayDay;
+    expect(await next()).toBe("2026-09-30");
+    await lock(s, await generate(s, 9));
+    expect(await next()).toBe("2026-10-30");
+    vi.setSystemTime(new Date("2026-12-03T10:00:00Z"));
+    for (const month of [10, 11, 12]) await lock(s, await generate(s, month));
+    // December is paid on the 3rd: next is January's, not 30 December.
+    expect(await next()).toBe("2027-01-30");
+    // A month approved but not yet paid is still the next one, even once its day has passed.
+    vi.setSystemTime(new Date("2027-02-05T10:00:00Z"));
+    await lock(s, await generate(s, 1, 2027), false);
+    expect(await next()).toBe("2027-01-30");
+  });
+
+  it("reads a run or payslip id that is not one as not found", async () => {
+    const s = await setup();
+    const { ids, accountant, employee } = s;
+    await setSalary(s, ids.employee);
+    const runId = await generate(s, 9);
+    const slipId = (await slipOf(s, runId, ids.employee))._id;
+    for (const bad of ["nonsense", "", slipId]) expect(await accountant.query(api.hrPayroll.getRun, { runId: bad })).toBeNull();
+    for (const bad of ["nonsense", runId]) {
+      expect(await accountant.query(api.hrPayroll.payslip, { payslipId: bad })).toBeNull();
+      expect(await employee.query(api.hrPayroll.payslip, { payslipId: bad })).toBeNull();
+    }
+    expect((await accountant.query(api.hrPayroll.getRun, { runId }))?.run._id).toBe(runId);
+    expect((await accountant.query(api.hrPayroll.payslip, { payslipId: slipId }))?._id).toBe(slipId);
+  });
+
+  it("counts on the Approvals tabs only what the viewer may decide", async () => {
+    const s = await setup();
+    const { ids, hr, admin, admin2, accountant, employee } = s;
+    const pending = async (who: typeof hr) => (await who.query(api.hrPayroll.dashboard, {})).pending;
+    // HR's own claim and declaration are someone else's to decide.
+    await hr.mutation(api.hrReimbursements.create, claim);
+    await hr.mutation(api.hrTaxDeclarations.save, { financialYear: "2026-27", regime: "new", sections: [] });
+    await hr.mutation(api.hrTaxDeclarations.submit, { financialYear: "2026-27" });
+    expect(await pending(hr)).toEqual({ reimbursements: 0, proofs: 0, revisions: 0, loans: 0 });
+    expect(await hr.query(api.hrReimbursements.pending, {})).toEqual([]);
+    expect(await pending(accountant)).toEqual({ reimbursements: 1, proofs: 1, revisions: 0, loans: 0 });
+    // Revisions and loans wait for a super admin, and never on their own.
+    await setSalary(s, ids.employee);
+    await hr.mutation(api.hrSalaryRevisions.propose, { employeeId: ids.employee.employee, ...HIGH, effectiveFrom: "2026-10-01", reason: "Review" });
+    await employee.mutation(api.hrLoans.request, loanArgs(5_000, 1_000));
+    await admin.mutation(api.hrLoans.request, loanArgs(5_000, 1_000));
+    expect(await pending(hr)).toEqual({ reimbursements: 0, proofs: 0, revisions: 0, loans: 0 });
+    expect(await pending(admin)).toEqual({ reimbursements: 1, proofs: 1, revisions: 1, loans: 1 });
+    expect(await pending(admin2)).toEqual({ reimbursements: 1, proofs: 1, revisions: 1, loans: 2 });
+  });
+
+  it("says what the next payslip will take in TDS, the way the run works it out", async () => {
+    const s = await setup();
+    const { ids, employee, accountant } = s;
+    await setSalary(s, ids.employee, HIGH);
+    const next = async () => (await employee.query(api.hrTaxDeclarations.estimateTds, { employeeId: ids.employee.employee }))!.next;
+    const taken = async (month: number) => pick((await slipOf(s, await generate(s, month), ids.employee)).deductions, LABEL.tds);
+    // No verified declaration: the structure's figure.
+    expect(await next()).toEqual({ periodKey: "2026-09", tds: 5_000 });
+    await employee.mutation(api.hrTaxDeclarations.save, { financialYear: "2026-27", regime: "new", sections: [] });
+    await employee.mutation(api.hrTaxDeclarations.submit, { financialYear: "2026-27" });
+    const [declaration] = await accountant.query(api.hrTaxDeclarations.listForYear, { financialYear: "2026-27" });
+    await accountant.mutation(api.hrTaxDeclarations.verify, { id: declaration._id, codes: [], verified: true });
+    // Verified: the year's tax over the months left, not the year's tax over 12.
+    const estimate = (await employee.query(api.hrTaxDeclarations.estimateTds, { employeeId: ids.employee.employee }))!;
+    expect(estimate.next).toEqual({ periodKey: "2026-09", tds: 21_543 });
+    expect(estimate.monthlyTds).not.toBe(21_543);
+    expect(await taken(9)).toBe(21_543);
+    await lock(s, (await s.t.run((ctx) => ctx.db.query("hrPayrollRuns").first()))!._id);
+    // Once September is paid, October's counts what September took.
+    const october = await next();
+    expect(october?.periodKey).toBe("2026-10");
+    expect(await taken(10)).toBe(october?.tds);
+  });
+
+  it("leaves partners off the payroll's people and gives them no salary", async () => {
+    const s = await setup();
+    const { ids, admin, hr, accountant, employee } = s;
+    const partner = await s.add("partner", {}, { employmentType: "partner" });
+    const names = (await accountant.query(api.hrPayroll.listPayable, {})).map((p) => p.name);
+    expect(names).toContain("employee");
+    expect(names).not.toContain("partner");
+    expect(names).not.toContain("freelancer");
+    await expect(employee.query(api.hrPayroll.listPayable, {})).rejects.toThrow(/Not authorized/);
+    for (const who of [admin, hr]) {
+      await expect(who.mutation(api.hrPayroll.setStructure, salary(partner))).rejects.toThrow(/partner is not on the payroll/);
+    }
+    await expect(
+      hr.mutation(api.hrSalaryRevisions.propose, { employeeId: partner.employee, ...FULL, effectiveFrom: "2026-10-01", reason: "Review" }),
+    ).rejects.toThrow(/partner is not on the payroll/);
+    // The page's list and the dashboard's "no salary yet" are the same people.
+    await setSalary(s, ids.employee);
+    const noSalary = (await accountant.query(api.hrPayroll.dashboard, {})).noStructure.map((p) => p.name);
+    expect(noSalary).toEqual(names.filter((n) => n !== "employee"));
   });
 });

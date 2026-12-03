@@ -39,6 +39,7 @@ export function Adjustments({
   const [label, setLabel] = useState("");
   const [amount, setAmount] = useState("");
   const [busy, setBusy] = useState(false);
+  const [removing, setRemoving] = useState<string | null>(null);
   const locked = data?.locked === true;
 
   return (
@@ -85,7 +86,12 @@ export function Adjustments({
                     variant="ghost"
                     size="icon-sm"
                     aria-label={`Remove ${row.label} for ${row.employeeName}`}
-                    onClick={() => void perform(() => remove({ id: row._id }), "Adjustment removed.")}
+                    disabled={removing === row._id}
+                    onClick={async () => {
+                      setRemoving(row._id);
+                      await perform(() => remove({ id: row._id }), "Adjustment removed.");
+                      setRemoving(null);
+                    }}
                   >
                     <Trash2 className="size-4" />
                   </Button>

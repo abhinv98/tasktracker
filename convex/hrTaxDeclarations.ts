@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { mutation, query, QueryCtx } from "./_generated/server";
+import { mutation, query, MutationCtx, QueryCtx } from "./_generated/server";
 import { Doc } from "./_generated/dataModel";
 import {
   logAudit,
@@ -11,9 +11,9 @@ import {
   requireViewer,
 } from "./lib/hrms";
 import { notify, notifyMany } from "./lib/hrNotify";
-import { indiaDate } from "./lib/hrDates";
-import { SECTIONS, estimateTax, financialYearOf, inr } from "./lib/hrPay";
-import { activeStructure, payPerson } from "./hrPayroll";
+import { indiaDate, monthRange } from "./lib/hrDates";
+import { SECTIONS, estimateTax, financialYearOf, inr, paySettings, round, structureForPeriod } from "./lib/hrPay";
+import { activeStructure, declaredTds, markStale, openPeriod, payPerson } from "./hrPayroll";
 
 /**
  * Investment declarations for the financial year, brought across from the
@@ -204,6 +204,9 @@ export const submit = mutation({
 
 // ------------------------------------------------------------------ payroll
 
+/** A declaration becoming verified, or no longer verified, changes the TDS of every draft month in its year (declaredTds). */
+const markYearStale = (ctx: MutationCtx, financialYear: string) => markStale(ctx, (p) => financialYearOf(p) === financialYear);
+
 export const listForYear = query({
   args: {
     financialYear: v.string(),
@@ -248,11 +251,14 @@ export const verify = mutation({
     const declaration = await ctx.db.get(args.id);
     if (!declaration) throw new Error("Declaration not found.");
     refuseOwnPay(viewer, declaration.employeeId, "verify your own declaration");
+    if (declaration.status === "draft") throw new Error("This declaration is not submitted yet. It can be verified once the person submits it.");
     const codes = new Set(args.codes);
     const sections = declaration.sections.map((s) => (codes.has(s.code) ? { ...s, verified: args.verified } : s));
-    // A declaration with no sections (the new regime, nothing claimed) has nothing to check: verifying it is the whole job.
-    const allVerified = sections.every((s) => s.verified);
+    // A declaration with no sections (the new regime, nothing claimed) has nothing to check one by one:
+    // verifying it is the whole job, and anything else leaves it unverified.
+    const allVerified = sections.length > 0 ? sections.every((s) => s.verified) : args.verified;
     const status = allVerified ? "verified" : declaration.status === "verified" ? "submitted" : declaration.status;
+    if ((status === "verified") !== (declaration.status === "verified")) await markYearStale(ctx, declaration.financialYear);
     await ctx.db.patch(args.id, {
       sections,
       status,
@@ -287,6 +293,7 @@ export const reopen = mutation({
     const declaration = await ctx.db.get(args.id);
     if (!declaration) throw new Error("Declaration not found.");
     refuseOwnPay(viewer, declaration.employeeId, "reopen your own declaration");
+    if (declaration.status === "verified") await markYearStale(ctx, declaration.financialYear);
     await ctx.db.patch(args.id, {
       status: "draft",
       verifiedBy: undefined,
@@ -308,6 +315,10 @@ export const reopen = mutation({
 /**
  * A rough annual tax figure from the active salary structure and the
  * declaration (lib/hrPay estimateTax). An estimate, labelled as such on screen.
+ * `monthlyTds` is that year's figure over 12 and `currentMonthlyTds` the
+ * structure's; neither is always what a payslip takes. `next` is: the TDS the
+ * pay run would put on the next month's payslip (generateRun's own rule), or
+ * null when there is no salary for that month.
  */
 export const estimateTds = query({
   args: {
@@ -324,10 +335,23 @@ export const estimateTds = query({
     const structure = await activeStructure(ctx, args.employeeId);
     if (!structure) return null;
     const declaration = await declarationOf(ctx, args.employeeId, financialYear);
+
+    const periodKey = await openPeriod(ctx);
+    const paidOn = structureForPeriod(
+      await ctx.db
+        .query("hrSalaryStructures")
+        .withIndex("by_employee", (q) => q.eq("employeeId", args.employeeId))
+        .collect(),
+      monthRange(Number(periodKey.slice(0, 4)), Number(periodKey.slice(5, 7))).end,
+    );
+    const fromDeclaration =
+      paidOn &&
+      (await declaredTds(ctx, args.employeeId, paidOn, periodKey, paySettings((await readSettings(ctx))?.payroll).tdsFromDeclarations));
     return {
       financialYear,
       ...estimateTax(structure, declaration?.sections ?? [], args.regime ?? declaration?.regime ?? "new"),
       currentMonthlyTds: structure.incomeTax,
+      next: paidOn && { periodKey, tds: round(fromDeclaration ?? paidOn.incomeTax) },
       currency: structure.currency,
     };
   },

@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 import { mutation, query, MutationCtx, QueryCtx } from "./_generated/server";
-import { Id } from "./_generated/dataModel";
+import { Doc, Id } from "./_generated/dataModel";
 import {
   joiningDateOf,
   logAudit,
@@ -18,21 +18,21 @@ import {
   type Viewer,
 } from "./lib/hrms";
 import { notify } from "./lib/hrNotify";
-import { indiaDate, monthRange, parseDateKey, toDateKey, toPeriodKey } from "./lib/hrDates";
+import { indiaDate, isDateKey, isPeriodKey, monthRange, toPeriodKey } from "./lib/hrDates";
 import { paySettingsFields, salaryParts } from "./lib/hrValidators";
 import {
   BUILT_IN_SPLIT,
   LABEL,
+  PAY_DEFAULTS,
   breakdown,
   buildPayslip,
   estimateTax,
   financialYearOf,
   inr,
-  nextPayDay,
   nextPeriod,
+  payDayOf,
   payDays,
   paySettings,
-  periodsOfFinancialYear,
   pick,
   round,
   spreadTds,
@@ -50,13 +50,6 @@ import { resolveShift } from "./hrShifts";
  */
 
 type Ctx = QueryCtx | MutationCtx;
-
-export const isDateKey = (key: string) => {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return false;
-  const ms = parseDateKey(key).getTime();
-  return !Number.isNaN(ms) && toDateKey(ms) === key;
-};
-export const isPeriodKey = (key: string) => /^\d{4}-(0[1-9]|1[0-2])$/.test(key);
 
 /**
  * Who a pay row is about, for lists and exports. Read straight from the HR
@@ -83,14 +76,27 @@ export async function runFor(ctx: Ctx, periodKey: string) {
 }
 
 /**
- * A draft run is worked out from salaries and adjustments as they stood. When
- * one changes for a month a draft covers, the draft cannot be approved until
- * it is generated again, or the change would never be paid.
+ * A draft run is worked out from what stood when it was generated: salaries,
+ * adjustments, attendance, leave, loans, verified tax declarations and the
+ * payroll settings. When one of those changes for a month a draft covers, the
+ * draft cannot be approved until it is generated again, or the change would
+ * never be paid. Every function that changes one calls this for the months it
+ * touches; approved and paid runs are locked and left alone.
  */
-async function markStale(ctx: MutationCtx, covers: (periodKey: string) => boolean) {
+export async function markStale(ctx: MutationCtx, covers: (periodKey: string) => boolean) {
   for (const run of await ctx.db.query("hrPayrollRuns").collect()) {
     if (run.status === "draft" && !run.stale && covers(run.periodKey)) await ctx.db.patch(run._id, { stale: true });
   }
+}
+
+type DayRow = Pick<Doc<"hrAttendance">, "status" | "leaveRequestId"> | null | undefined;
+
+/** What one attendance row costs in generateRun: a day absent, half a day short (a half day from leave is the leave's). */
+const unpaidPart = (r: DayRow) => (r?.status === "absent" ? 1 : r?.status === "half_day" && !r.leaveRequestId ? 0.5 : 0);
+
+/** markStale for one day's attendance going from `before` to `after` (null when there is no row), when what it costs changed. */
+export async function markDayStale(ctx: MutationCtx, date: string, before: DayRow, after: DayRow) {
+  if (unpaidPart(before) !== unpaidPart(after)) await markStale(ctx, (p) => p === date.slice(0, 7));
 }
 
 /** Staff on the payroll today: not a partner, not someone who has left. */
@@ -117,6 +123,17 @@ export const structureFor = query({
       throw new Error("Only payroll people can view another employee's salary.");
     }
     return await activeStructure(ctx, args.employeeId);
+  },
+});
+
+/** Who the pay run pays (payableStaff), for the payroll Employees page: never a partner. */
+export const listPayable = query({
+  args: {},
+  handler: async (ctx) => {
+    await requirePayroll(ctx);
+    return (await payableStaff(ctx))
+      .map((e) => ({ _id: e._id, name: nameOf(e.user), designation: e.user.designation ?? "" }))
+      .sort((a, b) => a.name.localeCompare(b.name));
   },
 });
 
@@ -199,6 +216,8 @@ export const setStructure = mutation({
     refuseOwnPay(viewer, args.employeeId, "set your own salary");
     const employee = await staffOne(ctx, args.employeeId);
     if (!employee) throw new Error("Employee not found.");
+    // The pay run never pays a partner (generateRun, payableStaff), so nor is one given a salary.
+    if (employee.employmentType === "partner") throw new Error("A partner is not on the payroll, so has no salary here.");
     if (viewer.role !== "admin" && (await activeStructure(ctx, args.employeeId))) {
       throw new Error("A salary change needs a super admin's approval. Propose a revision instead.");
     }
@@ -217,6 +236,8 @@ export const suggestBreakdown = query({
 });
 
 // ---------------------------------------------------------------- templates
+// Every payroll person reads them; changing them is a settings change, so it
+// takes saveSettings' guard: super admins and HR, not the accountant.
 
 const templateFields = {
   name: v.string(),
@@ -245,7 +266,7 @@ export const listTemplates = query({
 export const createTemplate = mutation({
   args: templateFields,
   handler: async (ctx, args) => {
-    const viewer = await requirePayroll(ctx);
+    const viewer = await requireRole(ctx, "hr");
     const fields = cleanTemplate(args);
     const id = await ctx.db.insert("hrSalaryTemplates", { ...fields, active: true });
     await logAudit(ctx, viewer, {
@@ -262,7 +283,7 @@ export const createTemplate = mutation({
 export const updateTemplate = mutation({
   args: { id: v.id("hrSalaryTemplates"), ...templateFields },
   handler: async (ctx, { id, ...args }) => {
-    const viewer = await requirePayroll(ctx);
+    const viewer = await requireRole(ctx, "hr");
     const template = await ctx.db.get(id);
     if (!template) throw new Error("Template not found.");
     const fields = cleanTemplate(args);
@@ -281,7 +302,7 @@ export const updateTemplate = mutation({
 export const archiveTemplate = mutation({
   args: { id: v.id("hrSalaryTemplates") },
   handler: async (ctx, args) => {
-    const viewer = await requirePayroll(ctx);
+    const viewer = await requireRole(ctx, "hr");
     const template = await ctx.db.get(args.id);
     if (!template?.active) return;
     await ctx.db.patch(args.id, { active: false });
@@ -355,15 +376,46 @@ export async function slipsOf(ctx: Ctx, runId: Id<"hrPayrollRuns">) {
   return rows.sort((a, b) => a.slip.employeeName.localeCompare(b.slip.employeeName));
 }
 
+/** One run with its payslips. Takes the id as the page's URL has it: one that is not a run's reads as not found. */
 export const getRun = query({
-  args: { runId: v.id("hrPayrollRuns") },
+  args: { runId: v.string() },
   handler: async (ctx, args) => {
     await requirePayroll(ctx);
-    const run = await ctx.db.get(args.runId);
+    const runId = ctx.db.normalizeId("hrPayrollRuns", args.runId);
+    const run = runId && (await ctx.db.get(runId));
     if (!run) return null;
-    return { run, payslips: (await slipsOf(ctx, args.runId)).map((r) => r.slip) };
+    return { run, payslips: (await slipsOf(ctx, run._id)).map((r) => r.slip) };
   },
 });
+
+/**
+ * A month's TDS from a verified declaration: the year's estimate less what
+ * earlier months' payslips took, spread over the months left. Null when the
+ * structure's own amount applies (no verified declaration, or switched off).
+ */
+export async function declaredTds(
+  ctx: Ctx,
+  employeeId: Id<"employees">,
+  structure: SalaryParts,
+  periodKey: string,
+  tdsFromDeclarations: boolean,
+) {
+  if (!tdsFromDeclarations) return null;
+  const financialYear = financialYearOf(periodKey);
+  const declaration = await ctx.db
+    .query("hrTaxDeclarations")
+    .withIndex("by_employee_year", (q) => q.eq("employeeId", employeeId).eq("financialYear", financialYear))
+    .unique();
+  if (declaration?.status !== "verified") return null;
+  const earlier = (
+    await ctx.db
+      .query("hrPayslips")
+      .withIndex("by_employee", (q) => q.eq("employeeId", employeeId))
+      .collect()
+  ).filter((s) => s.periodKey < periodKey && financialYearOf(s.periodKey) === financialYear);
+  const already = earlier.reduce((s, slip) => s + pick(slip.deductions, LABEL.tds), 0);
+  return spreadTds(estimateTax(structure, declaration.sections, declaration.regime).annualTds, already, Number(periodKey.slice(5, 7)));
+}
 
 /**
  * Generates draft payslips for a month. Running a draft month again replaces
@@ -440,8 +492,6 @@ export const generateRun = mutation({
     const mandatory = holidays.filter((h) => !h.optional).map((h) => h.date);
     const optional = new Map(holidays.filter((h) => h.optional).map((h) => [h._id, h.date]));
     const holds = await loanHolds(ctx, runId);
-    const financialYear = financialYearOf(periodKey);
-    const earlierThisYear = new Set(periodsOfFinancialYear(financialYear).filter((p) => p < periodKey));
     const onStaff = new Set((await staffLine(ctx)).map((e) => e._id));
 
     let totalGross = 0;
@@ -502,25 +552,7 @@ export const generateRun = mutation({
         unpaidLeave: leave.map((r) => ({ start: r.startDate, end: r.endDate, half: r.halfDay !== undefined })),
       });
 
-      // TDS from a verified declaration: the year's estimate less what earlier
-      // months took, over the months left. Otherwise the structure's amount.
-      let tds: number | null = null;
-      if (settings.tdsFromDeclarations) {
-        const declaration = await ctx.db
-          .query("hrTaxDeclarations")
-          .withIndex("by_employee_year", (q) => q.eq("employeeId", employee._id).eq("financialYear", financialYear))
-          .unique();
-        if (declaration?.status === "verified") {
-          const earlier = (
-            await ctx.db
-              .query("hrPayslips")
-              .withIndex("by_employee", (q) => q.eq("employeeId", employee._id))
-              .collect()
-          ).filter((s) => earlierThisYear.has(s.periodKey));
-          const already = earlier.reduce((s, slip) => s + pick(slip.deductions, LABEL.tds), 0);
-          tds = spreadTds(estimateTax(structure, declaration.sections, declaration.regime).annualTds, already, args.month);
-        }
-      }
+      const tds = await declaredTds(ctx, employee._id, structure, periodKey, settings.tdsFromDeclarations);
 
       const leaving = employee.exitDate !== undefined && employee.exitDate <= end;
       const loans: Parameters<typeof buildPayslip<Id<"hrLoans">>>[0]["loans"] = [];
@@ -594,7 +626,8 @@ export const generateRun = mutation({
       totalNet: round(totalNet),
       totalEmployer: round(totalEmployer),
     };
-    await ctx.db.patch(runId, { ...totals, currency, status: "draft", stale: undefined, createdBy: viewer._id });
+    // createdAt is when it was last generated, shown as "Generated"; _creationTime keeps the first time.
+    await ctx.db.patch(runId, { ...totals, currency, status: "draft", stale: undefined, createdBy: viewer._id, createdAt: Date.now() });
     await logAudit(ctx, viewer, {
       action: "payroll.generated",
       entityTable: "hrPayrollRuns",
@@ -649,11 +682,9 @@ export const setRunStatus = mutation({
     ).filter((c) => c.paidInRunId === args.runId);
 
     if (args.status === "approved") {
-      if (run.stale) {
-        throw new Error("A salary or an adjustment changed after this run was generated. Generate it again before approving.");
-      }
       // The slips were worked out when the run was generated. If a claim or a
       // loan has changed since, they are stale: locking them would pay the wrong amount.
+      // Those two are checked first for the plainer message; markStale covers the rest.
       const { start, end } = monthRange(run.year, run.month);
       for (const slip of slips) {
         const claimed = round(linked.filter((c) => c.employeeId === slip.employeeId).reduce((s, c) => s + c.amount, 0));
@@ -669,6 +700,11 @@ export const setRunStatus = mutation({
             throw new Error("A loan changed after this run was generated. Generate it again before approving.");
           }
         }
+      }
+      if (run.stale) {
+        throw new Error(
+          "Something this run is worked out from changed after it was generated: a salary, an adjustment, attendance, leave, a loan, a tax declaration or the payroll settings. Generate it again before approving.",
+        );
       }
     }
 
@@ -745,11 +781,13 @@ export const myPayslips = query({
   },
 });
 
+/** One payslip. Takes the id as the page's URL has it: one that is not a payslip's reads as not found. */
 export const payslip = query({
-  args: { payslipId: v.id("hrPayslips") },
+  args: { payslipId: v.string() },
   handler: async (ctx, args) => {
     const viewer = await requireViewer(ctx);
-    const slip = await ctx.db.get(args.payslipId);
+    const payslipId = ctx.db.normalizeId("hrPayslips", args.payslipId);
+    const slip = payslipId && (await ctx.db.get(payslipId));
     if (!slip) return null;
     const run = await ctx.db.get(slip.runId);
     const own = slip.employeeId === viewer._id && run?.status === "paid";
@@ -1008,7 +1046,7 @@ export const exportRows = query({
 });
 
 /** The month payroll would run next: the open draft, else the month after the last locked one, never before this month. */
-async function openPeriod(ctx: Ctx) {
+export async function openPeriod(ctx: Ctx) {
   const latest = (await ctx.db.query("hrPayrollRuns").collect()).sort((a, b) => b.periodKey.localeCompare(a.periodKey))[0];
   const current = indiaDate().slice(0, 7);
   if (!latest || latest.status === "draft") return latest?.periodKey ?? current;
@@ -1064,6 +1102,9 @@ export const saveSettings = mutation({
     ) as typeof args;
     const before = (await readSettings(ctx))?.payroll;
     await writeSettings(ctx, { payroll: next });
+    // The statutory settings and the pay-day basis change every draft; the organisation, pay day and windows do not.
+    const keys = Object.keys(PAY_DEFAULTS) as (keyof typeof PAY_DEFAULTS)[];
+    if (keys.some((k) => paySettings(before)[k] !== paySettings(next)[k])) await markStale(ctx, () => true);
     await logAudit(ctx, viewer, {
       action: "payroll.settings",
       entityTable: "hrSettings",
@@ -1077,11 +1118,19 @@ export const saveSettings = mutation({
 
 // ---------------------------------------------------------------- dashboard
 
-/** The payroll home: this month's run, who has no salary yet, and what is waiting. */
+/** The first month whose pay has not gone out: the earliest run not paid, else the month after the last paid one, else this month. */
+async function firstUnpaidPeriod(ctx: Ctx) {
+  const runs = await ctx.db.query("hrPayrollRuns").collect();
+  const lastPaid = runs.filter((r) => r.status === "paid").map((r) => r.periodKey).sort().at(-1);
+  const unpaid = runs.filter((r) => r.status !== "paid").map((r) => r.periodKey);
+  return [lastPaid ? nextPeriod(lastPaid) : indiaDate().slice(0, 7), ...unpaid].sort()[0];
+}
+
+/** The payroll home: this month's run, who has no salary yet, and what is waiting for this viewer's decision. */
 export const dashboard = query({
   args: {},
   handler: async (ctx) => {
-    await requirePayroll(ctx);
+    const viewer = await requirePayroll(ctx);
     const today = indiaDate();
     const periodKey = today.slice(0, 7);
     const run = await runFor(ctx, periodKey);
@@ -1091,10 +1140,14 @@ export const dashboard = query({
     for (const e of await payableStaff(ctx)) {
       if (!(await activeStructure(ctx, e._id))) noStructure.push({ employeeId: e._id, name: nameOf(e.user) });
     }
+    // Only what this viewer may decide, so a count matches the queue: never their own, and
+    // revisions and loans only for a super admin (hrSalaryRevisions.decide, hrLoans.decide).
+    const theirs = <R extends { employeeId: Id<"employees"> }>(rows: R[]) => rows.filter((r) => r.employeeId !== viewer._id);
+    const superAdmin = viewer.role === "admin";
     const [claims, revisions, loans] = await Promise.all([
       ctx.db.query("hrReimbursements").withIndex("by_status", (q) => q.eq("status", "pending")).collect(),
-      ctx.db.query("hrSalaryRevisions").withIndex("by_status", (q) => q.eq("status", "pending")).collect(),
-      ctx.db.query("hrLoans").withIndex("by_status", (q) => q.eq("status", "pending")).collect(),
+      superAdmin ? ctx.db.query("hrSalaryRevisions").withIndex("by_status", (q) => q.eq("status", "pending")).collect() : [],
+      superAdmin ? ctx.db.query("hrLoans").withIndex("by_status", (q) => q.eq("status", "pending")).collect() : [],
     ]);
     const proofs = await ctx.db
       .query("hrTaxDeclarations")
@@ -1114,13 +1167,13 @@ export const dashboard = query({
       },
       noStructure: noStructure.sort((a, b) => a.name.localeCompare(b.name)),
       pending: {
-        reimbursements: claims.length,
-        proofs: proofs.length,
-        revisions: revisions.length,
-        loans: loans.length,
+        reimbursements: theirs(claims).length,
+        proofs: theirs(proofs).length,
+        revisions: theirs(revisions).length,
+        loans: theirs(loans).length,
       },
-      // Null until a pay day is set.
-      nextPayDay: s.payDay === undefined ? null : nextPayDay(today, s.payDay),
+      // The pay day of the first month not yet paid. Null until a pay day is set.
+      nextPayDay: s.payDay === undefined ? null : payDayOf(await firstUnpaidPeriod(ctx), s.payDay),
     };
   },
 });

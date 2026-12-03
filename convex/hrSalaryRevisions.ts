@@ -58,6 +58,7 @@ export const propose = mutation({
     refuseOwnPay(viewer, args.employeeId, "revise your own salary");
     const employee = await staffOne(ctx, args.employeeId);
     if (!employee) throw new Error("Employee not found.");
+    if (employee.employmentType === "partner") throw new Error("A partner is not on the payroll, so has no salary here.");
     checkSalary(args);
     const reason = args.reason.trim();
     if (reason.length < 3) throw new Error("Say why the salary is changing.");
@@ -247,7 +248,8 @@ export const pending = query({
 /**
  * One person's revisions. Payroll people see every one; the person themselves
  * sees the approved ones only, so a proposal that was turned down or is still
- * being weighed stays with payroll.
+ * being weighed stays with payroll, and without payroll's own words: the
+ * reason, the decision note and who proposed it.
  */
 async function revisionsOf(ctx: QueryCtx, employeeId: Doc<"hrSalaryRevisions">["employeeId"], everything: boolean) {
   const rows = await ctx.db
@@ -255,7 +257,11 @@ async function revisionsOf(ctx: QueryCtx, employeeId: Doc<"hrSalaryRevisions">["
     .withIndex("by_employee", (q) => q.eq("employeeId", employeeId))
     .collect();
   const shown = rows.filter((r) => everything || r.status === "approved");
-  return byNewest(await Promise.all(shown.map((r) => decorate(ctx, r))));
+  const decorated = byNewest(await Promise.all(shown.map((r) => decorate(ctx, r))));
+  // Undefined fields are not sent at all.
+  return decorated.map((r) =>
+    everything ? r : { ...r, reason: undefined, decisionNote: undefined, proposedBy: undefined, proposedByName: undefined },
+  );
 }
 
 export const history = query({

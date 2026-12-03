@@ -236,17 +236,13 @@ function Revisions({ access }: { access: PayAccess }) {
                   <>
                     {access.superAdmin && (
                       <>
-                        <Button
-                          size="sm"
-                          onClick={() =>
-                            void perform(
-                              () => decide({ id: r._id, approve: true }),
-                              "Approved. It applies from its date. Arrears for months already paid go on the next run.",
-                            )
-                          }
+                        <ActionButton
+                          variant="default"
+                          action={() => decide({ id: r._id, approve: true })}
+                          message="Approved. It applies from its date. Arrears for months already paid go on the next run."
                         >
                           Approve
-                        </Button>
+                        </ActionButton>
                         <Button size="sm" variant="outline" onClick={() => setRejecting(r)}>
                           Reject
                         </Button>

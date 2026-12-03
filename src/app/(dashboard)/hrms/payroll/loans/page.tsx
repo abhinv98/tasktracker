@@ -132,7 +132,7 @@ export default function LoansPage() {
           return await perform(() => decide({ id, approve: false, note }), "Rejected.");
         }}
       />
-      <CloseDialog loan={closing} onDone={() => setClosing(null)} />
+      <CloseDialog loan={closing} superAdmin={access.superAdmin} onDone={() => setClosing(null)} />
     </PayPage>
   );
 }
@@ -188,19 +188,24 @@ function LoanActions({
   );
 }
 
-/** Close a running loan by hand: what was paid back outside payroll, the rest written off. */
-function CloseDialog({ loan, onDone }: { loan: Loan | null; onDone: () => void }) {
+/**
+ * Close a running loan by hand: what was paid back outside payroll. Any
+ * payroll person closes one paid back in full; writing off the rest is a
+ * super admin's (hrLoans.close), so for anyone else the amount is all that is owed.
+ */
+function CloseDialog({ loan, superAdmin, onDone }: { loan: Loan | null; superAdmin: boolean; onDone: () => void }) {
   const close = useMutation(api.hrLoans.close);
-  const [amount, setAmount] = useState("");
+  const [typed, setTyped] = useState("");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
+  const amount = superAdmin ? typed : String(loan?.outstanding ?? "");
   return (
     <Dialog
       open={loan !== null}
       onOpenChange={(open) => {
         if (!open) {
           onDone();
-          setAmount("");
+          setTyped("");
           setNote("");
         }
       }}
@@ -210,7 +215,9 @@ function CloseDialog({ loan, onDone }: { loan: Loan | null; onDone: () => void }
           <DialogTitle>Close this {loan?.kind === "advance" ? "advance" : "loan"}</DialogTitle>
           <DialogDescription>
             {loan
-              ? `${loan.employeeName} still owes ${formatMoney(loan.outstanding)}. Enter what they paid back outside payroll. Anything less is written off.`
+              ? superAdmin
+                ? `${loan.employeeName} still owes ${formatMoney(loan.outstanding)}. Enter what they paid back outside payroll. Anything less is written off.`
+                : `${loan.employeeName} still owes ${formatMoney(loan.outstanding)}. Close it once they have paid all of it back outside payroll. Only a super admin can close it for less.`
               : ""}
           </DialogDescription>
         </DialogHeader>
@@ -227,7 +234,7 @@ function CloseDialog({ loan, onDone }: { loan: Loan | null; onDone: () => void }
             setBusy(false);
             if (ok) {
               onDone();
-              setAmount("");
+              setTyped("");
               setNote("");
             }
           }}
@@ -241,7 +248,8 @@ function CloseDialog({ loan, onDone }: { loan: Loan | null; onDone: () => void }
               max={loan?.outstanding}
               step="0.01"
               value={amount}
-              onChange={(e) => setAmount(e.target.value)}
+              onChange={(e) => setTyped(e.target.value)}
+              readOnly={!superAdmin}
               required
             />
           </div>

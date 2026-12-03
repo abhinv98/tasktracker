@@ -325,7 +325,6 @@ function OfficeForm({ row, close }: { row: Office | null; close: () => void }) {
 /** Who has a registered phone; Reset lets their next check-in register a new one. */
 export function PhonesPanel() {
   const phones = useQuery(api.hrAttendance.devices);
-  const me = useQuery(api.hrms.me);
   const reset = useMutation(api.hrAttendance.resetDevice);
   return (
     <Card>
@@ -335,7 +334,7 @@ export function PhonesPanel() {
           With one phone per person on, each person&apos;s first check-in
           registers their phone. Reset it when they change phones; their next
           check-in registers the new one. Your own is reset by another HR
-          person or a super admin.
+          person or a super admin, and a super admin&apos;s only by a super admin.
         </CardDescription>
       </CardHeader>
       <CardContent className="px-0">
@@ -362,7 +361,7 @@ export function PhonesPanel() {
                   <TableCell className="text-sm">{formatDateTime(p.registeredAt)}</TableCell>
                   <TableCell className="text-sm">{formatDateTime(p.lastUsedAt)}</TableCell>
                   <TableCell className="text-right">
-                    {(me?.role === "admin" || p.employeeId !== me?.employeeId) && (
+                    {p.canReset && (
                       <ActionButton
                         action={() => reset({ employeeId: p.employeeId })}
                         message={`${p.name}'s phone is reset.`}

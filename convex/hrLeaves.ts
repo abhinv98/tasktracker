@@ -23,6 +23,7 @@ import { eachDay, indiaDate, isWeekend } from "./lib/hrDates";
 import { isWorkingDayOn, resolveShift } from "./hrShifts";
 import { halfDayValidator } from "./lib/hrValidators";
 import { hrRecipients, notify, notifyMany } from "./lib/hrNotify";
+import { markStale } from "./hrPayroll";
 
 type Ctx = QueryCtx | MutationCtx;
 type HalfDay = "first_half" | "second_half";
@@ -348,6 +349,16 @@ function leaveNote(type: Doc<"hrLeaveTypes"> | null, halfDay?: HalfDay) {
     ? `${name} (${halfDay === "first_half" ? "first" : "second"} half)`
     : name;
 }
+
+/**
+ * Approved leave going on or off the calendar changes a draft run for the
+ * months it spans: unpaid leave is unpaid days, and leave over a day marked
+ * absent or short takes that cost away.
+ * ponytail: also marks a draft when paid leave changes nothing (future days),
+ * costing one needless regenerate; compare the days' rows if that bites.
+ */
+const markLeaveStale = (ctx: MutationCtx, request: Doc<"hrLeaveRequests">) =>
+  markStale(ctx, (p) => p >= request.startDate.slice(0, 7) && p <= request.endDate.slice(0, 7));
 
 /** Block out the calendar for an approved request. */
 async function markLeave(
@@ -940,6 +951,7 @@ export const decide = mutation({
         });
       }
       await markLeave(ctx, request, leaveType);
+      await markLeaveStale(ctx, request);
     }
 
     const span =
@@ -1037,6 +1049,7 @@ export const undoDecision = mutation({
         });
       }
       await unmarkLeave(ctx, request, leaveType);
+      await markLeaveStale(ctx, request);
     }
 
     const wasApproved = request.status === "approved";
@@ -1104,6 +1117,7 @@ export const cancel = mutation({
         });
       }
       await unmarkLeave(ctx, request, leaveType);
+      await markLeaveStale(ctx, request);
     }
 
     const wasApproved = request.status === "approved";
