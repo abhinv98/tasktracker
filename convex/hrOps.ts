@@ -17,6 +17,7 @@ import {
   TRACKERS,
   TRACKER_KEYS,
   cleanFields,
+  hrOrFounder,
   isTracker,
   type Field,
   type Fields,
@@ -50,8 +51,9 @@ function trackerFor(key: string, full: boolean): TrackerKey {
   return key;
 }
 
-/** A `ref` must point at a row of the right tracker, a `user` at a staff member. */
-async function checkLinks(ctx: MutationCtx, tracker: TrackerKey, fields: Fields) {
+/** A `ref` must point at a row of the right tracker, a `user` at a staff member: one newly picked for an
+ *  HR-and-founders field (Field.hrOrFounder), at one of them. `before` is the row as it was. */
+async function checkLinks(ctx: MutationCtx, tracker: TrackerKey, fields: Fields, before: Fields = {}) {
   for (const field of TRACKERS[tracker].fields as readonly Field[]) {
     const value = fields[field.key];
     if (typeof value !== "string") continue;
@@ -72,6 +74,9 @@ async function checkLinks(ctx: MutationCtx, tracker: TrackerKey, fields: Fields)
       const person = id && (await ctx.db.get(id));
       if (!person || person.role === "client" || person.isReviewer === true) {
         throw new Error(`${field.label}: pick a team member`);
+      }
+      if (field.hrOrFounder && value !== before[field.key] && !hrOrFounder(person)) {
+        throw new Error(`${field.label}: pick someone from HR or a founder`);
       }
     }
   }
@@ -162,7 +167,8 @@ export const all = query({
       .sort((a, b) => a.name.localeCompare(b.name));
     const people = (await ctx.db.query("users").collect())
       .filter((u) => u.role !== "client" && u.isReviewer !== true)
-      .map((u) => ({ _id: u._id, name: u.name ?? u.email ?? "Unnamed" }))
+      // Who an HR task can be given to, for HR and super admins (the only ones who see HR tasks).
+      .map((u) => ({ _id: u._id, name: u.name ?? u.email ?? "Unnamed", ...(full && hrOrFounder(u) ? { hrOrFounder: true } : {}) }))
       .sort((a, b) => a.name.localeCompare(b.name));
     return { full, pay: access.pay, me: access.userId, rows, people, jobs, pipelines, teams };
   },
@@ -186,7 +192,7 @@ export const save = mutation({
     // Amounts they do not see are not theirs to change, or to clear.
     const given = access.pay ? args.fields : withoutPay(tracker, args.fields);
     const fields = cleanFields(tracker, { ...existing?.fields, ...given });
-    await checkLinks(ctx, tracker, fields);
+    await checkLinks(ctx, tracker, fields, existing?.fields);
     if (seen && !inScope({ tracker, fields }, access, seen)) {
       throw new Error(
         tracker === "rounds"
@@ -702,6 +708,34 @@ export const calendarInterviews = query({
 });
 
 /**
+ * Whose calendar HR and super admins can pick on the Calendar: everyone who has a Planned or Completed
+ * interview to take, by name, but not the one asking (that is "My calendar"). Null for anyone else: they
+ * have no choice to make.
+ */
+export const calendarPeople = query({
+  args: {},
+  handler: async (ctx) => {
+    const access = await recruitAccess(ctx);
+    if (!access?.full) return null;
+    const rows = await ctx.db
+      .query("hrRecords")
+      .withIndex("by_tracker", (q) => q.eq("tracker", "interviews"))
+      .collect();
+    const ids = new Set(
+      rows
+        .filter((r) => ["Planned", "Completed"].includes(text(r.fields, "status")))
+        .map((r) => ctx.db.normalizeId("users", text(r.fields, "interviewer")))
+        .filter((id) => id !== null && id !== access.userId)
+    );
+    const people = await Promise.all([...ids].map((id) => ctx.db.get(id!)));
+    return people
+      .filter((u) => u !== null)
+      .map((u) => ({ _id: u._id, name: u.name ?? u.email ?? "Unnamed" }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  },
+});
+
+/**
  * One interview as its interviewer, or whoever may work on its candidate, sees it: who, for what, with whom,
  * their resume and the way in; experience and notice for whoever may work on the candidate; pay only for
  * someone who sees pay. Null for anyone else.
@@ -719,6 +753,8 @@ async function interviewDetail(ctx: QueryCtx, r: Doc<"hrRecords">, me: Id<"users
     ...(await interviewCard(ctx, r)),
     mine,
     interviewer: interviewerId ? ((await ctx.db.get(interviewerId))?.name ?? "") : "",
+    // For HR and super admins, whose Calendar can show one interviewer's interviews (calendarPeople).
+    ...(access?.full ? { interviewerId } : {}),
     // The way to the candidate's own page, for whoever has one.
     candidateId: theirs ? theirs._id : null,
     /** Their application, for whoever may work on them: feedback and a no show are given on it (feedbackOn, noShow). */

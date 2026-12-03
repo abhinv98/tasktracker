@@ -9,6 +9,7 @@ import { CALENDAR_SCOPE, calendarEvents, canWriteCalendar, googleToken } from ".
 import { canViewBrief, mayRecruitFor, myCandidate, recruitAccess, requireEchoUser, requireInternalUser } from "./lib/guards";
 import { mailProblem, stopsEverySend, textToHtml } from "./lib/mail";
 import { livePositions } from "./lib/pipelines";
+import { awaitsLink } from "./lib/slots";
 
 // Echo is the meeting note-taker (a Chrome extension plus its own server). The
 // task tracker owns the accounts: it signs a personal key for each person, the
@@ -800,6 +801,15 @@ export const saveCalendar = internalMutation({
       .collect();
     for (const row of old) await ctx.db.delete(row._id);
     await ctx.db.insert("echoCalendars", { userId, googleEmail, refreshTokenEnc, scope, connectedAt: Date.now() });
+    // Interviews HR scheduled with them before this had no calendar to go on, so no Meet link: they get theirs now.
+    if (!canWriteCalendar(scope)) return;
+    const interviews = await ctx.db.query("hrRecords").withIndex("by_tracker", (q) => q.eq("tracker", "interviews")).collect();
+    for (const row of interviews) {
+      if (!awaitsLink(row.fields, userId, Date.now())) continue;
+      // One the candidate booked keeps to its booking (booking.afterBooking).
+      if (await ctx.db.query("bookingInvites").withIndex("by_interview", (q) => q.eq("interviewId", row._id)).first()) continue;
+      await ctx.scheduler.runAfter(0, internal.hrOps.planInterview, { id: row._id });
+    }
   },
 });
 

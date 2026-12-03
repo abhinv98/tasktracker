@@ -19,7 +19,8 @@ export type HrData = {
   me: string;
   book: Book;
   byId: Map<string, Row>;
-  people: { _id: string; name: string }[];
+  /** `hrOrFounder`: an HR task can be given to them (Field.hrOrFounder). Only sent to HR and super admins. */
+  people: { _id: string; name: string; hrOrFounder?: boolean }[];
   personName: (id: string) => string;
   /** Website positions a row can be tied to (the caller's own, unless HR). */
   jobs: Job[];
@@ -51,7 +52,7 @@ type Loaded = {
   pay?: boolean;
   me: string;
   rows: Row[];
-  people: { _id: string; name: string }[];
+  people: HrData["people"];
   jobs: Job[];
   pipelines?: Pipeline[];
   teams?: Team[];
@@ -129,7 +130,9 @@ export const isMine = (row: Row, data: HrData) =>
 export function startingValues(tracker: TrackerKey, data: HrData, given: Record<string, string> = {}) {
   const draft: Record<string, string> = {};
   for (const f of fieldsOf(tracker)) {
-    const value = given[f.key] || (f.initial === "@me" ? data.me : f.initial === "@today" ? data.today : f.initial);
+    // On a field only HR and the founders can be given, "@me" is me only if I am one of them.
+    const me = !f.hrOrFounder || data.people.some((p) => p._id === data.me && p.hrOrFounder) ? data.me : "";
+    const value = given[f.key] || (f.initial === "@me" ? me : f.initial === "@today" ? data.today : f.initial);
     if (value) draft[f.key] = value;
   }
   return draft;
