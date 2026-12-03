@@ -19,6 +19,7 @@ import {
   WorkCard,
 } from "@/components/hrms/employees/profile-cards";
 import { StatusPicker } from "@/components/hrms/employees/status-picker";
+import { usePayAccess } from "@/components/hrms/payroll/access";
 import { ShiftPicker } from "@/components/hrms/settings/shift-settings";
 import { StatusBadge } from "@/components/hrms/status-badge";
 import { Toolbox } from "@/components/hrms/toolbox";
@@ -120,6 +121,9 @@ function Profile({
   const update = useMutation(api.hrEmployees.update);
   const [exitOpen, setExitOpen] = useState(false);
   const [reinstating, setReinstating] = useState(false);
+  // Payroll people go from someone's profile to their pay.
+  const pay = usePayAccess();
+  const showPay = !!pay?.payroll && !employee.isSelf && !employee.hasLeft;
 
   const isHr = atLeast(viewer.role, "hr");
   // HR and above, and the person, see the whole record.
@@ -227,11 +231,22 @@ function Profile({
           </div>
         </div>
 
-        {managesExit && !leaving && (
-          <Button variant="outline" onClick={() => setExitOpen(true)}>
-            Mark exit
-          </Button>
-        )}
+        <div className="flex flex-wrap gap-2">
+          {showPay && (
+            <Button
+              variant="outline"
+              nativeButton={false}
+              render={<Link href={`/hrms/payroll/employees?person=${id}`} />}
+            >
+              Pay
+            </Button>
+          )}
+          {managesExit && !leaving && (
+            <Button variant="outline" onClick={() => setExitOpen(true)}>
+              Mark exit
+            </Button>
+          )}
+        </div>
       </div>
 
       {leaving && employee.exitDate && (

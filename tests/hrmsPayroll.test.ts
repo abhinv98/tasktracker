@@ -561,6 +561,21 @@ describe("statutory lines and tax", () => {
     await hr.mutation(api.hrPayroll.saveSettings, { tdsFromDeclarations: false });
     expect(await tds(9)).toBe(5_000);
   });
+
+  it("verifies a declaration with nothing claimed, so its regime sets the TDS", async () => {
+    const s = await setup();
+    const { ids, employee, accountant } = s;
+    await setSalary(s, ids.employee, HIGH);
+    const tds = async (month: number) => pick((await slipOf(s, await generate(s, month), ids.employee)).deductions, LABEL.tds);
+    await employee.mutation(api.hrTaxDeclarations.save, { financialYear: "2026-27", regime: "new", sections: [] });
+    await employee.mutation(api.hrTaxDeclarations.submit, { financialYear: "2026-27" });
+    const [declaration] = await accountant.query(api.hrTaxDeclarations.listForYear, { financialYear: "2026-27" });
+    expect(declaration.sections).toEqual([]);
+    await accountant.mutation(api.hrTaxDeclarations.verify, { id: declaration._id, codes: [], verified: true });
+    expect((await employee.query(api.hrTaxDeclarations.mine, {})).declaration?.status).toBe("verified");
+    // New regime on 18L: 1,50,800 for the year over the 7 months September to March.
+    expect(await tds(9)).toBe(21_543);
+  });
 });
 
 describe("loans and advances", () => {

@@ -96,6 +96,15 @@ function NewRequestModal({ onClose }: { onClose: () => void }) {
           onChange={(e) => setCategory(e.target.value as HrCategory)}
           options={HR_CATEGORIES}
         />
+        {category === "reimbursement_comp_off" && hasHrms && (
+          <p className="-mt-2 text-[12px] text-[var(--text-secondary)]">
+            Claim an expense yourself under{" "}
+            <Link href="/hrms/expenses" className="font-medium text-[var(--accent-admin-text)] hover:underline">
+              My HR &gt; Expenses
+            </Link>
+            .
+          </p>
+        )}
         {category === "attendance_regularization" && hasHrms && (
           <p className="-mt-2 text-[12px] text-[var(--text-secondary)]">
             You can fix a day yourself under{" "}

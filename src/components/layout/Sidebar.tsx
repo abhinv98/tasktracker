@@ -48,6 +48,14 @@ import {
   UserX,
   Network,
   ListChecks,
+  Banknote,
+  Contact,
+  CalendarClock,
+  Stamp,
+  Landmark,
+  HandCoins,
+  SlidersHorizontal,
+  FileSpreadsheet,
   type LucideIcon,
 } from "lucide-react";
 import { Doc } from "@/convex/_generated/dataModel";
@@ -55,6 +63,7 @@ import { getDisplayRole } from "@/lib/roles";
 import { canAccessPettyCash } from "@/lib/pettyCash";
 import { RECRUIT_SECTIONS, inSection } from "@/lib/recruitNav";
 import { atLeast, hrmsRoleOf } from "@/convex/lib/hrmsRole";
+import { mayPayroll } from "@/lib/hrms/payroll";
 
 interface SidebarProps {
   user: Doc<"users">;
@@ -111,6 +120,16 @@ const ROUTE_ICONS: Record<string, LucideIcon> = {
   "/hrms/checklists": ListChecks,
   "/hrms/former": UserX,
   "/hrms/settings": Settings,
+  "/hrms/pay": Wallet,
+  "/hrms/expenses": Receipt,
+  "/hrms/payroll": Banknote,
+  "/hrms/payroll/employees": Contact,
+  "/hrms/payroll/runs": CalendarClock,
+  "/hrms/payroll/approvals": Stamp,
+  "/hrms/payroll/taxes": Landmark,
+  "/hrms/payroll/loans": HandCoins,
+  "/hrms/payroll/reports": FileSpreadsheet,
+  "/hrms/payroll/settings": SlidersHorizontal,
 };
 
 interface NavCategory {
@@ -131,6 +150,8 @@ interface NavCategory {
     hrmsFullOnly?: boolean;
     /** HR and above, or someone with a checklist of their own, of a report, or a step to do. */
     hrmsChecklistsOnly?: boolean;
+    /** Payroll people: super admins, HR and the accountant (lib/hrms/payroll mayPayroll). */
+    payrollOnly?: boolean;
     /** Is this the current place? For an item that stands for several pages (its tabs). */
     active?: (path: string) => boolean;
     /** Active on its own address only, not on the pages beneath it. */
@@ -314,8 +335,11 @@ const HRMS_NAV: NavCategory[] = [
     items: [
       { href: "/hrms/dashboard", label: "Dashboard" },
       { href: "/hrms/me", label: "My HR" },
+      // A payslip opened from My pay keeps My pay lit.
+      { href: "/hrms/pay", label: "My pay", active: (path) => path === "/hrms/pay" || path.startsWith("/hrms/payslips/") },
       { href: "/hrms/attendance", label: "Attendance" },
       { href: "/hrms/leave", label: "Leave" },
+      { href: "/hrms/expenses", label: "Expenses" },
       { href: "/hrms/announcements", label: "Announcements" },
       { href: "/hrms/people", label: "People" },
       { href: "/hrms/org", label: "Org chart" },
@@ -323,6 +347,19 @@ const HRMS_NAV: NavCategory[] = [
       { href: "/hrms/former", label: "Ex-employees", hrmsFullOnly: true },
       { href: "/hrms/reports", label: "Reports", hrmsFullOnly: true },
       { href: "/hrms/settings", label: "Settings", hrmsFullOnly: true },
+    ],
+  },
+  {
+    category: "Payroll",
+    items: [
+      { href: "/hrms/payroll", label: "Dashboard", payrollOnly: true, exact: true },
+      { href: "/hrms/payroll/employees", label: "Employees", payrollOnly: true },
+      { href: "/hrms/payroll/runs", label: "Pay Runs", payrollOnly: true },
+      { href: "/hrms/payroll/approvals", label: "Approvals", payrollOnly: true },
+      { href: "/hrms/payroll/taxes", label: "Taxes & Forms", payrollOnly: true },
+      { href: "/hrms/payroll/loans", label: "Loans", payrollOnly: true },
+      { href: "/hrms/payroll/reports", label: "Reports", payrollOnly: true },
+      { href: "/hrms/payroll/settings", label: "Settings", payrollOnly: true },
     ],
   },
 ];
@@ -361,6 +398,7 @@ export function Sidebar({ user, open, onClose }: SidebarProps) {
   const myChecklists = useQuery(api.hrChecklists.listOpen, askChecklists ? { includeDone: true } : "skip");
   const mySteps = useQuery(api.hrChecklists.myOpenItems, askChecklists ? {} : "skip");
   const hrmsChecklists = hrmsFull || !!myChecklists?.length || !!mySteps?.length;
+  const payroll = mayPayroll(user);
   // Oversight lives as a tab inside Work Log (no standalone nav item).
   const baseNav: NavCategory[] =
     inRecruitment && canRecruit
@@ -381,7 +419,8 @@ export function Sidebar({ user, open, onClose }: SidebarProps) {
           (!i.recruitFullOnly || recruitFull) &&
           (!i.hrmsOnly || !!hrmsRole) &&
           (!i.hrmsFullOnly || hrmsFull) &&
-          (!i.hrmsChecklistsOnly || hrmsChecklists)
+          (!i.hrmsChecklistsOnly || hrmsChecklists) &&
+          (!i.payrollOnly || payroll)
       ),
     }))
     .filter((cat) => cat.items.length > 0);

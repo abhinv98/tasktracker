@@ -57,6 +57,11 @@ const STATUS_TONE: Record<string, Tone> = {
   processing: "info",
   paid: "success",
 
+  // tax declarations and loans
+  submitted: "info",
+  verified: "success",
+  paused: "warning",
+
   // hiring: the pipeline reads as a progression rather than five unrelated
   // colours, resolving to success at the end.
   open: "success",

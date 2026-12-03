@@ -68,6 +68,17 @@ const PATH_TO_TITLE: Record<string, string> = {
   "/hrms/attendance": "Attendance",
   "/hrms/leave": "Leave",
   "/hrms/settings": "Settings",
+  "/hrms/pay": "My pay",
+  "/hrms/expenses": "Expenses",
+  "/hrms/payslips": "Payslip",
+  "/hrms/payroll": "Payroll",
+  "/hrms/payroll/employees": "Employees",
+  "/hrms/payroll/runs": "Pay Runs",
+  "/hrms/payroll/approvals": "Approvals",
+  "/hrms/payroll/taxes": "Taxes & Forms",
+  "/hrms/payroll/loans": "Loans",
+  "/hrms/payroll/reports": "Payroll reports",
+  "/hrms/payroll/settings": "Payroll settings",
 };
 
 function getPageTitle(pathname: string): string {

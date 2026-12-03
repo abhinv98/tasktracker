@@ -250,7 +250,8 @@ export const verify = mutation({
     refuseOwnPay(viewer, declaration.employeeId, "verify your own declaration");
     const codes = new Set(args.codes);
     const sections = declaration.sections.map((s) => (codes.has(s.code) ? { ...s, verified: args.verified } : s));
-    const allVerified = sections.length > 0 && sections.every((s) => s.verified);
+    // A declaration with no sections (the new regime, nothing claimed) has nothing to check: verifying it is the whole job.
+    const allVerified = sections.every((s) => s.verified);
     const status = allVerified ? "verified" : declaration.status === "verified" ? "submitted" : declaration.status;
     await ctx.db.patch(args.id, {
       sections,
