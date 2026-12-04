@@ -1,18 +1,15 @@
 "use client";
 
-import { useAuthActions } from "@convex-dev/auth/react";
 import { useQuery, useMutation } from "convex/react";
 import { usePathname } from "next/navigation";
 import { useState, useEffect, useRef } from "react";
 import { Bell, Menu, X, Search, Square } from "lucide-react";
 import { api } from "@/convex/_generated/api";
 import { Doc } from "@/convex/_generated/dataModel";
-import { Badge, TaskDetailModal, useToast } from "@/components/ui";
+import { TaskDetailModal, useToast } from "@/components/ui";
 import { formatMinutes } from "@/components/ui/TaskTimeSection";
-import { getDisplayRole } from "@/lib/roles";
 
 interface TopBarProps {
-  user: Doc<"users">;
   onMenuToggle: () => void;
   onSearchClick?: () => void;
 }
@@ -79,57 +76,15 @@ function getPageTitle(pathname: string): string {
   return best ? PATH_TO_TITLE[best] : "";
 }
 
-export function TopBar({ user, onMenuToggle, onSearchClick }: TopBarProps) {
-  const { signOut } = useAuthActions();
-  const pathname = usePathname();
+/** The bell and its list. `align` is the side of the bell the list opens from: left in the sidebar, right in the phone's bar. */
+export function NotificationsBell({ align = "right" }: { align?: "left" | "right" }) {
   const unreadCount = useQuery(api.notifications.getUnreadCount);
   const notificationsData = useQuery(api.notifications.getNotifications, { limit: 20 });
   const markAsRead = useMutation(api.notifications.markAsRead);
   const markAllAsRead = useMutation(api.notifications.markAllAsRead);
   const [showNotifs, setShowNotifs] = useState(false);
   const panelRef = useRef<HTMLDivElement>(null);
-  const role = user.role ?? "employee";
-  const { toast } = useToast();
-  const [openTaskId, setOpenTaskId] = useState<string | null>(null);
-
-  // New notifications of a POP_UP kind pop up once each. Whatever was already
-  // there when the page loaded is only remembered, never shown, and so is an
-  // older one that slides into the list later (when newer ones are deleted
-  // with their brief): only one made after the newest seen at load pops up.
-  // Both times come from the server, so the computer's clock does not matter.
-  const seenNotifs = useRef<{ ids: Set<string>; since: number } | null>(null);
-  useEffect(() => {
-    const list = notificationsData?.notifications;
-    if (!list) return;
-    if (!seenNotifs.current) {
-      seenNotifs.current = {
-        ids: new Set(list.map((n) => n._id)),
-        since: Math.max(0, ...list.map((n) => n.createdAt)),
-      };
-      return;
-    }
-    const seen = seenNotifs.current;
-    for (const n of list) {
-      if (seen.ids.has(n._id)) continue;
-      seen.ids.add(n._id);
-      const popUp = POP_UP[n.type];
-      if (n.read || !popUp || n.createdAt <= seen.since) continue;
-      const taskId = n.taskId;
-      toast(
-        "info",
-        clip(popUp(n)),
-        taskId
-          ? {
-              label: "Open task",
-              onClick: () => {
-                setOpenTaskId(taskId);
-                void markAsRead({ notificationId: n._id }).catch(() => {});
-              },
-            }
-          : undefined
-      );
-    }
-  }, [notificationsData, toast, markAsRead]);
+  const notifications = notificationsData?.notifications ?? [];
 
   // Close panel on outside click
   useEffect(() => {
@@ -144,11 +99,6 @@ export function TopBar({ user, onMenuToggle, onSearchClick }: TopBarProps) {
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, [showNotifs]);
 
-  const roleVariant =
-    role === "admin" ? "admin" : "employee";
-  const pageTitle = getPageTitle(pathname);
-  const notifications = notificationsData?.notifications ?? [];
-
   function formatTimeAgo(ts: number) {
     const diff = Date.now() - ts;
     const mins = Math.floor(diff / 60000);
@@ -161,36 +111,6 @@ export function TopBar({ user, onMenuToggle, onSearchClick }: TopBarProps) {
   }
 
   return (
-    <>
-    <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-2 px-4 sm:px-6 bg-white border-b border-[var(--border)]">
-      <div className="flex items-center gap-3 sm:gap-4 min-w-0">
-        <button
-          onClick={onMenuToggle}
-          aria-label="Open menu"
-          className="md:hidden -ml-1.5 inline-flex items-center justify-center h-control w-control rounded-control text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-        >
-          <Menu className="h-4 w-4" />
-        </button>
-        <span className="font-semibold text-[15px] text-[var(--text-primary)] truncate">
-          {pageTitle}
-        </span>
-        {onSearchClick && (
-          <button
-            onClick={onSearchClick}
-            className="hidden sm:flex items-center gap-2 h-control px-3 rounded-control text-[13px] font-medium border border-[var(--border)] bg-[var(--bg-primary)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors"
-          >
-            <Search className="h-3.5 w-3.5" />
-            <span>Search...</span>
-            <kbd className="ml-2 px-1.5 py-0.5 rounded-[5px] bg-white border border-[var(--border)] border-b-[2px] text-[11px] font-mono text-[var(--text-secondary)]">
-              ⌘K
-            </kbd>
-          </button>
-        )}
-      </div>
-
-      <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
-        <RunningTimerPill />
-        {/* Notifications */}
         <div className="relative" ref={panelRef}>
           <button
             onClick={() => setShowNotifs(!showNotifs)}
@@ -214,7 +134,7 @@ export function TopBar({ user, onMenuToggle, onSearchClick }: TopBarProps) {
           {showNotifs && (
             // Phones: pin to the viewport (the bell isn't at the right edge, so
             // anchoring to it pushed the panel off-screen).
-            <div className="fixed left-4 right-4 top-14 sm:absolute sm:left-auto sm:right-0 sm:top-full z-30 mt-2 sm:w-[24rem] bg-white rounded-lg border border-[var(--border)] shadow-lg overflow-hidden">
+            <div className={`fixed left-4 right-4 top-14 sm:absolute ${align === "left" ? "sm:left-0 sm:right-auto" : "sm:left-auto sm:right-0"} sm:top-full z-30 mt-2 sm:w-[24rem] bg-white rounded-lg border border-[var(--border)] shadow-lg overflow-hidden`}>
               <div className="flex items-center justify-between pl-4 pr-2 h-11 border-b border-[var(--border-subtle)]">
                 <span className="font-semibold text-[14px] text-[var(--text-primary)]">
                   Notifications
@@ -281,33 +201,99 @@ export function TopBar({ user, onMenuToggle, onSearchClick }: TopBarProps) {
             </div>
           )}
         </div>
+  );
+}
 
-        <div className="h-5 w-px bg-[var(--border)]" aria-hidden />
+/** Pop-ups for notifications that arrive while the app is open, and the task one of them opens. On the page once. */
+function NotificationPopUps() {
+  const notificationsData = useQuery(api.notifications.getNotifications, { limit: 20 });
+  const markAsRead = useMutation(api.notifications.markAsRead);
+  const { toast } = useToast();
+  const [openTaskId, setOpenTaskId] = useState<string | null>(null);
 
-        <span className="hidden sm:inline text-[13px] text-[var(--text-secondary)]">
-          {user.name ?? user.email ?? "User"}
-        </span>
+  // New notifications of a POP_UP kind pop up once each. Whatever was already
+  // there when the page loaded is only remembered, never shown, and so is an
+  // older one that slides into the list later (when newer ones are deleted
+  // with their brief): only one made after the newest seen at load pops up.
+  // Both times come from the server, so the computer's clock does not matter.
+  const seenNotifs = useRef<{ ids: Set<string>; since: number } | null>(null);
+  useEffect(() => {
+    const list = notificationsData?.notifications;
+    if (!list) return;
+    if (!seenNotifs.current) {
+      seenNotifs.current = {
+        ids: new Set(list.map((n) => n._id)),
+        since: Math.max(0, ...list.map((n) => n.createdAt)),
+      };
+      return;
+    }
+    const seen = seenNotifs.current;
+    for (const n of list) {
+      if (seen.ids.has(n._id)) continue;
+      seen.ids.add(n._id);
+      const popUp = POP_UP[n.type];
+      if (n.read || !popUp || n.createdAt <= seen.since) continue;
+      const taskId = n.taskId;
+      toast(
+        "info",
+        clip(popUp(n)),
+        taskId
+          ? {
+              label: "Open task",
+              onClick: () => {
+                setOpenTaskId(taskId);
+                void markAsRead({ notificationId: n._id }).catch(() => {});
+              },
+            }
+          : undefined
+      );
+    }
+  }, [notificationsData, toast, markAsRead]);
 
-        <span className="hidden sm:inline-flex">
-          <Badge variant={roleVariant}>{getDisplayRole(user)}</Badge>
-        </span>
+  return openTaskId ? <TaskDetailModal taskId={openTaskId} onClose={() => setOpenTaskId(null)} /> : null;
+}
 
-        <button
-          onClick={() => signOut()}
-          className="whitespace-nowrap h-control px-3 rounded-control text-[13px] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors duration-150"
+/**
+ * The bar across the top, on a phone only: the menu, the page's name, search and the bell. On a wider
+ * screen there is no bar: search, the bell and the account are in the sidebar.
+ */
+export function TopBar({ onMenuToggle, onSearchClick }: TopBarProps) {
+  const pathname = usePathname();
+  const pageTitle = getPageTitle(pathname);
+  return (
+    <>
+      <header className="md:hidden sticky top-0 z-20 flex h-14 items-center justify-between gap-2 px-4 bg-white border-b border-[var(--border)]">
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+          onClick={onMenuToggle}
+          aria-label="Open menu"
+          className="md:hidden -ml-1.5 inline-flex items-center justify-center h-control w-control rounded-control text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
         >
-          Sign out
+          <Menu className="h-4 w-4" />
         </button>
-      </div>
-    </header>
-    {/* Opened from a pop-up; outside the header so it sits above the page, not inside the header's layer. */}
-    {openTaskId && <TaskDetailModal taskId={openTaskId} onClose={() => setOpenTaskId(null)} />}
+          <span className="font-semibold text-[15px] text-[var(--text-primary)] truncate">{pageTitle}</span>
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <RunningTimerPill />
+          {onSearchClick && (
+            <button
+              onClick={onSearchClick}
+              aria-label="Search"
+              className="inline-flex items-center justify-center h-control w-control rounded-control text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <Search className="h-4 w-4" />
+            </button>
+          )}
+          <NotificationsBell />
+        </div>
+      </header>
+      <NotificationPopUps />
     </>
   );
 }
 
 /** A running timer is easy to forget; keep it visible from every page. */
-function RunningTimerPill() {
+export function RunningTimerPill() {
   const active = useQuery(api.timeTracking.getActiveTimer);
   const stopTimer = useMutation(api.timeTracking.stopTimer);
   const [now, setNow] = useState(() => Date.now());

@@ -693,7 +693,7 @@ export default function BriefPage() {
   const isAdmin = user?.role === "admin" && brief.manage;
 
   return (
-    <div className="flex flex-col h-[calc(100vh-3.5rem)]">
+    <div className="flex flex-col h-[calc(100vh-3.5rem)] md:h-screen">
       {/* Brief Header */}
       <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 sm:px-6 py-3 sm:py-4 border-b border-[var(--border)] bg-white">
         <div className="flex items-center gap-3 min-w-0 flex-1">

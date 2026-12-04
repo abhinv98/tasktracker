@@ -4,8 +4,10 @@ import { useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useQuery } from "convex/react";
+import { useAuthActions } from "@convex-dev/auth/react";
 import { api } from "@/convex/_generated/api";
 import {
+  Search,
   AudioLines,
   LayoutGrid,
   Briefcase,
@@ -47,11 +49,14 @@ import { Doc } from "@/convex/_generated/dataModel";
 import { getDisplayRole } from "@/lib/roles";
 import { canAccessPettyCash } from "@/lib/pettyCash";
 import { RECRUIT_SECTIONS, inSection } from "@/lib/recruitNav";
+import { NotificationsBell, RunningTimerPill } from "./TopBar";
 
 interface SidebarProps {
   user: Doc<"users">;
   open: boolean;
   onClose: () => void;
+  /** Opens the search (⌘K). */
+  onSearchClick: () => void;
 }
 
 const ROUTE_ICONS: Record<string, LucideIcon> = {
@@ -284,8 +289,9 @@ function getIconForRoute(href: string): LucideIcon {
   return ROUTE_ICONS[href] ?? LayoutGrid;
 }
 
-export function Sidebar({ user, open, onClose }: SidebarProps) {
+export function Sidebar({ user, open, onClose, onSearchClick }: SidebarProps) {
   const pathname = usePathname();
+  const { signOut } = useAuthActions();
   const role = user.role ?? "employee";
   const unreadDmCount = useQuery(api.dm.getUnreadTotal) ?? 0;
   const pendingDeliverableCount = useQuery(api.approvals.getPendingDeliverableCount) ?? 0;
@@ -345,23 +351,40 @@ export function Sidebar({ user, open, onClose }: SidebarProps) {
 
       <aside
         className={`
-          fixed left-0 top-0 z-40 flex h-full w-60 flex-col border-r border-[var(--border)] bg-white
+          fixed left-0 top-0 z-40 flex h-full w-60 flex-col border-r border-[var(--border)] bg-[var(--bg-primary)]
           transition-transform duration-200 ease-in-out
           ${open ? "translate-x-0" : "-translate-x-full"}
           md:translate-x-0
         `}
       >
-        {/* Logo */}
-        <div className="flex shrink-0 items-center justify-between h-14 border-b border-[var(--border)] px-5">
-          <div className="flex items-center flex-1 min-w-0">
+        {/* The logo, with the bell beside it: there is no bar across the top on a wide screen. */}
+        <div className="flex shrink-0 items-center justify-between h-14 pl-5 pr-2.5">
+          <Link href="/dashboard" onClick={onClose} className="flex items-center flex-1 min-w-0">
             <img src="/ecultify.png" alt="Ecultify" className="h-8 w-auto max-w-full object-contain" />
-          </div>
+          </Link>
+          <span className="hidden md:block">
+            <NotificationsBell align="left" />
+          </span>
           <button
             onClick={onClose}
+            aria-label="Close menu"
             className="md:hidden text-[var(--text-muted)] hover:text-[var(--text-primary)]"
           >
             <X className="h-5 w-5" />
           </button>
+        </div>
+
+        {/* Search, and a running timer, where the top bar had them. */}
+        <div className="hidden md:block shrink-0 space-y-2 px-2.5 pb-2">
+          <button
+            onClick={onSearchClick}
+            className="flex h-9 w-full items-center gap-2 rounded-control border border-[var(--border)] bg-white px-3 text-[13px] text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-admin)]"
+          >
+            <Search className="h-3.5 w-3.5 shrink-0" />
+            <span className="flex-1 text-left">Search</span>
+            <kbd className="rounded-[5px] border border-b-[2px] border-[var(--border)] bg-[var(--bg-primary)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">⌘K</kbd>
+          </button>
+          <RunningTimerPill />
         </div>
 
         {/* Nav with categories */}
@@ -422,8 +445,8 @@ export function Sidebar({ user, open, onClose }: SidebarProps) {
                             text-[13px] transition-colors duration-150
                             ${
                               isActive
-                                ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium"
-                                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                ? "bg-black/[0.07] text-[var(--text-primary)] font-medium"
+                                : "text-[var(--text-secondary)] hover:bg-black/[0.04] hover:text-[var(--text-primary)]"
                             }
                           `}
                         >
@@ -465,16 +488,18 @@ export function Sidebar({ user, open, onClose }: SidebarProps) {
           })}
         </nav>
 
-        {/* Footer */}
-        <div className="border-t border-[var(--border)]">
-          <div className="py-3 px-5">
-            <p className="text-[11px] text-[var(--text-muted)] truncate">
-              {user.name ?? user.email}
-            </p>
-            <p className="text-[11px] text-[var(--text-disabled)] capitalize">
-              {getDisplayRole(user)}
-            </p>
+        {/* Who is signed in, and the way out. */}
+        <div className="flex shrink-0 items-center gap-2 border-t border-[var(--border)] py-3 pl-5 pr-2.5">
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-[13px] font-medium text-[var(--text-primary)]">{user.name ?? user.email ?? "User"}</p>
+            <p className="text-[12px] capitalize text-[var(--text-muted)]">{getDisplayRole(user)}</p>
           </div>
+          <button
+            onClick={() => signOut()}
+            className="h-control shrink-0 whitespace-nowrap rounded-control px-2.5 text-[13px] font-medium text-[var(--text-muted)] transition-colors hover:bg-black/[0.05] hover:text-[var(--text-primary)]"
+          >
+            Sign out
+          </button>
         </div>
       </aside>
     </>

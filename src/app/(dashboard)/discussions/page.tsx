@@ -79,7 +79,7 @@ export default function DiscussionsPage() {
   if (!user) return null;
 
   return (
-    <div className="flex h-[calc(100vh-3.5rem)] bg-[var(--bg-primary)]">
+    <div className="flex h-[calc(100vh-3.5rem)] md:h-screen bg-[var(--bg-primary)]">
       {/* Left Panel - Brief List */}
       {/* Phones show one pane at a time: the list, or the open thread. */}
       <div className={`${selectedBriefId ? "hidden md:flex" : "flex"} w-full md:w-80 shrink-0 flex-col border-r border-[var(--border)] bg-white`}>
