@@ -289,7 +289,9 @@ export async function fileMeeting(
     const outsider =
       !!ownerEmail && !assignee && !PUBLIC_MAIL.has(domainOf(ownerEmail)) && !staffDomains.has(domainOf(ownerEmail));
     if (!assignee && a.ownerName && !outsider) {
-      const named = staffNamed(a.ownerName);
+      // Every word of the owner must be in their name: "Ecultify team" is not a person called "Ecultify".
+      const words = nameKey(a.ownerName).split(" ").length;
+      const named = staffNamed(a.ownerName).filter((u) => words <= nameKey(u.name!).split(" ").length);
       if (named.length === 1) assignee = named[0];
     }
     if (!assignee || answered.has(`${assignee._id}|${a.task}`)) continue;

@@ -208,6 +208,7 @@ const m12 = await meeting({
     { task: "Ship files", ownerName: "Rahul Gupta" },
     { task: "Send invoice", ownerName: "Rahul" },
     { task: "Fix the form", ownerName: "Ravi S" },
+    { task: "Hold a brainstorm", ownerName: "Meera team" },
   ],
 });
 await fileMeeting(ctx, m12);

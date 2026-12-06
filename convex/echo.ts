@@ -451,6 +451,23 @@ export const myActionItems = query({
   },
 });
 
+/**
+ * One-off, 6 Dec 2026: the test account named "Ecultify" was offered every item a meeting gave to
+ * "Ecultify team". Removes what is still on offer to it and renames it so no owner name finds it.
+ */
+export const clearOfferedItems = internalMutation({
+  args: { userId: v.id("users"), name: v.string() },
+  handler: async (ctx, { userId, name }) => {
+    const rows = await ctx.db
+      .query("echoActionItems")
+      .withIndex("by_assignee_status", (q) => q.eq("assigneeId", userId).eq("status", "suggested"))
+      .collect();
+    for (const row of rows) await ctx.db.delete(row._id);
+    await ctx.db.patch(userId, { name });
+    return { removed: rows.length };
+  },
+});
+
 /** Accepted (the dashboard then makes the task) or dismissed: either way it stops being offered. */
 export const resolveActionItem = mutation({
   args: {
