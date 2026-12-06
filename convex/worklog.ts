@@ -2,6 +2,7 @@ import { getAuthUserId } from "./lib/internalAuth";
 import { query } from "./_generated/server";
 import { v } from "convex/values";
 import { Doc, Id } from "./_generated/dataModel";
+import { openableTasks } from "./lib/openableTasks";
 
 export const getEmployeeWorkLog = query({
   args: { date: v.string() }, // "YYYY-MM-DD"
@@ -12,8 +13,8 @@ export const getEmployeeWorkLog = query({
     if (!user || user.role !== "admin") return null;
 
     const allUsers = await ctx.db.query("users").collect();
-    // Include ALL users (employees, admins, super admins) — not just employees
-    const employees = allUsers.filter((u) => u.name || u.email);
+    // Include ALL staff (employees, admins, super admins) — not just employees. Client logins are not staff.
+    const employees = allUsers.filter((u) => u.role !== "client" && (u.name || u.email));
 
     // IST calendar day; the Convex runtime is UTC.
     const dayStart = new Date(date + "T00:00:00+05:30").getTime();
@@ -47,9 +48,15 @@ export const getEmployeeWorkLog = query({
         .withIndex("by_completed", (q) => q.gte("completedAt", dayStart).lte("completedAt", dayEnd))
         .collect()
     );
+    // Work submitted that day: a submission writes no activity row of its own.
+    const daySubmissions = await ctx.db
+      .query("deliverables")
+      .withIndex("by_creation_time", (q) => q.gte("_creationTime", dayStart).lte("_creationTime", dayEnd))
+      .collect();
     const taskById = new Map<string, Doc<"tasks">>([...dueToday, ...doneToday].map((t) => [t._id, t]));
     const otherIds = new Set<Id<"tasks">>([
       ...allTimeEntries.map((te) => te.taskId),
+      ...daySubmissions.map((d) => d.taskId),
       ...dayActivity.flatMap((al) => (al.taskId ? [al.taskId] : [])),
     ]);
     for (const id of otherIds) {
@@ -57,6 +64,9 @@ export const getEmployeeWorkLog = query({
       const task = await ctx.db.get(id);
       if (task) taskById.set(id, task);
     }
+    // Only tasks from briefs the viewer may open; every list and count below goes through taskById.
+    const openable = new Set<string>((await openableTasks(ctx, user, [...taskById.values()])).map((t) => t._id));
+    for (const id of [...taskById.keys()]) if (!openable.has(id)) taskById.delete(id);
     const briefCache = new Map<string, Doc<"briefs"> | null>();
     const getBrief = async (id: Id<"briefs">) => {
       if (!briefCache.has(id)) briefCache.set(id, await ctx.db.get(id));
@@ -65,7 +75,7 @@ export const getEmployeeWorkLog = query({
 
     const employeeWorkLogs = await Promise.all(employees.map(async (emp) => {
       const taskIds = new Set<string>();
-      const own = (t: Doc<"tasks">) => t.assigneeId === emp._id;
+      const own = (t: Doc<"tasks">) => t.assigneeId === emp._id && taskById.has(t._id);
 
       // Tasks with deadline on this date
       const tasksWithDeadline = dueToday.filter(own);
@@ -83,6 +93,11 @@ export const getEmployeeWorkLog = query({
       for (const al of dayActivity) {
         const task = al.taskId ? taskById.get(al.taskId) : undefined;
         if (al.userId === emp._id && task && own(task)) taskIds.add(task._id);
+      }
+
+      // Tasks they submitted work on this date
+      for (const d of daySubmissions) {
+        if (d.submittedBy === emp._id && taskById.has(d.taskId)) taskIds.add(d.taskId);
       }
 
       // Tasks completed on this date
@@ -164,12 +179,14 @@ export const getTaskManifest = query({
     const activeBriefs = allBriefs.filter(
       (b) => !["archived", "completed", "on_hold"].includes(b.status)
     );
+    // Only tasks from briefs the viewer may open, for the lists and the totals alike.
+    const shownTasks = await openableTasks(ctx, user, allTasks);
 
-    // Include ALL users, not just employees
-    const employees = allUsers.filter((u) => u.name || u.email);
+    // Include ALL staff, not just employees. Client logins are not staff.
+    const employees = allUsers.filter((u) => u.role !== "client" && (u.name || u.email));
 
     return employees.map((emp) => {
-      const empTasks = allTasks.filter((t) => t.assigneeId === emp._id);
+      const empTasks = shownTasks.filter((t) => t.assigneeId === emp._id);
       const briefIds = [...new Set(empTasks.map((t) => t.briefId))];
       const empBriefs = briefIds
         .map((bid) => {
@@ -235,27 +252,33 @@ export const getTeamMemberTasks = query({
     );
     const activeBriefIds = new Set(activeBriefs.map((b) => b._id));
 
-    const activeTasks = allTasks.filter(
-      (t) => activeBriefIds.has(t.briefId) && t.status !== "done"
+    // Only tasks from briefs the caller may open (getTeamLoadView counts the same).
+    const activeTasks = await openableTasks(
+      ctx,
+      caller,
+      allTasks.filter((t) => activeBriefIds.has(t.briefId) && t.status !== "done")
     );
 
     // Tasks this member delegated to others that they must supervise:
-    // pending / in-progress / review, on a non-archived brief.
+    // pending / in-progress / review, in a live brief (not on hold, completed
+    // or archived), the same set the Team Load badge counts.
     const OPEN = new Set(["pending", "in-progress", "review"]);
     const delegated = await ctx.db
       .query("tasks")
       .withIndex("by_assigned_by", (q) => q.eq("assignedBy", targetUserId))
       .collect();
-    const archivedBriefIds = new Set(
-      allBriefs.filter((b) => b.status === "archived").map((b) => b._id)
-    );
-    const supervising = delegated
-      .filter(
-        (t) =>
-          t.assigneeId !== targetUserId &&
-          OPEN.has(t.status) &&
-          !archivedBriefIds.has(t.briefId)
+    const supervising = (
+      await openableTasks(
+        ctx,
+        caller,
+        delegated.filter(
+          (t) =>
+            t.assigneeId !== targetUserId &&
+            OPEN.has(t.status) &&
+            activeBriefIds.has(t.briefId)
+        )
       )
+    )
       .map((t) => {
         const brief = allBriefs.find((b) => b._id === t.briefId);
         const brand = brief?.brandId
@@ -349,15 +372,20 @@ export const getTeamLoadView = query({
     // Open work only: a finished task is not load, and the member panel
     // (getTeamMemberTasks) lists the same set, so the row and panel agree.
     // Read brief by brief: closed briefs hold most tasks and none of them count.
-    const activeTasks = (
-      await Promise.all(
-        activeBriefs.map((b) =>
-          ctx.db.query("tasks").withIndex("by_brief", (q) => q.eq("briefId", b._id)).collect()
+    // Only tasks from briefs the viewer may open, as the member panel lists them.
+    const activeTasks = await openableTasks(
+      ctx,
+      user,
+      (
+        await Promise.all(
+          activeBriefs.map((b) =>
+            ctx.db.query("tasks").withIndex("by_brief", (q) => q.eq("briefId", b._id)).collect()
+          )
         )
       )
-    )
-      .flat()
-      .filter((t) => t.status !== "done");
+        .flat()
+        .filter((t) => t.status !== "done")
+    );
 
     return teams.map((team) => {
       const memberLinks = userTeams.filter((ut) => ut.teamId === team._id);

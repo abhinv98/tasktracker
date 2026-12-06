@@ -58,7 +58,7 @@ export function Rounds({ data, job, team }: { data: HrData | undefined; job: { s
           key={r._id}
           href={`/recruitment/t/pipeline?view=board&reqId=${r._id}`}
           title={`${String(r.fields.role ?? "")}: ${String(r.fields.hiringStatus ?? "")}. Opens its candidates.`}
-          className="inline-flex h-6 items-center rounded-full border border-[var(--border)] bg-white px-2 text-[12px] font-medium tabular-nums text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          className="inline-flex h-7 items-center rounded-full border border-[var(--border)] bg-white px-2.5 text-[12px] font-medium tabular-nums text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >
           {r.code}
         </Link>
@@ -66,7 +66,7 @@ export function Rounds({ data, job, team }: { data: HrData | undefined; job: { s
       <button
         type="button"
         onClick={() => setAdding(true)}
-        className="inline-flex h-6 items-center gap-1 rounded-full border border-dashed border-[var(--border-strong)] bg-white px-2 text-[12px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        className="inline-flex h-7 items-center gap-1 rounded-full border border-dashed border-[var(--border-strong)] bg-white px-2.5 text-[12px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
       >
         <Plus size={12} aria-hidden /> Hiring round
       </button>

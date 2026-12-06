@@ -3,7 +3,7 @@
 import { useQuery } from "convex/react";
 import { useRouter } from "next/navigation";
 import { api } from "@/convex/_generated/api";
-import { Badge, Card, StatStrip, StatTile } from "@/components/ui";
+import { Badge, Card, SkeletonTiles, StatStrip, StatTile } from "@/components/ui";
 import { Users, Briefcase, Eye } from "lucide-react";
 import { taskStatusMeta } from "@/lib/status";
 
@@ -15,9 +15,7 @@ export default function WorkDataTab() {
   const overview = useQuery(api.brands.getBrandOverview);
 
   if (user === undefined || overview === undefined) {
-    return (
-      <p className="text-[13px] text-[var(--text-secondary)]">Loading...</p>
-    );
+    return <SkeletonTiles count={3} className="flex flex-col gap-4" what="work data" />;
   }
 
   if (!user || user.role !== "admin") {

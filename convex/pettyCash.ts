@@ -18,7 +18,7 @@ import { v } from "convex/values";
  * ponytail: duplicated predicate, collapse into a shared module if a third
  * caller appears.
  */
-function hasAccess(user: any): boolean {
+export function hasAccess(user: any): boolean {
   if (!user) return false;
   // Super admins and HR, nobody else.
   return user.isSuperAdmin === true || user.isHR === true;

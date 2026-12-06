@@ -59,7 +59,7 @@ export function AddApplicant({ position = "", onClose }: { /** The position the 
       size="lg"
       footer={
         <>
-          <Button variant="secondary" onClick={onClose}>
+          <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
           <Button type="submit" form="add-applicant" loading={saving}>

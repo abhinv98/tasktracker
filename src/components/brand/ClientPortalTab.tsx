@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useAction, useMutation, useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
-import { Badge, Button, ConfirmModal, useToast } from "@/components/ui";
+import { Badge, Button, ConfirmModal, DatePicker, Skeleton, SkeletonList, SkeletonRows, useToast } from "@/components/ui";
 import ClientJsrTab from "@/components/brand/ClientJsrTab";
 import {
   Ban,
@@ -94,8 +94,8 @@ export default function ClientPortalTab({ brandId, brand, canManageLinks }: Clie
 
   const portal = useQuery(api.clientPortal.getActivePortal, canManageLinks ? { brandId } : "skip");
   const clientUsers = useQuery(api.clientUsers.listClientUsers, canManageLinks ? { brandId } : "skip");
-  const activity = useQuery(api.clientPortal.listClientActivity, { brandId, limit: 30 });
-  const deckItems = useQuery(api.clientPortal.listDeckItems, { brandId });
+  const activity = useQuery(api.clientPortal.listClientActivity, canManageLinks ? { brandId, limit: 30 } : "skip");
+  const deckItems = useQuery(api.clientPortal.listDeckItems, canManageLinks ? { brandId } : "skip");
 
   const generatePortalLink = useMutation(api.clientPortal.generatePortalLink);
   const deactivatePortal = useMutation(api.clientPortal.deactivatePortal);
@@ -206,7 +206,14 @@ export default function ClientPortalTab({ brandId, brand, canManageLinks }: Clie
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+      {/* Client logins, the portal and its deck are for this brand's managers and super admins: nobody else sees them. */}
+      {!canManageLinks && (
+        <p className="lg:col-span-2 text-[13px] text-[var(--text-muted)]">
+          Only this brand&apos;s managers and super admins can see its client portal.
+        </p>
+      )}
       {/* ── LEFT COLUMN ── */}
+      {canManageLinks && (
       <div className="space-y-4 min-w-0">
         {/* Portal Link */}
         <div className="rounded-lg border border-[var(--border)] bg-white overflow-hidden">
@@ -217,7 +224,7 @@ export default function ClientPortalTab({ brandId, brand, canManageLinks }: Clie
             {!canManageLinks ? (
               <p className="text-[13px] text-[var(--text-muted)]">Only admins can manage the portal link.</p>
             ) : portal === undefined ? (
-              <p className="text-[13px] text-[var(--text-muted)]">Loading…</p>
+              <Skeleton className="h-control w-full rounded-md" />
             ) : portal === null ? (
               <div>
                 <p className="text-[13px] text-[var(--text-secondary)] mb-3">
@@ -289,7 +296,7 @@ export default function ClientPortalTab({ brandId, brand, canManageLinks }: Clie
           </div>
           <div className="divide-y divide-[var(--border-subtle)]">
             {clientUsers === undefined && canManageLinks ? (
-              <p className="px-4 py-3.5 text-[13px] text-[var(--text-muted)]">Loading…</p>
+              <SkeletonRows rows={2} what="client logins" />
             ) : !clientUsers || clientUsers.length === 0 ? (
               <p className="px-4 py-3.5 text-[13px] text-[var(--text-muted)]">
                 No client logins yet. Create one from Users & Teams → Clients so the client can sign in.
@@ -402,12 +409,12 @@ export default function ClientPortalTab({ brandId, brand, canManageLinks }: Clie
                   <label className="block text-[12px] font-medium text-[var(--text-muted)] mb-1.5">
                     Pin Content Calendar to a month (optional)
                   </label>
-                  <input
-                    type="month"
+                  <DatePicker
+                    month
                     value={calendarMonth}
-                    onChange={(e) => void updatePortalConfig({ brandId, calendarMonth: e.target.value }).catch(() => {})}
+                    onChange={(calendarMonth) => void updatePortalConfig({ brandId, calendarMonth }).catch(() => {})}
                     aria-label="Pin Content Calendar to a month"
-                    className={`${FIELD} w-full`}
+                    className="w-full"
                   />
                 </div>
 
@@ -481,8 +488,10 @@ export default function ClientPortalTab({ brandId, brand, canManageLinks }: Clie
           </div>
         </div>
       </div>
+      )}
 
       {/* ── RIGHT COLUMN ── */}
+      {canManageLinks && (
       <div className="space-y-4 min-w-0">
         {/* Client Deck manager */}
         <div className="rounded-lg border border-[var(--border)] bg-white overflow-hidden">
@@ -549,7 +558,7 @@ export default function ClientPortalTab({ brandId, brand, canManageLinks }: Clie
             )}
 
             {deckItems === undefined ? (
-              <p className="text-[13px] text-[var(--text-muted)]">Loading…</p>
+              <SkeletonList rows={2} what="the client deck" />
             ) : deckItems.length === 0 ? (
               <p className="text-[13px] text-[var(--text-muted)]">
                 Share decks, gantt charts and documents with the client, optionally requiring their approval.
@@ -765,7 +774,7 @@ export default function ClientPortalTab({ brandId, brand, canManageLinks }: Clie
           </div>
           <div className="p-4">
             {activity === undefined ? (
-              <p className="text-[13px] text-[var(--text-muted)]">Loading…</p>
+              <SkeletonList rows={3} what="client activity" />
             ) : activity.length === 0 ? (
               <p className="text-[13px] text-[var(--text-muted)]">
                 No portal activity yet. Logins, approvals and comments will show up here.
@@ -788,8 +797,10 @@ export default function ClientPortalTab({ brandId, brand, canManageLinks }: Clie
           </div>
         </div>
       </div>
+      )}
 
       {/* ── LEGACY SECTION (full width) ── */}
+      {canManageLinks && (
       <div className="lg:col-span-2">
         <button
           onClick={() => setShowLegacy(!showLegacy)}
@@ -801,6 +812,7 @@ export default function ClientPortalTab({ brandId, brand, canManageLinks }: Clie
         </button>
         {showLegacy && <ClientJsrTab brandId={brandId} brand={brand} canManageLinks={canManageLinks} />}
       </div>
+      )}
 
       {/* Confirm modals */}
       <ConfirmModal

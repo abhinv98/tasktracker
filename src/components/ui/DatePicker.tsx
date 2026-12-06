@@ -1,244 +1,386 @@
 "use client";
 
-import { useState, useRef, useEffect, useLayoutEffect } from "react";
-import { Calendar as CalendarIcon, ChevronLeft, ChevronRight } from "lucide-react";
+import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { Calendar as CalendarIcon, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
+import { useTopLayerTray } from "./Tray";
 
-const DAYS = ["S", "M", "T", "W", "T", "F", "S"];
+// A day travels as "YYYY-MM-DD" and is built and compared from its parts, never through new Date("YYYY-MM-DD"),
+// which reads it as midnight in London and gives the day before anywhere west of it.
+// Check: npx tsx scripts/pickers.check.ts
 
-function getStartOfDay(ts: number): number {
-  const d = new Date(ts);
-  d.setHours(0, 0, 0, 0);
-  return d.getTime();
+const pad = (n: number) => String(n).padStart(2, "0");
+
+/** The day y/m/d names (m from 1), rolled over into the next month or year as a calendar would. */
+function ymd(y: number, m: number, d: number) {
+  const t = new Date(y, m - 1, d);
+  return `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`;
+}
+const parts = (day: string) => day.split("-").map(Number);
+
+export function addDays(day: string, n: number) {
+  const [y, m, d] = parts(day);
+  return ymd(y, m, d + n);
 }
 
-function isSameDay(a: number, b: number): boolean {
-  return getStartOfDay(a) === getStartOfDay(b);
+/** n months on, or back: the 31st becomes a shorter month's last day rather than spilling into the next. */
+export function addMonths(day: string, n: number) {
+  const [y, m, d] = parts(day);
+  return ymd(y, m + n, Math.min(d, new Date(y, m + n, 0).getDate()));
 }
 
-function getDaysInMonth(year: number, month: number): Date[] {
-  const first = new Date(year, month, 1);
-  const last = new Date(year, month + 1, 0);
-  const startPad = first.getDay();
-  const days: Date[] = [];
-  // Previous month padding
-  for (let i = 0; i < startPad; i++) {
-    const d = new Date(year, month, -startPad + i + 1);
-    days.push(d);
-  }
-  for (let d = 1; d <= last.getDate(); d++) {
-    days.push(new Date(year, month, d));
-  }
-  const remaining = 42 - days.length;
-  for (let i = 1; i <= remaining; i++) {
-    days.push(new Date(year, month + 1, i));
-  }
-  return days;
+/** The six weeks shown for month m of year y, Monday first, as the Calendar and the Planner start the week. */
+export function monthDays(y: number, m: number) {
+  const lead = (new Date(y, m - 1, 1).getDay() + 6) % 7;
+  return Array.from({ length: 42 }, (_, i) => ymd(y, m, 1 - lead + i));
 }
 
-interface DatePickerProps {
-  value: number | undefined;
-  onChange: (value: number | undefined) => void;
+function todayYmd() {
+  const t = new Date();
+  return ymd(t.getFullYear(), t.getMonth() + 1, t.getDate());
+}
+
+/** The day a value names, "" for none: a timestamp's day where the browser is, or the "YYYY-MM-DD" given
+ *  ("YYYY-MM" names its 1st). */
+export function dayOf(value: string | number | undefined) {
+  if (typeof value === "number") {
+    const t = new Date(value);
+    return ymd(t.getFullYear(), t.getMonth() + 1, t.getDate());
+  }
+  const m = /^(\d{4})-(\d{2})(?:-(\d{2}))?/.exec(value ?? "");
+  return m ? `${m[1]}-${m[2]}-${m[3] ?? "01"}` : "";
+}
+
+function say(day: string, how: Intl.DateTimeFormatOptions) {
+  const [y, m, d] = parts(day);
+  return new Date(y, m - 1, d).toLocaleDateString("en-US", how);
+}
+
+const WEEK = [
+  ["Mo", "Monday"],
+  ["Tu", "Tuesday"],
+  ["We", "Wednesday"],
+  ["Th", "Thursday"],
+  ["Fr", "Friday"],
+  ["Sa", "Saturday"],
+  ["Su", "Sunday"],
+];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+// The panel is Tray's: 14px corners with its contents 8px in, so what sits in its corners takes 6px (rounded-sm).
+const ARROW =
+  "inline-flex h-control w-control shrink-0 items-center justify-center rounded-sm text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]";
+const CELL =
+  "relative flex items-center justify-center rounded-sm text-[13px] tabular-nums transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--accent-admin)]";
+const FOOT =
+  "h-7 rounded-sm px-2 text-[12px] font-medium transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50";
+
+type DatePickerProps<V extends string | number | undefined> = {
+  /** "YYYY-MM-DD", "" for none, as <input type="date"> gives; "YYYY-MM" with `month`. The older callers pass a
+   *  timestamp, undefined for none: a picked day then comes back as its last millisecond, 23:59:59.999. */
+  value: V;
+  onChange: (value: V) => void;
+  /** Pick a month, not a day, as <input type="month"> does. */
+  month?: boolean;
+  /** The first and the last day (or month) that can be picked, written as the value is. */
+  min?: string;
+  max?: string;
   placeholder?: string;
+  /** No Clear, and an empty field stops its form being sent. */
+  required?: boolean;
   disabled?: boolean;
+  /** Layout only (width, margin, flex): the field fills the box this makes. */
   className?: string;
+  /** 25px high with 12px text, for a row of small chips. */
+  size?: "sm";
   id?: string;
-}
+  title?: string;
+  "aria-label"?: string;
+};
 
-export function DatePicker({
+/** A string-or-undefined value would be taken for a timestamp, so it is refused where the field is written. */
+type OneKind<V> = [V] extends [string] ? unknown : [V] extends [number | undefined] ? unknown : { "value mixes a string with undefined: pass value ?? \"\"": never };
+
+/** A date field and its calendar, in the app's look. Arrow keys move by day and week, Page Up and Down by month
+ *  (with Shift, by year), Home and End to the week's ends, Enter picks, Escape closes. */
+export function DatePicker<V extends string | number | undefined>({
   value,
   onChange,
-  placeholder = "Set date",
+  month = false,
+  min,
+  max,
+  placeholder = month ? "Set month" : "Set date",
+  required,
   disabled,
   className = "",
+  size,
   id,
-}: DatePickerProps) {
+  title,
+  "aria-label": ariaLabel,
+}: DatePickerProps<V> & OneKind<V>) {
   const [open, setOpen] = useState(false);
-  // Fixed to the viewport, not absolute: inside a modal's scrolling body an
-  // absolute calendar was clipped and had to be scrolled to.
-  const [pos, setPos] = useState<React.CSSProperties>({});
-  const popRef = useRef<HTMLDivElement>(null);
-  const [viewDate, setViewDate] = useState(() => {
-    const base = value ? new Date(value) : new Date();
-    return new Date(base.getFullYear(), base.getMonth(), 1);
-  });
-  const ref = useRef<HTMLDivElement>(null);
+  const [months, setMonths] = useState(month); // the calendar shows a year's months, not a month's days
+  const [cursor, setCursor] = useState(""); // the day the keyboard is on; its month is the one shown
+  const [today, setToday] = useState("");
+  const wrap = useRef<HTMLDivElement>(null);
+  const field = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const focusCursor = useRef(false);
+  const panelId = useId();
+  useTopLayerTray(open, setOpen, wrap, panel);
 
-  useEffect(() => {
-    if (!open) return;
-    function handleClick(e: MouseEvent) {
-      if (ref.current && !ref.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    }
-    document.addEventListener("mousedown", handleClick);
-    return () => document.removeEventListener("mousedown", handleClick);
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    function place() {
-      if (!ref.current) return;
-      const rect = ref.current.getBoundingClientRect();
-      const width = 280;
-      const left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8));
-      const dropUp = window.innerHeight - rect.bottom < 380 && rect.top > 380;
-      // All four sides are set: a popover's own style puts it at inset 0.
-      setPos(
-        dropUp
-          ? { position: "fixed", left, right: "auto", top: "auto", bottom: window.innerHeight - rect.top + 4 }
-          : { position: "fixed", left, right: "auto", top: rect.bottom + 4, bottom: "auto" }
-      );
-    }
-    place();
-    // Follow the field if the page or a modal body scrolls under it.
-    window.addEventListener("scroll", place, true);
-    window.addEventListener("resize", place);
-    return () => {
-      window.removeEventListener("scroll", place, true);
-      window.removeEventListener("resize", place);
-    };
-  }, [open]);
-
-  // The calendar opens in the browser's top layer (a manual popover). An
-  // ancestor with a transform or translate (the brief page's sliding Create
-  // task panel has translate-x-0) makes position: fixed measure from that
-  // ancestor instead of the screen, which put the calendar off to the side
-  // where the panel's overflow-hidden parent cut it away. The top layer is
-  // always placed against the screen and never clipped, and the calendar
-  // stays where it is in the page, so click-outside and Tab order hold.
-  const isPopover = typeof HTMLElement !== "undefined" && "showPopover" in HTMLElement.prototype;
+  // The keyboard goes to the cursor's day when the calendar opens and when the arrow keys move it; not when a
+  // header button is pressed, or a second Enter there would pick a day.
   useLayoutEffect(() => {
-    const el = popRef.current;
-    if (el && isPopover && !el.matches(":popover-open")) el.showPopover();
-  }, [open, pos.position, isPopover]);
+    if (!open || !focusCursor.current) return;
+    focusCursor.current = false;
+    panel.current?.querySelector<HTMLElement>("[data-cursor]")?.focus();
+  });
 
-  const displayLabel = value
-    ? new Date(value).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })
-    : placeholder;
-  const today = getStartOfDay(Date.now());
-  const viewYear = viewDate.getFullYear();
-  const viewMonth = viewDate.getMonth();
-  const days = getDaysInMonth(viewYear, viewMonth);
+  const selected = dayOf(value);
+  const key = (day: string) => (month ? day.slice(0, 7) : day);
+  const outside = (day: string) => (!!min && key(day) < min) || (!!max && key(day) > max);
+  const monthOut = (first: string) => (!!min && key(addDays(addMonths(first, 1), -1)) < min) || (!!max && key(first) > max);
+  const [y, m] = open ? parts(cursor) : [0, 0];
+  const days = open ? monthDays(y, m) : [];
 
-  function goPrev() {
-    setViewDate(new Date(viewYear, viewMonth - 1, 1));
+  function show() {
+    const now = todayYmd();
+    const start = selected || now;
+    setToday(now);
+    setCursor(min && key(start) < min ? dayOf(min) : max && key(start) > max ? dayOf(max) : start);
+    setMonths(month);
+    focusCursor.current = true;
+    setOpen(true);
   }
-  function goNext() {
-    setViewDate(new Date(viewYear, viewMonth + 1, 1));
-  }
-  function selectDay(d: Date) {
-    const endOfDay = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59, 999);
-    onChange(endOfDay.getTime());
+
+  function hide() {
     setOpen(false);
+    field.current?.focus();
   }
-  function clear() {
-    onChange(undefined);
-    setOpen(false);
+
+  function emit(day: string) {
+    if (typeof value === "string") return onChange((month ? day.slice(0, 7) : day) as V);
+    const [yy, mm, dd] = parts(day);
+    onChange((day ? new Date(yy, mm - 1, dd, 23, 59, 59, 999).getTime() : undefined) as V);
   }
-  function setToday() {
-    onChange(today);
-    setOpen(false);
+
+  function choose(day: string) {
+    if (outside(day)) return;
+    emit(day);
+    hide();
   }
+
+  function pickMonth(day: string) {
+    const [yy, mm] = parts(day);
+    if (monthOut(ymd(yy, mm, 1))) return;
+    if (month) return choose(day);
+    setCursor(day);
+    setMonths(false);
+    focusCursor.current = true;
+  }
+
+  function onKeys(e: KeyboardEvent) {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      return months ? pickMonth(cursor) : choose(cursor);
+    }
+    const moves: Record<string, number> = months
+      ? { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -3, ArrowDown: 3, PageUp: -12, PageDown: 12 }
+      : { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
+    let next = "";
+    if (Object.hasOwn(moves, e.key)) next = months ? addMonths(cursor, moves[e.key]) : addDays(cursor, moves[e.key]);
+    else if (e.key === "PageUp" || e.key === "PageDown") next = addMonths(cursor, (e.key === "PageUp" ? -1 : 1) * (e.shiftKey ? 12 : 1));
+    else if (!months && (e.key === "Home" || e.key === "End")) {
+      const [yy, mm, dd] = parts(cursor);
+      const weekday = (new Date(yy, mm - 1, dd).getDay() + 6) % 7;
+      next = addDays(cursor, e.key === "Home" ? -weekday : 6 - weekday);
+    }
+    if (!next) return;
+    e.preventDefault();
+    focusCursor.current = true;
+    setCursor(next);
+  }
+
+  const sm = size === "sm";
+  const shown = selected ? say(selected, month ? { month: "long", year: "numeric" } : { month: "short", day: "numeric", year: "numeric" }) : "";
+  const dot = (on: boolean) => (
+    <span aria-hidden className={`absolute bottom-1 h-1 w-1 rounded-full ${on ? "bg-white" : "bg-[var(--accent-admin)]"}`} />
+  );
+  // Chosen: filled, in the accent's -strong form that carries white text. Today: a dot. Out of range: faded.
+  const look = (chosen: boolean, off: boolean, muted: boolean) =>
+    chosen
+      ? "cursor-pointer bg-[var(--accent-admin-strong)] font-semibold text-white"
+      : off
+        ? "cursor-not-allowed text-[var(--text-disabled)]"
+        : `cursor-pointer hover:bg-[var(--bg-primary)] ${muted ? "text-[var(--text-muted)]" : ""}`;
 
   return (
-    <div ref={ref} className={`relative ${className}`}>
+    <div
+      ref={wrap}
+      className={`relative ${className}`}
+      onBlur={(e) => {
+        // Tabbing away closes it.
+        if (open && e.relatedTarget && !wrap.current?.contains(e.relatedTarget)) setOpen(false);
+      }}
+    >
       <button
+        ref={field}
         type="button"
         id={id}
+        title={title}
+        role="combobox"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-controls={panelId}
+        aria-label={ariaLabel}
+        aria-required={required || undefined}
         disabled={disabled}
-        onClick={() => !disabled && setOpen(!open)}
-        className="flex items-center gap-2 w-full min-w-[140px] bg-[var(--bg-input)] border border-[var(--border)] rounded-control text-[var(--text-primary)] h-control px-2.5 text-[13px] font-medium focus:outline-none focus:ring-2 focus:ring-[var(--accent-admin)] focus:ring-offset-1 hover:bg-[var(--bg-hover)] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+        onClick={() => (open ? setOpen(false) : show())}
+        onKeyDown={(e) => {
+          if (!open && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+            e.preventDefault();
+            show();
+          }
+        }}
+        className={`flex w-full items-center whitespace-nowrap rounded-control border bg-[var(--bg-input)] text-left transition-colors focus:outline-none focus:ring-2 focus:ring-[var(--accent-admin)] focus:ring-offset-1 focus:ring-offset-white focus:border-transparent disabled:cursor-not-allowed disabled:opacity-50 ${
+          open ? "border-transparent ring-2 ring-[var(--accent-admin)] ring-offset-1 ring-offset-white" : "border-[var(--border)] hover:border-[var(--border-strong)]"
+        } ${sm ? "h-7 gap-1.5 px-2 text-[12px]" : "h-control min-w-[140px] gap-2 px-2.5 text-[13px]"}`}
       >
-        <CalendarIcon className="h-4 w-4 text-[var(--text-muted)] shrink-0" />
-        <span className="truncate">{displayLabel}</span>
+        <CalendarIcon className={`${sm ? "h-3.5 w-3.5" : "h-4 w-4"} shrink-0 text-[var(--text-muted)]`} aria-hidden />
+        <span className={`truncate ${shown ? "text-[var(--text-primary)]" : "text-[var(--text-disabled)]"}`}>{shown || placeholder}</span>
       </button>
 
-      {open && pos.position && (
+      {required && !selected && (
+        // An empty required field stops its form being sent, as a native one does.
+        <input tabIndex={-1} aria-hidden required value="" onChange={() => {}} className="sr-only" />
+      )}
+
+      {open && (
         <div
-          ref={popRef}
-          popover={isPopover ? "manual" : undefined}
-          style={pos}
-          className="z-50 m-0 p-0 w-[280px] bg-white rounded-xl border border-[var(--border)] shadow-lg overflow-hidden"
+          ref={panel}
+          id={panelId}
+          role="dialog"
+          aria-label={month ? "Choose a month" : "Choose a date"}
+          popover="manual"
+          tabIndex={-1}
+          onKeyDown={(e) => {
+            if (e.key !== "Escape") return;
+            e.preventDefault(); // a modal round it stays open
+            e.stopPropagation();
+            hide();
+          }}
+          // Inside a <label>, a click on the calendar's blank parts would count as a click on the field and close it.
+          onClick={(e) => e.preventDefault()}
+          className="animate-scaleIn fixed inset-auto z-50 m-0 rounded-xl border border-[var(--border)] bg-white p-2 text-[var(--text-primary)] shadow-lg focus:outline-none"
         >
-          {/* Header */}
-          <div className="flex items-center justify-between px-3 py-2 border-b border-[var(--border)]">
-            <span className="font-semibold text-[15px] text-[var(--text-primary)]">
-              {viewDate.toLocaleDateString("en-US", { month: "long", year: "numeric" })}
-            </span>
-            <div className="flex items-center gap-0.5">
+          <div className="mb-1 flex items-center gap-0.5">
+            {month ? (
+              <span className="flex h-control flex-1 items-center px-2 text-[13px] font-semibold">{y}</span>
+            ) : (
               <button
                 type="button"
-                onClick={goPrev}
-                className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-                aria-label="Previous month"
+                onClick={() => setMonths(!months)}
+                aria-label={months ? `${y}, back to the days` : `${say(cursor, { month: "long", year: "numeric" })}, pick another month`}
+                className="flex h-control flex-1 items-center gap-1 rounded-sm px-2 text-[13px] font-semibold transition-colors hover:bg-[var(--bg-hover)]"
               >
-                <ChevronLeft className="h-4 w-4" />
+                {months ? y : say(cursor, { month: "long", year: "numeric" })}
+                <ChevronDown className={`h-3.5 w-3.5 text-[var(--text-muted)] transition-transform ${months ? "rotate-180" : ""}`} aria-hidden />
               </button>
-              <button
-                type="button"
-                onClick={goNext}
-                className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-                aria-label="Next month"
-              >
-                <ChevronRight className="h-4 w-4" />
-              </button>
-            </div>
-          </div>
-
-          {/* Day names */}
-          <div className="grid grid-cols-7 px-2 pt-2">
-            {DAYS.map((day, i) => (
-              <div
-                key={i}
-                className="h-8 flex items-center justify-center text-[11px] font-medium text-[var(--text-muted)]"
-              >
-                {day}
-              </div>
-            ))}
-          </div>
-
-          {/* Days grid */}
-          <div className="grid grid-cols-7 gap-0.5 px-2 pb-2">
-            {days.map((d, i) => {
-              const ts = d.getTime();
-              const isCurrentMonth = d.getMonth() === viewMonth;
-              const selected = value !== undefined && isSameDay(ts, value);
-              const isToday = isSameDay(ts, today);
-
-              return (
-                <button
-                  key={i}
-                  type="button"
-                  onClick={() => selectDay(d)}
-                  className={`
-                    h-control rounded-control text-[13px] font-medium transition-colors
-                    ${!isCurrentMonth ? "text-[var(--text-disabled)]" : "text-[var(--text-primary)]"}
-                    ${selected ? "bg-[var(--accent-admin-strong)] text-white hover:bg-[var(--accent-admin-strong)]" : ""}
-                    ${!selected && isCurrentMonth ? "hover:bg-[var(--bg-hover)]" : ""}
-                    ${isToday && !selected ? "ring-1 ring-[var(--accent-admin)]" : ""}
-                  `}
-                >
-                  {d.getDate()}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Footer */}
-          <div className="flex items-center justify-between px-3 py-2 border-t border-[var(--border)] bg-[var(--bg-primary)]">
-            <button
-              type="button"
-              onClick={clear}
-              className="text-[12px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
-            >
-              Clear
+            )}
+            <button type="button" aria-label={months ? "Previous year" : "Previous month"} onClick={() => setCursor(addMonths(cursor, months ? -12 : -1))} className={ARROW}>
+              <ChevronLeft className="h-4 w-4" aria-hidden />
             </button>
-            <button
-              type="button"
-              onClick={setToday}
-              className="text-[12px] font-medium text-[var(--accent-admin-text)] hover:underline transition-colors"
-            >
-              Today
+            <button type="button" aria-label={months ? "Next year" : "Next month"} onClick={() => setCursor(addMonths(cursor, months ? 12 : 1))} className={ARROW}>
+              <ChevronRight className="h-4 w-4" aria-hidden />
+            </button>
+          </div>
+
+          <div className="relative" onKeyDown={onKeys}>
+            {/* The days stay laid out under the months, so the panel keeps one size and does not jump. */}
+            <div role="grid" aria-label={say(cursor, { month: "long", year: "numeric" })} className={`flex flex-col gap-0.5 ${months ? "invisible" : ""}`}>
+              <div role="row" className="flex gap-0.5">
+                {WEEK.map(([short, long]) => (
+                  <span key={long} role="columnheader" aria-label={long} className="flex h-7 w-control items-center justify-center text-[11px] font-medium text-[var(--text-muted)]">
+                    {short}
+                  </span>
+                ))}
+              </div>
+              {[0, 7, 14, 21, 28, 35].map((w) => (
+                <div key={w} role="row" className="flex gap-0.5">
+                  {days.slice(w, w + 7).map((day) => {
+                    const chosen = day === selected;
+                    const here = !months && day === cursor;
+                    return (
+                      <div
+                        key={day}
+                        role="gridcell"
+                        tabIndex={here ? 0 : -1}
+                        data-cursor={here ? "" : undefined}
+                        aria-selected={chosen}
+                        aria-disabled={outside(day) || undefined}
+                        aria-current={day === today ? "date" : undefined}
+                        aria-label={say(day, { weekday: "long", month: "long", day: "numeric", year: "numeric" })}
+                        onClick={() => choose(day)}
+                        className={`${CELL} h-control w-control ${look(chosen, outside(day), day.slice(0, 7) !== cursor.slice(0, 7))}`}
+                      >
+                        {Number(day.slice(8))}
+                        {day === today && dot(chosen)}
+                      </div>
+                    );
+                  })}
+                </div>
+              ))}
+            </div>
+
+            {months && (
+              <div role="grid" aria-label={String(y)} className="absolute inset-0 grid grid-rows-4 gap-0.5 bg-white">
+                {[0, 3, 6, 9].map((r) => (
+                  <div key={r} role="row" className="grid grid-cols-3 gap-0.5">
+                    {[r, r + 1, r + 2].map((i) => {
+                      const first = ymd(y, i + 1, 1);
+                      const chosen = selected.slice(0, 7) === first.slice(0, 7);
+                      const here = i + 1 === m;
+                      return (
+                        <div
+                          key={i}
+                          role="gridcell"
+                          tabIndex={here ? 0 : -1}
+                          data-cursor={here ? "" : undefined}
+                          aria-selected={chosen}
+                          aria-disabled={monthOut(first) || undefined}
+                          aria-current={today.slice(0, 7) === first.slice(0, 7) ? "date" : undefined}
+                          aria-label={say(first, { month: "long", year: "numeric" })}
+                          onClick={() => pickMonth(addMonths(cursor, i + 1 - m))}
+                          className={`${CELL} ${look(chosen, monthOut(first), false)}`}
+                        >
+                          {MONTHS[i]}
+                          {today.slice(0, 7) === first.slice(0, 7) && dot(chosen)}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="mt-1 flex items-center justify-between border-t border-[var(--border-subtle)] pt-1">
+            {required ? (
+              <span />
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  emit("");
+                  hide();
+                }}
+                className={`${FOOT} text-[var(--text-secondary)]`}
+              >
+                Clear
+              </button>
+            )}
+            <button type="button" disabled={outside(today)} onClick={() => choose(today)} className={`${FOOT} text-[var(--accent-admin-text)]`}>
+              {month ? "This month" : "Today"}
             </button>
           </div>
         </div>

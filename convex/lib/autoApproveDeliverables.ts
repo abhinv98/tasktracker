@@ -351,7 +351,8 @@ export async function myOpenChangeRequests(ctx: QueryCtx, userId: Id<"users">) {
     const d = dels.find((x) => x._id === request.deliverableId)!;
     if (!reworkerIds(task, d).includes(userId)) continue;
     const brief = await ctx.db.get(task.briefId);
-    if (!brief || brief.status === "archived") continue;
+    // A paused brief takes no resubmission (approvals.submitDeliverable), so nothing to do there yet.
+    if (!brief || brief.status === "archived" || brief.status === "on_hold") continue;
     out.push({ task, brief, request });
   }
   return out.sort((a, b) => b.request.at - a.request.at);

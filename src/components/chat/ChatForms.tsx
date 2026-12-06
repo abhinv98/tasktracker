@@ -16,6 +16,7 @@ import {
   ChevronDown,
 } from "lucide-react";
 import { Button } from "@/components/ui";
+import { plainMessage } from "@/components/ui/Toast";
 
 // ─── Copyable Link ──────────────────────────
 export function CopyableLink({ url }: { url: string }) {
@@ -66,6 +67,7 @@ export function CreateUserForm() {
   const [error, setError] = useState<string | null>(null);
 
   const createInvite = useMutation(api.users.createInvite);
+  const me = useQuery(api.users.getCurrentUser);
 
   function handleClear() {
     setName("");
@@ -92,7 +94,7 @@ export function CreateUserForm() {
       const signupUrl = `${window.location.origin}/sign-up?invite=${res.token}`;
       setResult({ signupUrl, name: name.trim() });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create invite");
+      setError(err instanceof Error ? plainMessage(err.message) : "Failed to create invite");
     } finally {
       setIsSubmitting(false);
     }
@@ -168,7 +170,8 @@ export function CreateUserForm() {
             className="w-full appearance-none px-2.5 py-1.5 pr-8 rounded-md border border-[var(--border)] text-[13px] text-[var(--text-primary)] focus:outline-none focus:ring-1 focus:ring-[var(--accent-admin)] bg-white"
           >
             <option value="employee">Employee</option>
-            <option value="admin">Admin</option>
+            {/* Only a super admin may invite a Brand Manager. */}
+            {me?.isSuperAdmin && <option value="admin">Admin</option>}
           </select>
           <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[var(--text-muted)] pointer-events-none" />
         </div>
@@ -404,7 +407,14 @@ export function DeleteUserForm() {
   const [result, setResult] = useState<{ userName: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const allUsers = useQuery(api.users.listAllUsers) ?? [];
+  const me = useQuery(api.users.getCurrentUser);
+  // Only those the server lets this person delete: never themselves, and a Brand Manager, HR or Accountant only for a
+  // super admin.
+  const allUsers = (useQuery(api.users.listAllUsers) ?? []).filter(
+    (u) =>
+      u._id !== me?._id &&
+      (me?.isSuperAdmin === true || !(u.role === "admin" || u.isHR || u.isAccountant || u.isSuperAdmin))
+  );
   const deleteUser = useMutation(api.users.deleteUser);
 
   function handleClear() {
@@ -428,7 +438,7 @@ export function DeleteUserForm() {
       setResult({ userName: userToDelete.name ?? userToDelete.email ?? "User" });
       setSelectedUserId("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete user");
+      setError(err instanceof Error ? plainMessage(err.message) : "Failed to delete user");
     } finally {
       setIsSubmitting(false);
     }

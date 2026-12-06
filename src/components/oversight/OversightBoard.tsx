@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
-import { Badge, Button, StatStrip, StatTile, StatusBadge } from "@/components/ui";
+import { Badge, Button, DatePicker, StatStrip, StatTile, StatusBadge } from "@/components/ui";
 import { TaskNavigator } from "@/components/TaskNavigator";
 import {
   Search,
@@ -322,23 +322,19 @@ export default function OversightBoard() {
         </div>
         <div className="flex items-center gap-1.5 flex-wrap">
           <CalendarDays className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-          <input
-            type="date"
+          <DatePicker
             value={startDate}
-            onChange={(e) => setStartDate(e.target.value)}
+            onChange={setStartDate}
             max={endDate || undefined}
             aria-label="From date"
-            className={FIELD}
             title="From: start of range (inclusive)"
           />
           <span className="text-[12px] text-[var(--text-muted)]">to</span>
-          <input
-            type="date"
+          <DatePicker
             value={endDate}
-            onChange={(e) => setEndDate(e.target.value)}
+            onChange={setEndDate}
             min={startDate || undefined}
             aria-label="To date"
-            className={FIELD}
             title="To: end of range (inclusive)"
           />
           <Button

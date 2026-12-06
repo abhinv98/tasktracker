@@ -1,13 +1,14 @@
 import { getAuthUserId } from "./lib/internalAuth";
-import { mutation } from "./_generated/server";
+import { internalMutation } from "./_generated/server";
 import { Id } from "./_generated/dataModel";
 
 /**
  * Seeds 2 teams and 4 dummy members for testing.
- * Run this once as an admin (e.g. from the Convex dashboard or a "Seed" button).
+ * Run this once as an admin from the Convex dashboard, acting as that admin. It is internal: on a live backend it
+ * would put fake staff and teams beside real ones, so no screen can call it.
  * Dummy members cannot log in—they exist only for assignment testing.
  */
-export const seedTestData = mutation({
+export const seedTestData = internalMutation({
   args: {},
   handler: async (ctx) => {
     const userId = await getAuthUserId(ctx);

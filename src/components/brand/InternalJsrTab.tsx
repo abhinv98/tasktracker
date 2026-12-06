@@ -6,7 +6,7 @@ import { useState, useMemo, useCallback } from "react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { Filter, Inbox, Tag as TagIcon } from "lucide-react";
-import { Button, EmptyState, StatStrip, StatusBadge } from "@/components/ui";
+import { Button, EmptyState, SkeletonTable, StatStrip, StatusBadge } from "@/components/ui";
 import { PaginationFooter } from "@/components/ui/PaginationFooter";
 import { taskStatusMeta } from "@/lib/status";
 import { fieldClass } from "@/components/ui/classes";
@@ -108,7 +108,7 @@ export default function InternalJsrTab({ brandId }: InternalJsrTabProps) {
   );
 
   if (overview === undefined) {
-    return <p className="text-[13px] text-[var(--text-secondary)] py-8">Loading...</p>;
+    return <SkeletonTable what="tasks" />;
   }
 
   const statusCounts = {

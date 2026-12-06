@@ -30,13 +30,15 @@ let n = 0;
 const ctx: any = {
   db: {
     query: (table: string) => {
-      let rows = tables[table];
+      // A table it has no rows for (recruitCounts, never built here) is empty.
+      let rows = tables[table] ?? [];
       const api: any = {
         withIndex: (_: string, f: any) => {
           f({ eq: (_k: string, value: string) => (rows = rows.filter((r) => r.tracker === value)) });
           return api;
         },
         collect: async () => [...rows],
+        first: async () => rows[0] ?? null,
       };
       return api;
     },

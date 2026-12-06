@@ -5,7 +5,7 @@ import { useMutation } from "convex/react";
 import { ListTodo } from "lucide-react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
-import { Button, Modal, useToast } from "@/components/ui";
+import { Button, DatePicker, Modal, useToast } from "@/components/ui";
 import { fieldBaseClass, fieldClass } from "@/components/ui/classes";
 import { boardValue, rowTitle, type HrData } from "./hrShared";
 
@@ -87,7 +87,7 @@ export function AssignTask({
             key={c}
             type="button"
             onClick={() => setTitle(c)}
-            className="h-6 rounded-full border border-[var(--border)] bg-white px-2 text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="h-7 rounded-full border border-[var(--border)] bg-white px-2.5 text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             {c}
           </button>
@@ -126,7 +126,7 @@ export function AssignTask({
         </label>
         <label className="block">
           <span className={LABEL}>By when</span>
-          <input type="date" value={due} onChange={(e) => setDue(e.target.value)} className={`${fieldClass} w-full`} />
+          <DatePicker value={due} onChange={setDue} className="w-full" />
         </label>
         <label className="block sm:col-span-2">
           <span className={LABEL}>Anything they should know</span>

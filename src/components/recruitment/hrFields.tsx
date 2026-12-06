@@ -5,7 +5,7 @@ import { useMutation } from "convex/react";
 import { ExternalLink, Mail, Phone, Plus, X } from "lucide-react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
-import { Button, useToast } from "@/components/ui";
+import { Button, DatePicker, TimePicker, useToast } from "@/components/ui";
 import { fieldBaseClass, fieldClass, iconButtonClass, iconButtonDangerClass } from "@/components/ui/classes";
 import { CONTACT_MAX, maxLength, parseContacts, type Field, type TrackerKey } from "@/convex/lib/hrTrackers";
 import type { Row } from "@/lib/hrHealth";
@@ -112,10 +112,12 @@ export function FieldInput({
       </select>
     );
   }
+  if (field.type === "date") return <DatePicker value={value} onChange={onChange} required={field.required} className="w-full" />;
+  if (field.type === "time") return <TimePicker value={value} onChange={onChange} required={field.required} className="w-full" />;
   return (
     <input
       {...common}
-      type={field.type === "date" || field.type === "time" || field.type === "number" ? field.type : "text"}
+      type={field.type === "number" ? "number" : "text"}
       min={field.type === "number" ? 0 : undefined}
       step={field.type === "number" ? "any" : undefined}
       maxLength={field.type === "text" ? maxLength(field) : undefined}

@@ -6,7 +6,7 @@ import { useMutation, useQuery } from "convex/react";
 import { Trash2 } from "lucide-react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
-import { Button, Modal, useToast } from "@/components/ui";
+import { Button, DatePicker, Modal, useToast } from "@/components/ui";
 import { fieldBaseClass, fieldClass } from "@/components/ui/classes";
 import { STANDARD } from "@/convex/lib/hirePipeline";
 import { POSITION_STATUSES, type PositionStatus } from "@/lib/recruitStages";
@@ -169,7 +169,7 @@ export function PositionEditor({
           )}
           <label className="block">
             <span className={LABEL}>Last day to apply</span>
-            <input type="date" value={draft.closesOn} onChange={(e) => set({ closesOn: e.target.value })} className={`${fieldClass} w-full`} />
+            <DatePicker value={draft.closesOn} onChange={(closesOn) => set({ closesOn })} className="w-full" />
             <span className="mt-1 block text-[12px] text-[var(--text-muted)]">Closes itself the day after. Blank means until you close it.</span>
           </label>
           {person("hrOwner", "HR owner", "Shortlisted people go to them.")}

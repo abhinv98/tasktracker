@@ -12,7 +12,7 @@ export default function TrackerPage() {
   const key = String(useParams().tracker ?? "");
   if (!isTracker(key)) {
     return (
-      <div className="p-4 sm:p-8">
+      <div className="p-4 sm:p-6 lg:p-8">
         <EmptyState title="No such tracker" description="Pick one from the menu on the left." />
       </div>
     );

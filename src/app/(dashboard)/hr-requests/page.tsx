@@ -3,6 +3,7 @@
 import { useMutation, useQuery } from "convex/react";
 import { useRef, useState } from "react";
 import { api } from "@/convex/_generated/api";
+import { useOpenParam } from "@/lib/useOpenParam";
 import { Id } from "@/convex/_generated/dataModel";
 import { PageHeader, Badge, Button, EmptyState, SegmentedTabs, StatusBadge, useToast, SkeletonPageHeader, SkeletonCards } from "@/components/ui";
 import {
@@ -120,6 +121,7 @@ function RequestCard({
 
   return (
     <div
+      data-open-id={req._id}
       className={`flex flex-col rounded-lg border bg-white p-4 h-full transition-colors ${
         selected
           ? "border-[var(--accent-admin)] ring-1 ring-[var(--accent-admin)]"
@@ -293,6 +295,12 @@ export default function HrRequestsPage() {
   const [now] = useState(() => Date.now());
   const [tab, setTab] = useState<Tab>("all");
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  // ?open=<request id>: shown under All, with nothing filtered out, and marked.
+  useOpenParam(requests !== undefined, () => {
+    setTab("all");
+    setOpenOnly(false);
+    setStaleOnly(false);
+  });
 
   function toggle(id: string) {
     setSelected((prev) => {

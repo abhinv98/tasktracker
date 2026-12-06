@@ -2,6 +2,13 @@ import { getAuthUserId } from "./lib/internalAuth";
 import { query } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 
+/** Is this freelancer's task one the admin sees them by? A live brief, of a brand they manage
+ *  (`managed`); a super admin (`managed` null) sees every live one. Global search asks the same. */
+export function freelanceTaskInScope(brief: Doc<"briefs"> | null | undefined, managed: Set<Id<"brands">> | null) {
+  if (!brief || brief.status === "archived") return false;
+  return managed === null || (brief.brandId !== undefined && managed.has(brief.brandId));
+}
+
 /**
  * Admin-only overview of freelancers and the briefs/tasks assigned to them.
  *
@@ -54,14 +61,7 @@ export const getFreelancersOverview = query({
         .withIndex("by_assignee", (q) => q.eq("assigneeId", f._id))
         .collect();
 
-      const inScope = tasks.filter((t) => {
-        const brief = briefById.get(t.briefId);
-        if (!brief || brief.status === "archived") return false;
-        if (managedBrandIds) {
-          return brief.brandId !== undefined && managedBrandIds.has(brief.brandId);
-        }
-        return true;
-      });
+      const inScope = tasks.filter((t) => freelanceTaskInScope(briefById.get(t.briefId), managedBrandIds));
 
       // Scoped admins only see freelancers actually working on their brands
       if (!isSuperAdmin && inScope.length === 0) continue;

@@ -6,11 +6,11 @@ import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useState, useMemo, useCallback } from "react";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
-import { Badge, Button, Card, ConfirmModal, DatePicker, EmptyState, Input, SectionHeader, SegmentedTabs, StatusBadge, Textarea, useToast, useCelebrate } from "@/components/ui";
+import { Badge, Button, Card, ConfirmModal, DatePicker, EmptyState, Input, SectionHeader, SegmentedTabs, Skeleton, StatusBadge, Textarea, TimePicker, useToast, useCelebrate, useConfirm } from "@/components/ui";
 import { isTaskOverdue, taskStatusMeta } from "@/lib/status";
 import { BRIEF_STATUS_COLORS, BRIEF_STATUS_LABELS } from "@/lib/statusColors";
 import { AttachmentList } from "@/components/ui/AttachmentList";
-import { TaskDetailModal } from "@/components/ui/TaskDetailModal";
+import { TaskDetailFromLink, TaskDetailModal } from "@/components/ui/TaskDetailModal";
 import { Trash2, Calendar, Lock, FileDown, ArrowLeft, AlertTriangle, User, Clock, ClipboardList, UserPlus, Pencil, Plus, X, Filter, Wand2, Palette } from "lucide-react";
 import { ContentCalendarView } from "@/components/ContentCalendarView";
 import { CommentThread } from "@/components/comments/CommentThread";
@@ -18,6 +18,7 @@ import { briefUsesCreativeSlots, creativesSlotTarget } from "@/lib/briefCreative
 import { useSmartBack } from "@/lib/useSmartBack";
 import { BriefFlowCanvas } from "@/components/BriefFlowCanvas";
 import { RecruitmentBriefView } from "@/components/recruitment/RecruitmentBriefView";
+import { BriefBrandPicker } from "@/components/MoveBriefToBrand";
 import { briefTypeLabel } from "@/lib/briefTypes";
 import { fieldBaseClass, iconButtonClass, iconButtonDangerClass } from "@/components/ui/classes";
 
@@ -58,10 +59,10 @@ function computeSequentialFlowSlot(
 // field on this page.
 const ICON_BTN = iconButtonClass;
 const ICON_BTN_DANGER = iconButtonDangerClass;
-const MENU = "bg-white rounded-lg border border-[var(--border)] shadow-lg py-1";
-const MENU_HEADING = "px-3 pt-1.5 pb-1 text-[12px] font-medium text-[var(--text-muted)]";
+const MENU = "bg-white rounded-xl border border-[var(--border)] shadow-lg p-1";
+const MENU_HEADING = "px-2 pt-1.5 pb-1 text-[12px] font-medium text-[var(--text-muted)]";
 const MENU_ITEM =
-  "w-full text-left px-3 py-1.5 text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2";
+  "w-full text-left px-2 py-1.5 rounded-lg text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2";
 const ADD_CHIP =
   "inline-flex items-center gap-1 h-6 px-2 text-[12px] font-medium rounded-full border border-dashed border-[var(--border-strong)] bg-white text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors disabled:opacity-40 disabled:pointer-events-none";
 const FIELD = fieldBaseClass; // also on textareas, so no fixed height
@@ -307,11 +308,10 @@ function SingleTaskBriefView({ brief, tasks, tasksData, isAdmin, user, onOpenTas
                   <div className="flex-1">
                     <DatePicker value={helperDeadline} onChange={setHelperDeadline} placeholder="Set date" />
                   </div>
-                  <input
-                    type="time"
+                  <TimePicker
                     value={helperDeadlineTime}
-                    onChange={(e) => setHelperDeadlineTime(e.target.value)}
-                    className={`w-24 ${FIELD} bg-white`}
+                    onChange={setHelperDeadlineTime}
+                    className="w-24"
                   />
                 </div>
               </div>
@@ -568,6 +568,7 @@ export default function BriefPage() {
   }, []);
 
   const { toast } = useToast();
+  const askConfirm = useConfirm();
   const { celebrate } = useCelebrate();
   const updateTaskStatus = useUpdateTaskStatus();
   const setFlowPositions = useMutation(api.tasks.updateTaskFlowPositions);
@@ -680,20 +681,45 @@ export default function BriefPage() {
     }
   }
 
-  if (brief === undefined || brief === null) {
+  if (brief === undefined || (brief === null && !user)) {
+    // Shaped like the header bar and the flow below it.
+    return (
+      <div className="flex flex-col h-[calc(100vh-3.5rem)] md:h-full">
+        <span role="status" className="sr-only">Loading the brief</span>
+        <div aria-hidden className="flex items-center gap-3 px-4 sm:px-6 py-3 sm:py-4 border-b border-[var(--border)] bg-white">
+          <Skeleton className="h-8 w-16 rounded-md" />
+          <div className="flex flex-col gap-1.5">
+            <Skeleton className="h-[18px] w-[240px]" />
+            <Skeleton className="h-[12px] w-[150px]" />
+          </div>
+        </div>
+        <div aria-hidden className="flex-1 p-4">
+          <Skeleton className="h-full w-full rounded-lg" />
+        </div>
+      </div>
+    );
+  }
+  if (brief === null) {
     return (
       <div className="p-8">
-        <p className="text-[13px] text-[var(--text-muted)]">
-          {brief === null && user ? "This brief does not exist, or it is not shared with you." : "Loading..."}
-        </p>
+        <p className="text-[13px] text-[var(--text-muted)]">This brief does not exist, or it is not shared with you.</p>
       </div>
     );
   }
 
   const isAdmin = user?.role === "admin" && brief.manage;
+  // A calendar brief shows a ?task= link in its calendar (ContentCalendarView's initialTask), not in this panel;
+  // only Edit brief's list of calendar events opens one here.
+  const openTaskId = brief.briefType === "content_calendar" && !autoEditTask ? null : selectedTaskId;
+  // Only HR and super admins put the HR team on a brief or take it off (briefs.assignTeamsToBrief, removeTeamFromBrief).
+  const mayMoveTeam = (team: { name?: string }) =>
+    team.name !== "HR" || user?.isHR === true || user?.isSuperAdmin === true;
+  const addableTeams = (allTeams ?? []).filter(
+    (t) => !teamsForBrief?.some((tb) => tb?._id === t._id) && mayMoveTeam(t)
+  );
 
   return (
-    <div className="flex flex-col h-[calc(100vh-3.5rem)] md:h-screen">
+    <div className="flex flex-col h-[calc(100vh-3.5rem)] md:h-full">
       {/* Brief Header */}
       <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 sm:px-6 py-3 sm:py-4 border-b border-[var(--border)] bg-white">
         <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -742,6 +768,10 @@ export default function BriefPage() {
         <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
           {isAdmin && brief.status !== "archived" && (
             <>
+              {/* A brief with no brand: give it one, for whoever the server says may. */}
+              {!brief.brandId && brief.briefType !== "recruitment" && (
+                <BriefBrandPicker briefId={briefId} title={brief.title} />
+              )}
               {/* Deadline picker — for 1-task non-content_calendar briefs,
                   edit the lone task's deadline directly so dashboard / Work
                   Log views (which read task.deadline) stay in sync. For
@@ -844,7 +874,7 @@ export default function BriefPage() {
                     {brief.briefType === "designing" &&
                       brief.creativesRequired != null &&
                       brief.creativesRequired >= 1 && (
-                        <div className="px-3 py-1.5 flex items-center gap-2">
+                        <div className="px-2 py-1.5 flex items-center gap-2">
                           <Palette className="h-3.5 w-3.5 text-[var(--text-muted)] shrink-0" />
                           <span className="text-[13px] text-[var(--text-primary)] flex-1">
                             Creatives required
@@ -941,6 +971,9 @@ export default function BriefPage() {
             }
             brandId={brief?.brandId}
             initialMonth={initialMonth}
+            // A new ?task= starts the calendar afresh on that task's sheet.
+            key={searchParams.get("task") ?? ""}
+            initialTask={searchParams.get("task")}
           />
         </div>
       ) : brief.briefType === "single_task" &&
@@ -966,10 +999,10 @@ export default function BriefPage() {
       ) : (
       <div className="flex-1 flex overflow-hidden relative">
         {/* ── FLOW CANVAS (React Flow) ─────────────────────── */}
-        <div className={`flex-1 overflow-hidden transition-all duration-300 ${panelMode !== "hidden" ? "mr-[420px]" : ""}`}>
+        <div className={`flex-1 overflow-hidden transition-all duration-300 ${panelMode !== "hidden" ? "sm:mr-[420px]" : ""}`}>
           {/* Top toolbar */}
           <div className="flex flex-wrap items-center gap-2 sm:gap-3 px-4 py-2.5 border-b border-[var(--border)] bg-white z-20 relative">
-            <div className="flex items-center gap-2 w-full sm:w-auto sm:flex-1 min-w-0">
+            <div className="flex items-center gap-2 w-full sm:w-auto sm:flex-1 sm:min-w-max">
               <span className="text-[12px] font-medium text-[var(--text-muted)]">Progress</span>
               <div className="w-24 h-1.5 rounded-full bg-[var(--bg-hover)] overflow-hidden">
                 <div className="h-full rounded-full bg-[var(--accent-employee)]" style={{ width: `${progressPct}%` }} />
@@ -1066,18 +1099,23 @@ export default function BriefPage() {
                   >
                     <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: team.color }} />
                     {team.name}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (confirm(`Remove ${team.name} from this brief? Its tasks will be hidden from the canvas.`)) {
-                          removeTeamFromBrief({ briefId, teamId: team._id });
+                    {mayMoveTeam(team) && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          askConfirm({
+                            title: `Remove ${team.name} from this brief?`,
+                            message: "Its tasks will be hidden from the canvas.",
+                            confirmLabel: "Remove",
+                            onConfirm: () => removeTeamFromBrief({ briefId, teamId: team._id }),
+                          })
                         }
-                      }}
-                      aria-label={`Remove ${team.name} from this brief`}
-                      className="text-[var(--text-muted)] hover:text-[var(--danger)]"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
+                        aria-label={`Remove ${team.name} from this brief`}
+                        className="text-[var(--text-muted)] hover:text-[var(--danger)]"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
                   </span>
                 ))}
                 <div className="relative">
@@ -1096,8 +1134,7 @@ export default function BriefPage() {
                       <div className="fixed inset-0 z-30" onClick={() => setShowTeamPicker(false)} />
                       <div className={`absolute right-0 top-full mt-1 z-40 ${MENU} min-w-[180px]`}>
                         <p className={MENU_HEADING}>Add team</p>
-                        {(allTeams ?? [])
-                          .filter((t) => !teamsForBrief?.some((tb) => tb?._id === t._id))
+                        {addableTeams
                           .map((team) => (
                             <button
                               key={team._id}
@@ -1117,8 +1154,8 @@ export default function BriefPage() {
                               {team.name}
                             </button>
                           ))}
-                        {(allTeams ?? []).filter((t) => !teamsForBrief?.some((tb) => tb?._id === t._id)).length === 0 && (
-                          <p className="px-3 py-1.5 text-[13px] text-[var(--text-muted)]">All teams added</p>
+                        {addableTeams.length === 0 && (
+                          <p className="px-2 py-1.5 text-[13px] text-[var(--text-muted)]">All teams added</p>
                         )}
                       </div>
                     </>
@@ -1167,7 +1204,12 @@ export default function BriefPage() {
 
           {/* React Flow canvas / List view */}
           <div className="flex-1 relative" style={{ height: "calc(100% - 42px)" }}>
-            {(teamsForBrief?.length ?? 0) === 0 ? (
+            {teamsForBrief === undefined || tasksData === undefined ? (
+              // Its teams and tasks are on their way: no "No teams" or "No tasks" before they come.
+              <div aria-hidden className="h-full p-4">
+                <Skeleton className="h-full w-full rounded-lg" />
+              </div>
+            ) : teamsForBrief.length === 0 ? (
               <div className="flex items-center justify-center h-full p-4">
                 <EmptyState
                   icon={ClipboardList}
@@ -1356,6 +1398,7 @@ export default function BriefPage() {
             {/* Guided empty state — teams exist, no tasks yet */}
             {briefView === "canvas" &&
               (teamsForBrief?.length ?? 0) > 0 &&
+              tasksData !== undefined &&
               totalTasks === 0 &&
               panelMode === "hidden" && (
                 <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none">
@@ -1430,7 +1473,7 @@ export default function BriefPage() {
 
         {/* ── RIGHT: Sliding Task Panel ─────────────────── */}
         <div
-          className={`absolute top-0 right-0 h-full w-[420px] bg-white border-l border-[var(--border)] transition-transform duration-300 ease-in-out z-20 flex flex-col ${
+          className={`absolute top-0 right-0 h-full w-full sm:w-[420px] bg-white border-l border-[var(--border)] transition-transform duration-300 ease-in-out z-20 flex flex-col ${
             panelMode !== "hidden" ? "translate-x-0" : "translate-x-full"
           }`}
         >
@@ -1585,11 +1628,10 @@ export default function BriefPage() {
                     <div className="flex-1">
                       <DatePicker value={taskDeadline} onChange={setTaskDeadline} placeholder="Set date" />
                     </div>
-                    <input
-                      type="time"
+                    <TimePicker
                       value={taskDeadlineTime}
-                      onChange={(e) => setTaskDeadlineTime(e.target.value)}
-                      className={`w-24 ${FIELD} bg-[var(--bg-input)]`}
+                      onChange={setTaskDeadlineTime}
+                      className="w-24"
                     />
                   </div>
                 </div>
@@ -1661,13 +1703,16 @@ export default function BriefPage() {
       />
 
 
-      {selectedTaskId && (
+      {openTaskId && allTasks.some((t) => t._id === openTaskId) ? (
         <TaskDetailModal
-          taskId={selectedTaskId}
+          taskId={openTaskId}
           onClose={() => { setSelectedTaskId(null); setAutoEditTask(false); }}
           autoEdit={autoEditTask}
         />
-      )}
+      ) : openTaskId ? (
+        // Not one of this brief's tasks in hand (a ?task= link, or tasks still coming): opened once the server confirms it.
+        <TaskDetailFromLink taskId={openTaskId} onClose={() => { setSelectedTaskId(null); setAutoEditTask(false); }} />
+      ) : null}
     </div>
   );
 }

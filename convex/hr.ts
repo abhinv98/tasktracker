@@ -1,6 +1,6 @@
 import { getAuthUserId } from "./lib/internalAuth";
-import { internalMutation, mutation, query } from "./_generated/server";
-import { HR_STALE_AFTER_DAYS, isHrRequestStale } from "../src/lib/hrRequests";
+import { internalMutation, mutation, query, type MutationCtx } from "./_generated/server";
+import { HR_STALE_AFTER_DAYS, isHrRequestStale, statusMeta } from "../src/lib/hrRequests";
 import { v } from "convex/values";
 import { Doc, Id } from "./_generated/dataModel";
 
@@ -36,6 +36,27 @@ async function requireHR(ctx: any) {
   const user = await ctx.db.get(userId);
   if (!user || user.isHR !== true) throw new Error("HR only");
   return userId as Id<"users">;
+}
+
+/** Whoever raised a request hears what HR did with it, unless they did it themselves. */
+async function tellRequester(ctx: MutationCtx, req: Doc<"hrRequests">, by: Id<"users">, title: string, message: string) {
+  if (req.userId === by) return;
+  await ctx.db.insert("notifications", {
+    recipientId: req.userId,
+    type: "task_status_changed",
+    title,
+    message,
+    triggeredBy: by,
+    read: false,
+    createdAt: Date.now(),
+  });
+}
+
+/** A request's new status, said to whoever raised it, with HR's note when there is a new one. */
+async function tellStatus(ctx: MutationCtx, req: Doc<"hrRequests">, by: Id<"users">, status: Doc<"hrRequests">["status"], note: string) {
+  const noteIsNew = !!note && note !== req.statusNote;
+  if (status === req.status && !noteIsNew) return;
+  await tellRequester(ctx, req, by, `Your HR request is ${statusMeta(status).label.toLowerCase()}: ${req.subject}`, noteIsNew ? `HR says: ${note}` : "It is under My Requests.");
 }
 
 async function withDocUrls(ctx: any, req: Doc<"hrRequests">) {
@@ -135,7 +156,7 @@ export const setStatus = mutation({
     statusNote: v.optional(v.string()),
   },
   handler: async (ctx, { requestId, status, statusNote }) => {
-    await requireHR(ctx);
+    const me = await requireHR(ctx);
     const req = await ctx.db.get(requestId);
     if (!req) throw new Error("Request not found");
     await ctx.db.patch(requestId, {
@@ -143,6 +164,7 @@ export const setStatus = mutation({
       statusNote: statusNote?.trim() || req.statusNote,
       updatedAt: Date.now(),
     });
+    await tellStatus(ctx, req, me, status, statusNote?.trim() ?? "");
   },
 });
 
@@ -155,7 +177,7 @@ export const setStatusBulk = mutation({
     statusNote: v.optional(v.string()),
   },
   handler: async (ctx, { requestIds, status, statusNote }) => {
-    await requireHR(ctx);
+    const me = await requireHR(ctx);
     const now = Date.now();
     let updated = 0;
     for (const requestId of requestIds) {
@@ -166,6 +188,7 @@ export const setStatusBulk = mutation({
         statusNote: statusNote?.trim() || req.statusNote,
         updatedAt: now,
       });
+      await tellStatus(ctx, req, me, status, statusNote?.trim() ?? "");
       updated++;
     }
     return { updated };
@@ -175,13 +198,14 @@ export const setStatusBulk = mutation({
 export const addDocument = mutation({
   args: { requestId: v.id("hrRequests"), document: documentValidator },
   handler: async (ctx, { requestId, document }) => {
-    await requireHR(ctx);
+    const me = await requireHR(ctx);
     const req = await ctx.db.get(requestId);
     if (!req) throw new Error("Request not found");
     await ctx.db.patch(requestId, {
       documents: [...(req.documents ?? []), document],
       updatedAt: Date.now(),
     });
+    await tellRequester(ctx, req, me, `HR added a document to your request: ${req.subject}`, `${document.fileName} is under My Requests.`);
   },
 });
 

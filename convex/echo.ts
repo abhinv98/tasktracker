@@ -192,7 +192,7 @@ export const moveTranscripts = internalMutation({
 });
 
 /** Whether `userId` may read a meeting: they recorded it, or their Echo was in the call. */
-async function canSeeMeeting(ctx: QueryCtx, meeting: Doc<"echoMeetings">, userId: Id<"users">) {
+export async function canSeeMeeting(ctx: QueryCtx, meeting: Doc<"echoMeetings">, userId: Id<"users">) {
   if (meeting.ownerId === userId) return true;
   const row = await ctx.db
     .query("echoMeetingViewers")
@@ -245,11 +245,14 @@ export const listMine = query({
 
 /** One of my meetings in full. Only its recorder files it under a brand (`mine`). */
 export const get = query({
-  args: { meetingId: v.id("echoMeetings") },
-  handler: async (ctx, { meetingId }) => {
+  // Any text: /meetings?id= can carry a garbled id, and that is "no such meeting", not an error.
+  args: { meetingId: v.string() },
+  handler: async (ctx, args) => {
     const me = await requireEchoUser(ctx);
-    const meeting = await ctx.db.get(meetingId);
+    const asked = ctx.db.normalizeId("echoMeetings", args.meetingId);
+    const meeting = asked ? await ctx.db.get(asked) : null;
     if (!meeting || !(await canSeeMeeting(ctx, meeting, me._id))) return null;
+    const meetingId = meeting._id;
     const mine = meeting.ownerId === me._id;
     // Everyone with access sees who else has it: sharing is never silent.
     const viewerRows = await ctx.db

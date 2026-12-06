@@ -16,3 +16,10 @@ export const fieldBaseClass =
 
 /** A native input or select at the standard 32px height. No width: add w-full or a fixed one. */
 export const fieldClass = `h-control ${fieldBaseClass}`;
+
+/** A 24px icon-only button, for inside a field or a dense row (h-6 would be 21.6px here). Always give it an aria-label. */
+export const iconButtonSmClass =
+  "inline-flex items-center justify-center h-[24px] w-[24px] shrink-0 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors";
+
+/** The padding round a page's content inside the frame. */
+export const pageClass = "p-4 sm:p-6 lg:p-8";

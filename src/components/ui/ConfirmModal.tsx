@@ -1,8 +1,10 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { useToast } from "./Toast";
 import { Loader2 } from "lucide-react";
+import { Button } from "./Button";
+import { useOnTop } from "./Modal";
 
 interface ConfirmModalProps {
   open: boolean;
@@ -36,56 +38,50 @@ export function ConfirmModal({
     if (!open) setLoading(false);
   }, [open]);
 
-  // Escape to cancel
-  // While the dialog is open it owns the keyboard. Listening in the capture
-  // phase and stopping the event there means the page behind never sees the
-  // key: Escape cancels only this dialog (not the task panel under it), and
-  // page shortcuts (the planner's N and arrows) stay quiet. Tab, Enter and
-  // Space still work on the dialog's own buttons, as those are default actions.
-  const box = useRef<HTMLDivElement>(null);
-  const handleKey = useCallback(
-    (e: KeyboardEvent) => {
-      e.stopImmediatePropagation();
-      if (e.key === "Escape" && !loading) onCancel();
-      // Tab stays inside the dialog: from the last control it wraps to the
-      // first (and back), and from anywhere outside it comes in.
-      if (e.key === "Tab" && box.current) {
-        const stops = [...box.current.querySelectorAll<HTMLElement>("button, input, select, textarea, a[href]")].filter(
-          (el) => !el.hasAttribute("disabled")
-        );
-        if (stops.length === 0) return;
-        const first = stops[0];
-        const last = stops[stops.length - 1];
-        const at = document.activeElement;
-        if (!box.current.contains(at) || (e.shiftKey && at === first) || (!e.shiftKey && at === last)) {
-          e.preventDefault();
-          (e.shiftKey ? last : first).focus();
-        }
-      }
-    },
-    [onCancel, loading]
-  );
+  // A native dialog, like Modal: it sits above everything, an open Modal included, keeps Tab inside itself, and
+  // gives the cursor back to where it was when it closes.
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || !open) return;
+    if (!el.open) el.showModal();
+    // Focus starts on the safe choice, so Enter cannot confirm by accident.
+    el.querySelector<HTMLElement>("[data-cancel]")?.focus();
+    return () => el.close();
+  }, [open]);
+  useOnTop(ref, open);
 
-  // Whatever had focus when the dialog opened gets it back when it closes.
+  // Escape cancels only this dialog, and not while the action is running. The browser lets a second Escape
+  // through whatever we say, so a dialog it closed itself is cancelled here too. (One we closed and opened
+  // again in the same breath is open by the time `close` arrives, and is left alone.)
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || !open) return;
+    const escape = (e: Event) => {
+      e.preventDefault();
+      if (!loading) onCancel();
+    };
+    const closed = () => {
+      if (!el.open) onCancel();
+    };
+    el.addEventListener("cancel", escape);
+    el.addEventListener("close", closed);
+    return () => {
+      el.removeEventListener("cancel", escape);
+      el.removeEventListener("close", closed);
+    };
+  }, [open, loading, onCancel]);
+
+  // While it is open the page behind never sees a key, so page shortcuts (the planner's N and arrows) stay
+  // quiet. Tab, Enter, Space and Escape still work here: those are the browser's own actions.
   useEffect(() => {
     if (!open) return;
-    const before = document.activeElement as HTMLElement | null;
-    return () => before?.focus?.();
+    const quiet = (e: KeyboardEvent) => e.stopImmediatePropagation();
+    document.addEventListener("keydown", quiet, true);
+    return () => document.removeEventListener("keydown", quiet, true);
   }, [open]);
 
-  useEffect(() => {
-    if (open) document.addEventListener("keydown", handleKey, true);
-    return () => document.removeEventListener("keydown", handleKey, true);
-  }, [open, handleKey]);
-
-  if (!open) return null;
-
   const activeLabel = confirmingLabel ?? confirmLabel.replace(/e?$/, "ing...");
-
-  const btnColor =
-    variant === "danger"
-      ? "bg-[var(--danger)] hover:bg-[#a93225]"
-      : "bg-[var(--accent-admin-strong)] hover:bg-[#a04525]";
 
   async function handleConfirm() {
     setLoading(true);
@@ -97,17 +93,19 @@ export function ConfirmModal({
   }
 
   return (
-    <>
-      <div className="fixed inset-0 bg-black/40 z-[70] animate-fadeIn" onClick={!loading ? onCancel : undefined} />
-      <div className="fixed inset-0 z-[70] flex items-center justify-center pointer-events-none">
-      <div
-        ref={box}
-        role="alertdialog"
-        aria-modal="true"
-        aria-label={title}
-        className="w-[90vw] max-w-[400px] bg-white rounded-xl shadow-2xl border border-[var(--border)] animate-scaleIn pointer-events-auto"
-      >
-        <div className="p-5">
+    <dialog
+      ref={ref}
+      role="alertdialog"
+      aria-label={title}
+      // A click on the dialog itself is a click on the backdrop.
+      onClick={(e) => {
+        if (e.target === ref.current && !loading) onCancel();
+      }}
+      // m-auto centres it: see Modal.
+      className="m-auto w-[90vw] max-w-[400px] p-0 bg-transparent overflow-visible backdrop:bg-[#171717]/40 backdrop:backdrop-blur-[2px] open:animate-scaleIn"
+    >
+      <div className="bg-white rounded-xl shadow-2xl border border-[var(--border)]">
+        <div className="px-6 py-5">
           <h3 className="font-semibold text-[15px] text-[var(--text-primary)]">
             {title}
           </h3>
@@ -116,29 +114,25 @@ export function ConfirmModal({
           </p>
           {children}
         </div>
-        <div className="flex items-center justify-end gap-2 px-5 py-3.5 border-t border-[var(--border)] bg-[var(--bg-primary)] rounded-b-xl">
-          <button
-            onClick={onCancel}
-            disabled={loading}
-            // Focus starts on the safe choice, and inside the dialog, so Enter
-            // cannot press whatever was focused on the page behind.
-            autoFocus
-            className="px-4 py-2 rounded-lg text-[13px] font-medium text-[var(--text-secondary)] bg-white border border-[var(--border)] hover:bg-[var(--bg-hover)] hover:border-[var(--border-strong)] transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-          >
+        <div className="flex items-center justify-end gap-2 px-6 py-4 border-t border-[var(--border)] bg-[var(--bg-primary)] rounded-b-xl">
+          <Button variant="ghost" onClick={() => onCancel()} disabled={loading} data-cancel>
             {cancelLabel}
-          </button>
-          <button
-            onClick={handleConfirm}
+          </Button>
+          {/* The click returns nothing, so Button's own spinner stays out of it: this dialog shows its
+              "...ing" label and spinner itself. */}
+          <Button
+            variant={variant === "danger" ? "destructive" : "primary"}
+            onClick={() => {
+              void handleConfirm();
+            }}
             disabled={loading}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-[13px] font-medium text-white transition-all disabled:opacity-70 disabled:cursor-not-allowed ${btnColor}`}
           >
             {loading ? activeLabel : confirmLabel}
             {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-          </button>
+          </Button>
         </div>
       </div>
-      </div>
-    </>
+    </dialog>
   );
 }
 

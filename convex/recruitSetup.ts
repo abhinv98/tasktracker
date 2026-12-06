@@ -2,13 +2,14 @@ import { ConvexError, v } from "convex/values";
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import type { Doc } from "./_generated/dataModel";
 import { mayRecruitFor, myCandidate, recruitAccess, type RecruitAccess } from "./lib/guards";
-import { REMOVED, moveRow, moveToPosition, refit, rowsOf, settleTeams, standing, today, withTeam } from "./lib/candidates";
+import { REMOVED, callOffInterviews, moveRow, moveToPosition, refit, rowsOf, settleTeams, standing, today, withTeam } from "./lib/candidates";
 import { CLOSING, STANDARD, cleanSteps, fitStage, positionCode, type Step } from "./lib/hirePipeline";
 import { livePositions, loadPipelines, type Pipelines } from "./lib/pipelines";
 import type { Fields } from "./lib/hrTrackers";
+import { keptCounts, recountJobs, tally } from "./lib/applicantCounts";
 
 // Positions, and the pipelines people go through in them. HR and super admins only,
-// except moving applicants, which anyone hiring may do between their own positions.
+// except saying which team someone shortlisted is for (setTeam), which anyone hiring may do in their own positions.
 // The website's application form lists exactly the positions that are open here
 // (recruitment.openPositions).
 
@@ -55,10 +56,14 @@ export const overview = query({
     // Each person under what they are for: a role's are the role's (as recruitment.listJobs counts them).
     const roleIds = new Map(livePositions(jobs).filter((j) => j.parentSourceId != null).map((j) => [`${j.parentSourceId} ${j.name.trim().toLowerCase()}`, j.sourceId]));
     const counts = new Map<number, Record<Status, number>>();
-    for (const c of await ctx.db.query("recruitCandidates").collect()) {
-      const at = roleIds.get(`${c.jobSourceId} ${c.position.trim().toLowerCase()}`) ?? c.jobSourceId;
+    // Applicants grouped by where they are filed and the role they named: kept in recruitCounts once built, else read here.
+    for (const g of (await keptCounts(ctx)) ?? tally(await ctx.db.query("recruitCandidates").collect()).values()) {
+      const at = roleIds.get(`${g.jobSourceId} ${g.position}`) ?? g.jobSourceId;
       const n = counts.get(at) ?? { new: 0, shortlisted: 0, on_hold: 0, rejected: 0 };
-      n[statusOf(c)]++;
+      n.new += g.counts.fresh;
+      n.shortlisted += g.counts.shortlisted;
+      n.on_hold += g.counts.onHold;
+      n.rejected += g.counts.rejected;
       counts.set(at, n);
     }
     // People in play, by pipeline and step: what a change to its steps would touch.
@@ -218,9 +223,13 @@ function freeName(jobs: Doc<"recruitJobs">[], name: string) {
 /** People carry the role they applied for as text; it follows a rename. */
 async function renamed(ctx: MutationCtx, job: Doc<"recruitJobs">, name: string) {
   const filedUnder = job.parentSourceId ?? job.sourceId;
+  let retold = false;
   for (const c of await ctx.db.query("recruitCandidates").withIndex("by_job", (q) => q.eq("jobSourceId", filedUnder)).collect()) {
-    if (same(c.position, job.name)) await ctx.db.patch(c._id, { position: name });
+    if (!same(c.position, job.name)) continue;
+    await ctx.db.patch(c._id, { position: name });
+    retold = true;
   }
+  if (retold) await recountJobs(ctx, [filedUnder]);
   for (const row of await rowsOf(ctx, "pipeline")) {
     if (row.fields.job === String(filedUnder) && same(String(row.fields.roleOriginal ?? ""), job.name)) {
       await ctx.db.patch(row._id, { fields: { ...row.fields, roleOriginal: name } });
@@ -301,12 +310,11 @@ export const joiner = query({
 
 /* ── Moving people ─────────────────────────────────────────── */
 
-/** Put applicants under another position. Both positions must be the caller's. */
+/** Put applicants under another position. HR's, as the screens that offer it are. */
 export const moveApplicants = mutation({
   args: { candidateIds: v.array(v.id("recruitCandidates")), to: v.number() },
   handler: async (ctx, { candidateIds, to }) => {
-    const access = await recruitAccess(ctx);
-    if (!access) throw new ConvexError("Recruitment is HR only");
+    const access = await requireFull(ctx);
     const target = await livePosition(ctx, to);
     const people = [];
     for (const id of new Set(candidateIds)) {
@@ -436,6 +444,8 @@ export const removePosition = mutation({
         await ctx.db.patch(r._id, { fields, updatedAt: now });
       }
     }
+    // Whoever is set aside here is out of the running: their interviews still to come are off.
+    const setAside = new Set<string>();
     for (const row of f.pipeline) {
       if (standing(row.fields) !== "Active" || f.elsewhere(row)) continue;
       if (!f.here(row.fields.job, row.fields.roleOriginal)) {
@@ -445,10 +455,12 @@ export const removePosition = mutation({
         const there = book.jobs.find((j) => j.sourceId === Number(row.fields.job));
         const aside = there?.removedAt ? { status: "Archived", closedFrom: REMOVED, lastUpdate: today() } : {};
         await ctx.db.patch(row._id, { fields: { ...outOfRound(row, book), ...aside } as Fields, updatedAt: now });
+        if (there?.removedAt) setAside.add(row._id);
       } else if (f.parent === null && (moveTo === null || (row.fields.applicantId && !gone.has(String(row.fields.applicantId))))) {
         // Stays with the removed position: off the board until it is restored, or they are moved.
         const fields = moveTo === null ? row.fields : outOfRound(row, book);
         await ctx.db.patch(row._id, { fields: { ...fields, status: "Archived", closedFrom: REMOVED, lastUpdate: today() }, updatedAt: now });
+        setAside.add(row._id);
       } else if (f.parent !== null && f.inRound(row) && !gone.has(String(row.fields.applicantId ?? "")) && (moveTo === null || row.fields.applicantId)) {
         // A role's people stay under the position above it.
         await ctx.db.patch(row._id, { fields: outOfRound(row, book), updatedAt: now });
@@ -461,6 +473,7 @@ export const removePosition = mutation({
       }
     }
     for (const j of f.jobs) await ctx.db.patch(j._id, { status: "closed", removedAt: now, removedBy: access.userId });
+    await callOffInterviews(ctx, setAside, access.userId);
     // Whoever else is in rounds that went is hired for another position now; a role's people are under the one above it.
     await refit(ctx, book);
     await settleTeams(ctx);

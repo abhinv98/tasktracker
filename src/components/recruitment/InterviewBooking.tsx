@@ -6,7 +6,7 @@ import { useAction, useMutation, useQuery } from "convex/react";
 import { Plus, Trash2 } from "lucide-react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
-import { Button, useToast } from "@/components/ui";
+import { Button, SkeletonList, TimePicker, useToast } from "@/components/ui";
 import { fieldClass, iconButtonDangerClass } from "@/components/ui/classes";
 import { TRACKERS } from "@/convex/lib/hrTrackers";
 import { DAYS, LENGTHS, type Window } from "@/convex/lib/slots";
@@ -28,7 +28,13 @@ export function InterviewSlots({ userId: initial }: { userId?: string }) {
   const [draft, setDraft] = useState<{ for: string; windows: Window[]; minutes: number } | null>(null);
   const [saving, setSaving] = useState(false);
 
-  if (data === undefined) return <p className="text-[13px] text-[var(--text-muted)]">Loading...</p>;
+  if (data === undefined) {
+    return (
+      <div className="max-w-2xl">
+        <SkeletonList rows={3} what="interview slots" />
+      </div>
+    );
+  }
   if (data === null) return <p className="text-[13px] text-[var(--text-muted)]">You cannot set these slots.</p>;
   const mine = draft?.for === data.userId ? draft : { for: data.userId, windows: data.windows, minutes: data.minutes };
   const edit = (change: Partial<typeof mine>) => setDraft({ ...mine, ...change });
@@ -104,9 +110,9 @@ export function InterviewSlots({ userId: initial }: { userId?: string }) {
                   </option>
                 ))}
               </select>
-              <input type="time" value={w.start} aria-label="From" onChange={(e) => setWindow(i, { start: e.target.value })} className={`${fieldClass} w-32`} />
+              <TimePicker value={w.start} aria-label="From" onChange={(start) => setWindow(i, { start })} className="w-32" />
               <span className="text-[13px] text-[var(--text-muted)]">to</span>
-              <input type="time" value={w.end} aria-label="To" onChange={(e) => setWindow(i, { end: e.target.value })} className={`${fieldClass} w-32`} />
+              <TimePicker value={w.end} aria-label="To" onChange={(end) => setWindow(i, { end })} className="w-32" />
               <button type="button" aria-label="Remove this time" className={iconButtonDangerClass} onClick={() => edit({ windows: mine.windows.filter((_, j) => j !== i) })}>
                 <Trash2 size={14} />
               </button>

@@ -7,7 +7,7 @@ import { useAction, useConvex, useMutation, useQuery } from "convex/react";
 import { ArrowLeftRight, ArrowRight, Check, ExternalLink, Plus, Trash2, X } from "lucide-react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
-import { Button, StatusBadge, useConfirm, useToast } from "@/components/ui";
+import { Button, DatePicker, StatusBadge, useConfirm, useToast } from "@/components/ui";
 import { fieldBaseClass, fieldClass, iconButtonClass, iconButtonDangerClass } from "@/components/ui/classes";
 import { Tray, TrayItem } from "@/components/ui/Tray";
 import { STANDARD, type Step } from "@/convex/lib/hirePipeline";
@@ -209,10 +209,10 @@ export function CandidateWorkspace({ row, data, onClose }: { row: Row; data: HrD
         aria-label={`Candidate ${text(row, "name")}`}
         className="animate-slidePanelIn fixed right-0 top-0 z-50 flex h-full w-full max-w-[760px] flex-col bg-white shadow-2xl"
       >
-        <header className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-6 py-4">
+        <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5">
           <div className="min-w-0">
-            <h2 className="truncate text-[17px] font-semibold text-[var(--text-primary)]">{text(row, "name")}</h2>
-            <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
+            <h2 className="truncate text-[15px] font-semibold text-[var(--text-primary)]">{text(row, "name")}</h2>
+            <p className="mt-0.5 truncate text-[12px] text-[var(--text-muted)]">
               {[
                 row.code,
                 round ? `${round.code} · ${text(round, "role")}` : text(row, "roleOriginal") || "Not in a hiring round yet",
@@ -286,7 +286,7 @@ export function CandidateWorkspace({ row, data, onClose }: { row: Row; data: HrD
                     aria-pressed={current}
                     title={current ? "They are here" : `Move to ${s}`}
                     onClick={() => !current && moveTo(s)}
-                    className={`inline-flex h-6 items-center gap-1 rounded-full px-2 text-[12px] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-admin)] ${
+                    className={`inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[12px] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-admin)] ${
                       current
                         ? "bg-[var(--text-primary)] font-semibold text-white"
                         : done
@@ -394,7 +394,7 @@ export function CandidateWorkspace({ row, data, onClose }: { row: Row; data: HrD
                       key={key}
                       type="button"
                       onClick={() => setAdding(key)}
-                      className="inline-flex h-6 items-center gap-1 rounded-full border border-[var(--border)] bg-white px-2 font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-admin)]"
+                      className="inline-flex h-7 items-center gap-1 rounded-full border border-[var(--border)] bg-white px-2.5 text-[12px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-admin)]"
                     >
                       <Plus size={11} aria-hidden />
                       {label}
@@ -518,7 +518,7 @@ export function CandidateWorkspace({ row, data, onClose }: { row: Row; data: HrD
                   {label}
                 </button>
               ))}
-              <input type="date" value={next.nextDue} aria-label="By when" onChange={(e) => setNext("nextDue", e.target.value)} className={`${fieldClass} !h-7 w-[140px] text-[12px]`} />
+              <DatePicker size="sm" value={next.nextDue} aria-label="By when" onChange={(v) => setNext("nextDue", v)} className="w-[140px]" />
             </div>
             <textarea
               value={next.notes}

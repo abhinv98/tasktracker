@@ -4,7 +4,8 @@ import { useQuery } from "convex/react";
 import { useState } from "react";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
-import { Card, PageHeader, Panel, PanelEmpty } from "@/components/ui";
+import { Card, PageHeader, Panel, PanelEmpty, SkeletonRows, SkeletonTiles } from "@/components/ui";
+import { useOpenParam } from "@/lib/useOpenParam";
 import { ArrowLeft, ExternalLink } from "lucide-react";
 
 /**
@@ -20,6 +21,11 @@ export default function MyBrandsPage() {
   );
 
   const selectedBrand = brands?.find((b) => b._id === selectedBrandId) ?? null;
+  // ?open=<brand id>: that brand's files and links, when it is one of theirs.
+  useOpenParam(brands !== undefined, (id) => {
+    const brand = brands?.find((b) => b._id === id);
+    if (brand) setSelectedBrandId(brand._id);
+  });
 
   if (selectedBrand) {
     return (
@@ -34,14 +40,14 @@ export default function MyBrandsPage() {
   }
 
   return (
-    <div className="p-4 sm:p-8">
+    <div className="p-4 sm:p-6 lg:p-8">
       <PageHeader
         title="Brands"
         subtitle="The brands you're working on. Files and links, read-only."
       />
 
       {brands === undefined ? (
-        <p className="text-[13px] text-[var(--text-secondary)]">Loading...</p>
+        <SkeletonTiles className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3" what="your brands" />
       ) : brands.length === 0 ? (
         <Card>
           <p className="text-[13px] text-[var(--text-muted)] text-center py-6">
@@ -107,7 +113,7 @@ function BrandDetail({
   const links = useQuery(api.brandLinks.listLinks, { brandId });
 
   return (
-    <div className="p-4 sm:p-8">
+    <div className="p-4 sm:p-6 lg:p-8">
       <div className="flex items-center gap-3 mb-6">
         <button
           onClick={onBack}
@@ -138,7 +144,7 @@ function BrandDetail({
             </span>
           </span>
         )}
-        <h1 className="font-semibold text-[20px] sm:text-[26px] text-[var(--text-primary)] tracking-[-0.02em] leading-tight">
+        <h1 className="font-semibold text-[26px] text-[var(--text-primary)] tracking-[-0.02em] leading-tight">
           {name}
         </h1>
       </div>
@@ -146,7 +152,7 @@ function BrandDetail({
       <div className="grid gap-4 lg:grid-cols-2 items-start">
         <Panel title="Important Files" count={docs?.length}>
           {docs === undefined ? (
-            <PanelEmpty>Loading...</PanelEmpty>
+            <SkeletonRows rows={3} what="files" />
           ) : docs.length === 0 ? (
             <PanelEmpty>No files shared for this brand.</PanelEmpty>
           ) : (
@@ -177,7 +183,7 @@ function BrandDetail({
 
         <Panel title="Important Links" count={links?.length}>
           {links === undefined ? (
-            <PanelEmpty>Loading...</PanelEmpty>
+            <SkeletonRows rows={3} what="links" />
           ) : links.length === 0 ? (
             <PanelEmpty>No links shared for this brand.</PanelEmpty>
           ) : (

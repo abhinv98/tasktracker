@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { isTaskOverdue, taskStatusMeta, TASK_STATUS_META } from "@/lib/status";
 import { useQuery } from "convex/react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { api } from "@/convex/_generated/api";
 import { Badge, Button, PageHeader, Panel, PanelEmpty, StatusBadge, TaskDetailModal, SkeletonPageHeader, SkeletonList } from "@/components/ui";
 import { FilterTray, SearchField, StatChips } from "@/components/ui/Tray";
@@ -59,17 +59,21 @@ export default function MyTasksPage() {
   const changeRequests = useQuery(api.approvals.listMyChangeRequests);
   const [openTaskId, setOpenTaskId] = useState<string | null>(null);
   const [navTaskId, setNavTaskId] = useState<string | null>(null);
+  // ?show=mine|supervising|review: the Dashboard's tiles open on the list their number counts.
+  const show = useSearchParams().get("show");
 
   // Filters
   const [statusFilter, setStatusFilter] = useState<string>("");
   const [brandFilter, setBrandFilter] = useState<string>("");
   const [search, setSearch] = useState("");
-  const [scope, setScope] = useState<"all" | "mine" | "supervising" | "changes">("all");
+  const [scope, setScope] = useState<"all" | "mine" | "supervising" | "review" | "changes">(
+    show === "review" || show === "supervising" || show === "mine" ? show : "all"
+  );
   const [hideDone, setHideDone] = useState(true);
 
   if (user === undefined || data === undefined) {
     return (
-      <div className="p-8">
+      <div className="p-4 sm:p-6 lg:p-8">
         <SkeletonPageHeader />
         <SkeletonList rows={6} what="your tasks" />
       </div>
@@ -77,7 +81,7 @@ export default function MyTasksPage() {
   }
   if (!user || data === null) {
     return (
-      <div className="p-8">
+      <div className="p-4 sm:p-6 lg:p-8">
         <p className="text-[15px] text-[var(--text-secondary)]">
           Access denied. My Tasks is for brand managers &amp; super-admins.
         </p>
@@ -105,6 +109,7 @@ export default function MyTasksPage() {
     if (brandFilter && t.brandId !== brandFilter) return false;
     if (hidingDone && t.status === "done") return false;
     if (scope === "changes" && !changes.has(t._id)) return false;
+    if (scope === "review" && !t.needsReview) return false;
     if (s) {
       const hay = [
         t.title,
@@ -144,20 +149,9 @@ export default function MyTasksPage() {
     return shown !== total ? `${shown} of ${total}` : `${shown}`;
   };
 
-  // "Awaiting my review" is Supervising narrowed to the Review status.
-  const chip =
-    scope === "supervising" && statusFilter === "review" ? "review" : scope;
-  const pickChip = (next: "all" | "mine" | "supervising" | "review" | "changes") => {
-    if (next === "review") {
-      setScope("supervising");
-      setStatusFilter("review");
-      return;
-    }
-    if (chip === "review") setStatusFilter("");
-    setScope(next);
-  };
-
-  const showMine = scope !== "supervising";
+  // "Awaiting my review" is Supervising narrowed to the tasks marked Review now: work on them waits on
+  // you, whatever the task's own status says.
+  const showMine = scope !== "supervising" && scope !== "review";
   const showSup = scope !== "mine";
 
   return (
@@ -172,8 +166,8 @@ export default function MyTasksPage() {
       <StatChips
         className="mb-4"
         label="Filter by whose tasks"
-        value={chip}
-        onChange={pickChip}
+        value={scope}
+        onChange={setScope}
         options={[
           { value: "all", label: "All open", count: counts.assignedToMeOpen + counts.supervisingOpen },
           { value: "mine", label: "Assigned to me", count: counts.assignedToMeOpen },
@@ -285,7 +279,7 @@ export default function MyTasksPage() {
       {/* Supervising */}
       {showSup && (
       <Panel
-        title={`Supervising: tasks I delegated (${countLabel(filteredSup.length, supervising)})`}
+        title={`Supervising: tasks I delegated or review (${countLabel(filteredSup.length, supervising)})`}
       >
         <p className="px-4 py-2.5 border-b border-[var(--border-subtle)] text-[12px] text-[var(--text-muted)]">
           Tracking progress, reviewing and marking these done is your
@@ -342,7 +336,8 @@ export default function MyTasksPage() {
                           className="-my-1"
                           onClick={(e) => {
                             e.stopPropagation();
-                            router.push("/deliverables");
+                            // Its deliverable on the tab it is on; the task itself if none was sent.
+                            router.push(`/deliverables?open=${t._id}&task=${t._id}`);
                           }}
                         >
                           <Eye className="h-3.5 w-3.5" />

@@ -3,7 +3,7 @@ import { v } from "convex/values";
 import { makeFunctionReference } from "convex/server";
 import { action, mutation, query } from "./_generated/server";
 import type { DataModel, Id } from "./_generated/dataModel";
-import { requireAdmin } from "./lib/guards";
+import { managesBrand, requireAdmin, requireBrandManager } from "./lib/guards";
 import { removeUserAndCleanup } from "./users";
 
 /** String refs avoid `api.*` here — prevents TS7022 circular inference (see passwordChange.ts). */
@@ -19,11 +19,11 @@ const getClientEmailRef = makeFunctionReference<
   string
 >("clientUsers:adminGetClientEmail");
 
-/** Guard behind adminCreateClientUser: caller must be admin, brand must exist, email must be unused. */
+/** Guard behind adminCreateClientUser: caller must manage the brand, brand must exist, email must be unused. */
 export const assertAdminAndEmailFree = query({
   args: { email: v.string(), brandId: v.id("brands") },
   handler: async (ctx, { email, brandId }) => {
-    await requireAdmin(ctx);
+    await requireBrandManager(ctx, brandId);
     const brand = await ctx.db.get(brandId);
     if (!brand) throw new Error("Brand not found");
     const existing = await ctx.db
@@ -35,13 +35,13 @@ export const assertAdminAndEmailFree = query({
   },
 });
 
-/** Guard behind adminResetClientPassword: caller must be admin, target must be a client account. */
+/** Guard behind adminResetClientPassword: target must be a client account, of a brand the caller manages. */
 export const adminGetClientEmail = query({
   args: { userId: v.id("users") },
   handler: async (ctx, { userId }) => {
-    await requireAdmin(ctx);
     const target = await ctx.db.get(userId);
-    if (!target || target.role !== "client") throw new Error("Client user not found");
+    if (!target || target.role !== "client" || !target.clientBrandId) throw new Error("Client user not found");
+    await requireBrandManager(ctx, target.clientBrandId);
     if (!target.email) throw new Error("Client user has no email");
     return target.email;
   },
@@ -102,12 +102,16 @@ export const adminResetClientPassword = action({
 export const listAllClientUsers = query({
   args: {},
   handler: async (ctx) => {
-    await requireAdmin(ctx);
-    const users = await ctx.db
+    const me = await requireAdmin(ctx);
+    const every = await ctx.db
       .query("users")
       .withIndex("by_role", (q) => q.eq("role", "client"))
       .collect();
-    const brandIds = [...new Set(users.map((u) => u.clientBrandId).filter(Boolean))];
+    const brandIds = [...new Set(every.map((u) => u.clientBrandId).filter(Boolean))];
+    // Only the logins of brands the caller manages; a super admin manages them all.
+    const mine = new Set<string>();
+    for (const id of brandIds) if (await managesBrand(ctx, me, id!)) mine.add(id!);
+    const users = every.filter((u) => u.clientBrandId && mine.has(u.clientBrandId));
     const brands = await Promise.all(brandIds.map((id) => ctx.db.get(id!)));
     const brandById = new Map(brands.filter(Boolean).map((b) => [b!._id, b!]));
     return users.map((u) => {
@@ -128,7 +132,7 @@ export const listAllClientUsers = query({
 export const listClientUsers = query({
   args: { brandId: v.id("brands") },
   handler: async (ctx, { brandId }) => {
-    await requireAdmin(ctx);
+    if (!(await managesBrand(ctx, await requireAdmin(ctx), brandId))) return [];
     const users = await ctx.db
       .query("users")
       .withIndex("by_client_brand", (q) => q.eq("clientBrandId", brandId))
@@ -148,9 +152,9 @@ export const listClientUsers = query({
 export const deleteClientUser = mutation({
   args: { userId: v.id("users") },
   handler: async (ctx, { userId }) => {
-    await requireAdmin(ctx);
     const target = await ctx.db.get(userId);
-    if (!target || target.role !== "client") throw new Error("Client user not found");
+    if (!target || target.role !== "client" || !target.clientBrandId) throw new Error("Client user not found");
+    await requireBrandManager(ctx, target.clientBrandId);
     await removeUserAndCleanup(ctx, userId);
   },
 });

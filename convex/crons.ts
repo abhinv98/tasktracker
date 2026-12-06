@@ -57,4 +57,7 @@ crons.interval(
 // Recorded sound from our own meetings that never became notes (convex/meet.ts).
 crons.daily("sweep meeting audio", { hourUTC: 21, minuteUTC: 30 }, internal.meet.sweepAudio, {});
 
+// Applicant counts on the lists of positions, counted again from the applications (recruitment.recountApplicants).
+crons.daily("recount applicants", { hourUTC: 20, minuteUTC: 50 }, internal.recruitment.recountApplicants);
+
 export default crons;

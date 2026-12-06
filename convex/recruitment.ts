@@ -14,6 +14,7 @@ import { mayRecruitFor, myCandidate, recruitAccess, type RecruitAccess } from ".
 import { ARCHIVED, addToCandidates, followApplication, rowsOf, settleTeams, standing, today, withTeam } from "./lib/candidates";
 import { livePositions, loadPipelines } from "./lib/pipelines";
 import { appliedIn, matches } from "./lib/applicantMatch";
+import { counted, keptCounts, recountJobs, store, tally } from "./lib/applicantCounts";
 import { dayStart, newest } from "./lib/recruitOverview";
 import { webAddress } from "./lib/links";
 import { mailProblem, stopsEverySend, textToHtml } from "./lib/mail";
@@ -145,23 +146,24 @@ async function positionsWithCounts(ctx: QueryCtx, from?: string, to?: string) {
   if (!access) return [];
   const live = livePositions(await ctx.db.query("recruitJobs").collect());
   const jobs = live.filter((j) => mayRecruitFor(access, j.sourceId));
-  const candidates = (await byApplied(ctx, from).collect()).filter((c) => appliedIn(c.createdAt, from, to));
   const at = positionOfApplicant(live);
+  // Applicants grouped by where they are filed and the role they named, each group counted by decision (lib/applicantCounts
+  // bucket, which MUST match positionStatus in src/lib/recruitStages.ts: the position page filters by it). Over all time the
+  // groups are kept in recruitCounts, once built; for some days, or until then, every applicant in them is read here.
+  const kept = from || to ? null : await keptCounts(ctx);
+  const groups = kept ?? tally((await byApplied(ctx, from).collect()).filter((c) => appliedIn(c.createdAt, from, to))).values();
 
   const none = () => ({ total: 0, fresh: 0, shortlisted: 0, onHold: 0, rejected: 0, lastApplied: 0 });
   const counts = new Map<number, ReturnType<typeof none>>();
-  for (const c of candidates) {
+  for (const g of groups) {
     // Each person once, under what they are for: a role's people are the role's, not its position's as well.
-    const acc = counts.get(at(c)) ?? none();
-    const st = c.stage ?? "applied";
-    acc.total++;
-    // MUST match positionStatus in src/lib/recruitStages.ts, which the position page filters by.
-    if (st === "applied") acc.fresh++;
-    else if (st === "on_hold") acc.onHold++;
-    else if (st === "rejected") acc.rejected++;
-    else acc.shortlisted++;
-    acc.lastApplied = Math.max(acc.lastApplied, c.createdAt ?? 0);
-    counts.set(at(c), acc);
+    const acc = counts.get(at(g)) ?? none();
+    for (const key of ["fresh", "shortlisted", "onHold", "rejected"] as const) {
+      acc[key] += g.counts[key];
+      acc.total += g.counts[key];
+    }
+    acc.lastApplied = Math.max(acc.lastApplied, g.counts.lastApplied);
+    counts.set(at(g), acc);
   }
 
   const withCounts = jobs.map((j) => ({
@@ -391,6 +393,7 @@ export const deleteCandidates = mutation({
     // For good, with their notes and history: HR's and the founders' to do.
     if (!access.full) throw new ConvexError("Only HR and super admins delete applicants");
     await requireCandidates(ctx, access, candidateIds);
+    const filed = new Set<number>();
     for (const id of candidateIds) {
       // Their notes and stage history go with them: nothing can show them once the person is gone.
       const activity = await ctx.db
@@ -398,8 +401,11 @@ export const deleteCandidates = mutation({
         .withIndex("by_candidate", (q) => q.eq("candidateId", id))
         .collect();
       for (const a of activity) await ctx.db.delete(a._id);
+      const c = await ctx.db.get(id);
+      if (c) filed.add(c.jobSourceId);
       await ctx.db.delete(id);
     }
+    await recountJobs(ctx, filed);
     const del = new Set<string>(candidateIds);
     // A pipeline candidate made from this application stays (it has its own
     // history), but stops pointing at an application that no longer exists.
@@ -436,7 +442,7 @@ export const addCandidate = mutation({
     age: v.optional(v.union(v.number(), v.null())),
   },
   handler: async (ctx, args) => {
-    requireJob(await requireRecruiter(ctx), args.jobSourceId);
+    requireJob(await requireFull(ctx), args.jobSourceId);
     if (!livePositions(await ctx.db.query("recruitJobs").collect()).some((j) => j.sourceId === args.jobSourceId)) {
       throw new Error("That position no longer exists");
     }
@@ -444,7 +450,7 @@ export const addCandidate = mutation({
     const email = clean(args.email, 200);
     if (!name) throw new Error("Name is required");
     if (!EMAIL.test(email)) throw new Error("A valid email is required");
-    return await ctx.db.insert("recruitCandidates", {
+    const doc = {
       jobSourceId: args.jobSourceId,
       name,
       email,
@@ -457,10 +463,13 @@ export const addCandidate = mutation({
       expectedCtc: clean(args.expectedCtc, 100),
       noticePeriod: clean(args.noticePeriod, 100),
       age: args.age ?? null,
-      status: "active",
+      status: "active" as const,
       statusUpdatedAt: null,
       createdAt: Date.now(),
-    });
+    };
+    const id = await ctx.db.insert("recruitCandidates", doc);
+    await counted(ctx, null, doc);
+    return id;
   },
 });
 
@@ -473,7 +482,7 @@ export const saveTemplate = mutation({
     body: v.string(),
   },
   handler: async (ctx, { templateId, jobSourceId, name, subject, body }) => {
-    const access = await requireRecruiter(ctx);
+    const access = await requireFull(ctx);
     requireJob(access, jobSourceId);
     if (!name.trim() || !subject.trim()) throw new Error("Name and subject are required");
     if (templateId) {
@@ -495,7 +504,7 @@ export const deleteTemplate = mutation({
   handler: async (ctx, { templateId }) => {
     const template = await ctx.db.get(templateId);
     if (!template) return;
-    requireJob(await requireRecruiter(ctx), template.jobSourceId);
+    requireJob(await requireFull(ctx), template.jobSourceId);
     await ctx.db.delete(templateId);
   },
 });
@@ -524,9 +533,11 @@ export const setStage = mutation({
     const { userId, user } = access;
     const authorName = user.name ?? user.email ?? "HR";
     const now = Date.now();
+    // Read once for the whole press: it writes applications and Candidates rows, never positions, rounds, pipelines or teams.
+    const book = await loadPipelines(ctx);
     if (ONTO_CANDIDATES.includes(stage)) {
       // Candidates has no place for someone whose position is gone.
-      const live = new Set(livePositions(await ctx.db.query("recruitJobs").collect()).map((j) => j.sourceId));
+      const live = new Set(livePositions(book.jobs).map((j) => j.sourceId));
       for (const id of candidateIds) {
         const c = await ctx.db.get(id);
         if (c && !live.has(c.jobSourceId)) throw new Error(`${c.name}'s position was removed. Move them to another position first.`);
@@ -541,13 +552,14 @@ export const setStage = mutation({
       const c = await ctx.db.get(id);
       if (c && (c.stage ?? "applied") !== stage) changing.push(id);
     }
-    const reopened = await followApplication(ctx, async (row) => access.full || !!(await myCandidate(ctx, row._id, access)), changing, stage);
+    const reopened = await followApplication(ctx, async (row) => access.full || !!(await myCandidate(ctx, row._id, access)), changing, stage, book, userId);
     for (const id of candidateIds) {
       const c = await ctx.db.get(id);
       if (!c) continue;
       const from = c.stage ?? "applied";
       if (from === stage && !note) continue;
       await ctx.db.patch(id, { stage, stageUpdatedAt: now });
+      await counted(ctx, c, { ...c, stage });
       await ctx.db.insert("recruitActivity", {
         candidateId: id,
         kind: "stage",
@@ -568,26 +580,25 @@ export const setStage = mutation({
         const c = await ctx.db.get(id);
         if (c) people.push(c);
       }
-      added = await addToCandidates(ctx, access, people, undefined, team);
+      added = await addToCandidates(ctx, access, people, undefined, team, book);
       // Shortlisted from a team's entry: whoever comes back for it, or was not decided yet, is that team's.
       const ids = new Set<string>(candidateIds);
-      const book = team ? await loadPipelines(ctx) : null;
-      const root = (id: number | null) => book?.jobs.find((j) => j.sourceId === id)?.parentSourceId ?? id;
+      const root = (id: number | null) => book.jobs.find((j) => j.sourceId === id)?.parentSourceId ?? id;
       const filed = new Map(people.map((c) => [String(c._id), c.jobSourceId]));
-      for (const row of book ? await rowsOf(ctx, "pipeline") : []) {
+      for (const row of team ? await rowsOf(ctx, "pipeline") : []) {
         const id = String(row.fields.applicantId ?? "");
-        const job = book!.jobOf(row);
-        const { teams, divide } = book!.teamsOf(job);
+        const job = book.jobOf(row);
+        const { teams, divide } = book.teamsOf(job);
         // Their row for this position, not one they have in another's round.
         if (!ids.has(id) || standing(row.fields) !== "Active" || root(job) !== root(filed.get(id) ?? null)) continue;
-        if (teams.length < 2 || divide || !teams.includes(team!) || book!.teamOf(row) === team) continue;
-        if (book!.teamOf(row) && !reopened.has(id)) continue;
+        if (teams.length < 2 || divide || !teams.includes(team!) || book.teamOf(row) === team) continue;
+        if (book.teamOf(row) && !reopened.has(id)) continue;
         if (!access.full && !(await myCandidate(ctx, row._id, access))) continue;
-        await ctx.db.patch(row._id, { fields: withTeam(row, team, book!), updatedAt: now });
+        await ctx.db.patch(row._id, { fields: withTeam(row, team, book), updatedAt: now });
         teamed++;
       }
     }
-    await settleTeams(ctx);
+    await settleTeams(ctx, book);
     return { updated, added: Math.min(added + reopened.size, new Set(candidateIds).size), teamed };
   },
 });
@@ -765,6 +776,17 @@ export const getCandidate = query({
 
 /* ── Campaigns ─────────────────────────────────────────────── */
 
+/** A campaign's members this person may see: a campaign can hold people from more than one position. */
+async function membersSeen(ctx: QueryCtx, access: RecruitAccess, ids: Id<"recruitCandidates">[] = []) {
+  if (access.full) return ids;
+  const seen = [];
+  for (const id of ids) {
+    const c = await ctx.db.get(id);
+    if (c && mayRecruitFor(access, c.jobSourceId)) seen.push(id);
+  }
+  return seen;
+}
+
 /** Campaigns with member counts and their own send results. */
 export const listCampaigns = query({
   args: { jobSourceId: v.optional(v.number()) },
@@ -784,17 +806,17 @@ export const listCampaigns = query({
     const logs = await ctx.db.query("recruitEmailLogs").collect();
     rows.sort((a, b) => b.startDate - a.startDate);
 
-    return rows.map((c) => {
+    return Promise.all(rows.map(async (c) => {
       const mine = logs.filter((l) => l.campaignSourceId === c.sourceId);
       return {
         ...c,
-        memberCount: (c.candidateIds ?? []).length,
+        memberCount: (await membersSeen(ctx, access, c.candidateIds)).length,
         jobName: jobs.find((j) => j.sourceId === c.jobSourceId)?.name ?? "Unknown",
         sent: mine.filter((l) => l.status === "sent").length,
         failed: mine.filter((l) => l.status === "failed").length,
         isOpen: c.endDate == null,
       };
-    });
+    }));
   },
 });
 
@@ -817,6 +839,7 @@ export const getCampaign = query({
     const jobs = await ctx.db.query("recruitJobs").collect();
     return {
       ...c,
+      candidateIds: await membersSeen(ctx, access, c.candidateIds),
       members,
       jobName: jobs.find((j) => j.sourceId === c.jobSourceId)?.name ?? "Unknown",
     };
@@ -831,7 +854,7 @@ export const createCampaign = mutation({
     notes: v.optional(v.string()),
   },
   handler: async (ctx, { name, jobSourceId, candidateIds, notes }) => {
-    const access = await requireRecruiter(ctx);
+    const access = await requireFull(ctx);
     requireJob(access, jobSourceId);
     await requireCandidates(ctx, access, candidateIds);
     const { userId } = access;
@@ -863,7 +886,7 @@ export const updateCampaignMembers = mutation({
     remove: v.optional(v.array(v.id("recruitCandidates"))),
   },
   handler: async (ctx, { campaignId, add, remove }) => {
-    const access = await requireRecruiter(ctx);
+    const access = await requireFull(ctx);
     const c = await ctx.db.get(campaignId);
     if (!c) throw new Error("Campaign not found");
     requireJob(access, c.jobSourceId);
@@ -882,7 +905,7 @@ export const closeCampaign = mutation({
   handler: async (ctx, { campaignId, reopen }) => {
     const c = await ctx.db.get(campaignId);
     if (!c) throw new Error("Campaign not found");
-    requireJob(await requireRecruiter(ctx), c.jobSourceId);
+    requireJob(await requireFull(ctx), c.jobSourceId);
     await ctx.db.patch(campaignId, { endDate: reopen ? null : Date.now() });
   },
 });
@@ -892,7 +915,7 @@ export const deleteCampaign = mutation({
   handler: async (ctx, { campaignId }) => {
     const c = await ctx.db.get(campaignId);
     if (!c) return;
-    requireJob(await requireRecruiter(ctx), c.jobSourceId);
+    requireJob(await requireFull(ctx), c.jobSourceId);
     // Only the grouping goes; the candidates and their send history stay.
     await ctx.db.delete(campaignId);
   },
@@ -930,7 +953,7 @@ function fillPlaceholders(text: string, c: Fillable, jobName: string, html = fal
 /** The filled-in text can end up anywhere the template's author points it (an image address, say). */
 function requirePayFor(access: RecruitAccess, template: Doc<"recruitTemplates">) {
   if (!access.pay && /\{\{\s*(currentctc|expectedctc)\s*\}\}/i.test(`${template.subject} ${template.body}`)) {
-    throw new Error("This template includes the candidate's CTC, which you do not see. Ask HR to send it.");
+    throw new Error("This template includes the candidate's CTC, which you do not see. Pick another template, or write the email yourself.");
   }
 }
 
@@ -941,8 +964,8 @@ export const _loadSendContext = internalQuery({
     campaignSourceId: v.optional(v.number()),
   },
   handler: async (ctx, { candidateIds, templateId, campaignSourceId }) => {
-    // Auth carries over from the calling action; gates sendTemplateEmail.
-    const access = await requireRecruiter(ctx);
+    // Auth carries over from the calling action; gates sendTemplateEmail, which is HR's as its screen is.
+    const access = await requireFull(ctx);
     const template = await ctx.db.get(templateId);
     if (!template) throw new Error("Template not found");
     requireJob(access, template.jobSourceId);
@@ -1093,7 +1116,7 @@ const csvRow = v.object({
 export const importApplicants = mutation({
   args: { jobSourceId: v.number(), rows: v.array(csvRow) },
   handler: async (ctx, { jobSourceId, rows }) => {
-    requireJob(await requireRecruiter(ctx), jobSourceId);
+    requireJob(await requireFull(ctx), jobSourceId);
     if (rows.length > 300) throw new Error("300 rows at a time");
     const job = livePositions(await ctx.db.query("recruitJobs").collect()).find((j) => j.sourceId === jobSourceId);
     if (!job) throw new Error("That position no longer exists");
@@ -1141,6 +1164,7 @@ export const importApplicants = mutation({
       });
       added++;
     }
+    if (added) await recountJobs(ctx, [filedUnder]);
     return { added, already, invalid };
   },
 });
@@ -1376,7 +1400,7 @@ export const apply = mutation({
       return { success: true, saved: false };
     }
 
-    await ctx.db.insert("recruitCandidates", {
+    const doc = {
       jobSourceId,
       ...(opening?.roundId ? { roundId: opening.roundId } : {}),
       name,
@@ -1390,11 +1414,13 @@ export const apply = mutation({
       currentCtc: clean(args.currentCtc, 100),
       expectedCtc: clean(args.expectedCtc, 100),
       noticePeriod: clean(args.noticePeriod, 100),
-      status: "active",
+      status: "active" as const,
       statusUpdatedAt: null,
-      stage: "applied",
+      stage: "applied" as const,
       createdAt: now,
-    });
+    };
+    await ctx.db.insert("recruitCandidates", doc);
+    await counted(ctx, null, doc);
     return { success: true, saved: true };
   },
 });
@@ -1507,12 +1533,14 @@ export const importFromCultform = internalMutation({
       } else done.unchanged++;
     }
 
+    const filed = new Set<number>();
     for (const c of args.candidates ?? []) {
       const existing = await ctx.db
         .query("recruitCandidates")
         .withIndex("by_source", (q) => q.eq("sourceId", c.sourceId))
         .first();
       const stage = STAGE_FROM_STATUS[c.status];
+      filed.add(existing?.jobSourceId ?? c.jobSourceId);
       if (!existing) {
         const stageUpdatedAt = c.statusUpdatedAt ?? c.createdAt;
         await ctx.db.insert("recruitCandidates", {
@@ -1537,6 +1565,7 @@ export const importFromCultform = internalMutation({
         done.updated++;
       } else done.unchanged++;
     }
+    await recountJobs(ctx, filed);
 
     if (args.templates?.length) {
       const all = await ctx.db.query("recruitTemplates").collect();
@@ -1618,9 +1647,24 @@ export const backfillStages = internalMutation({
         stage: MAP[r.status] ?? "applied",
         stageUpdatedAt: r.statusUpdatedAt ?? r.createdAt ?? undefined,
       });
+      await counted(ctx, r, { ...r, stage: MAP[r.status] ?? "applied" });
       updated++;
     }
     return { total: rows.length, updated };
+  },
+});
+
+/**
+ * Every applicant counted again into recruitCounts (lib/applicantCounts.ts). Run it once after the deploy
+ * that adds the table: until then the lists of positions count every applicant themselves. It also runs
+ * every night (crons.ts). `changed` above 0 on a night means something wrote around the counts.
+ *   npx convex run recruitment:recountApplicants
+ */
+export const recountApplicants = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const now = tally(await ctx.db.query("recruitCandidates").collect());
+    return { groups: now.size, changed: await store(ctx, await ctx.db.query("recruitCounts").collect(), now) };
   },
 });
 

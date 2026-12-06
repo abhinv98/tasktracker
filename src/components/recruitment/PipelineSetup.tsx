@@ -5,7 +5,7 @@ import { useMutation } from "convex/react";
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Copy, GripVertical, Minus, Plus, Trash2, X } from "lucide-react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
-import { Button, Modal, useConfirm, useToast } from "@/components/ui";
+import { Button, Modal, SegmentedTabs, useConfirm, useToast } from "@/components/ui";
 import { fieldBaseClass, fieldClass, iconButtonClass, iconButtonDangerClass } from "@/components/ui/classes";
 import { MAX_STEPS, STANDARD, STEP_KINDS, fitStage, newStep, reshape, shapeOf, type Shape, type Step, type StepKind } from "@/convex/lib/hirePipeline";
 import { plainMessage } from "@/components/ui/Toast";
@@ -219,20 +219,15 @@ export function PipelineEditor({
       <div className="mb-4 grid gap-4 rounded-lg border border-[var(--border)] bg-white p-4 sm:grid-cols-3">
         <div>
           <span className={LABEL}>Screening first</span>
-          <div role="group" aria-label="Screening first" className="inline-flex rounded-control border border-[var(--border)] p-0.5">
-            {[true, false].map((on) => (
-              <button
-                key={String(on)}
-                type="button"
-                aria-pressed={shape.screening === on}
-                onClick={() => answer({ screening: on })}
-                className={`h-[26px] rounded-[7px] px-3 text-[12px] font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-admin)] ${
-                  shape.screening === on ? "bg-[var(--text-primary)] text-white" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                {on ? "Yes" : "No"}
-              </button>
-            ))}
+          <div role="group" aria-label="Screening first">
+            <SegmentedTabs
+              value={shape.screening ? "yes" : "no"}
+              options={[
+                { value: "yes", label: "Yes" },
+                { value: "no", label: "No" },
+              ]}
+              onChange={(v) => answer({ screening: v === "yes" })}
+            />
           </div>
         </div>
         <div>

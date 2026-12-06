@@ -4,7 +4,7 @@ import { useQuery } from "convex/react";
 import { useState } from "react";
 import { api } from "@/convex/_generated/api";
 import { Badge, Button, EmptyState, PageHeader, SkeletonPageHeader, SkeletonList, StatStrip, StatTile, StatusBadge } from "@/components/ui";
-import { taskStatusMeta } from "@/lib/status";
+import { TASK_STATUS_META, taskStatusMeta } from "@/lib/status";
 import { BRIEF_STATUS_COLORS, BRIEF_STATUS_LABELS } from "@/lib/statusColors";
 import {
   ChevronDown,
@@ -15,14 +15,6 @@ import {
 } from "lucide-react";
 import { flushSync } from "react-dom";
 import { briefTypeLabel } from "@/lib/briefTypes";
-
-// Labels for the text export only; on screen, statuses come from the lib.
-const STATUS_CONFIG: Record<string, { label: string; color: string }> = {
-  pending: { label: "Pending", color: "#6b7280" },
-  "in-progress": { label: "In Progress", color: "#f59e0b" },
-  review: { label: "Review", color: "#8b5cf6" },
-  done: { label: "Done", color: "#10b981" },
-};
 
 const DELIVERABLE_STATUS: Record<string, { label: string; variant: "neutral" | "employee" | "danger" }> = {
   pending: { label: "Pending", variant: "neutral" },
@@ -80,7 +72,7 @@ export default function HistoryPage() {
         lines.push(`  Brief: ${brief.title} [${brief.status}]`);
 
         for (const task of brief.tasks) {
-          const sl = STATUS_CONFIG[task.status]?.label ?? task.status;
+          const sl = TASK_STATUS_META[task.status]?.label ?? task.status;
           lines.push(`    Task: ${task.title} - ${sl} (${task.duration})`);
 
           for (const del of task.deliverables) {
@@ -136,7 +128,7 @@ export default function HistoryPage() {
 
   if (!user) {
     return (
-      <div className="p-8">
+      <div className="p-4 sm:p-6 lg:p-8">
         <SkeletonPageHeader />
         <SkeletonList rows={6} what="your history" />
       </div>
@@ -175,17 +167,17 @@ export default function HistoryPage() {
           {showExportMenu && (
             <>
               <div className="fixed inset-0 z-40" onClick={() => setShowExportMenu(false)} />
-              <div className="absolute right-0 mt-1 w-40 bg-white rounded-lg shadow-lg border border-[var(--border)] z-50 overflow-hidden">
+              <div className="absolute right-0 mt-1 w-40 flex flex-col gap-0.5 bg-white rounded-xl shadow-lg border border-[var(--border)] z-50 p-1">
                 <button
                   onClick={handleExportText}
-                  className="w-full flex items-center gap-2 px-3 py-2 text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors text-left"
+                  className="w-full flex items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors text-left"
                 >
                   <FileText className="w-3.5 h-3.5 text-[var(--text-muted)]" />
                   Export as Text
                 </button>
                 <button
                   onClick={handleExportPDF}
-                  className="w-full flex items-center gap-2 px-3 py-2 text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors text-left"
+                  className="w-full flex items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors text-left"
                 >
                   <Download className="w-3.5 h-3.5 text-[var(--text-muted)]" />
                   Export as PDF

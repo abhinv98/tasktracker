@@ -3,8 +3,9 @@
 import { useMutation, useQuery } from "convex/react";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "@/convex/_generated/api";
+import { useOpenParam } from "@/lib/useOpenParam";
 import { Id } from "@/convex/_generated/dataModel";
-import { Badge, Button, Card, ConfirmModal, EmptyState, PageHeader, Panel, PanelEmpty, SegmentedTabs, StatStrip, StatTile, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, useToast, useConfirm } from "@/components/ui";
+import { Badge, Button, Card, ConfirmModal, DatePicker, EmptyState, Modal, PageHeader, Panel, PanelEmpty, SegmentedTabs, SkeletonTable, SkeletonTiles, StatStrip, StatTile, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, useToast, useConfirm } from "@/components/ui";
 import {
   Banknote,
   FileText,
@@ -139,7 +140,7 @@ function LineItemEditor({
               onClick={() => onChange(items.filter((_, idx) => idx !== i))}
               disabled={items.length === 1}
               aria-label="Remove line"
-              className="inline-flex items-center justify-center h-7 w-7 rounded-md text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--danger-dim)] transition-colors disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[var(--text-muted)]"
+              className="inline-flex items-center justify-center justify-self-center h-6 w-6 rounded-md text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--danger-dim)] transition-colors disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[var(--text-muted)]"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -223,10 +224,17 @@ export default function InvoicesPage() {
   const [showNewInvoiceMenu, setShowNewInvoiceMenu] = useState(false);
   // Invoice detail
   const [detailInvoiceId, setDetailInvoiceId] = useState<string | null>(null);
+  // ?open=<id>: an invoice opens on Invoices; a quotation is marked on Quotations.
+  useOpenParam(invoices !== undefined && quotations !== undefined, (id) => {
+    if (invoices?.some((i) => i._id === id)) {
+      setTab("invoices");
+      setDetailInvoiceId(id);
+    } else if (quotations?.some((q) => q._id === id)) setTab("quotations");
+  });
 
   if (user && !isSuperAdmin) {
     return (
-      <div className="p-8 text-center text-[13px] text-[var(--text-muted)]">
+      <div className="p-4 sm:p-6 lg:p-8 text-center text-[13px] text-[var(--text-muted)]">
         This area is restricted to super admins.
       </div>
     );
@@ -308,13 +316,13 @@ export default function InvoicesPage() {
             {showNewInvoiceMenu && (
               <>
                 <div className="fixed inset-0 z-30" onClick={() => setShowNewInvoiceMenu(false)} />
-                <div className="absolute right-0 top-full mt-1 z-40 w-[240px] rounded-lg border border-[var(--border)] bg-white shadow-lg py-1 text-[13px]">
+                <div className="absolute right-0 top-full mt-1 z-40 w-[240px] flex flex-col gap-0.5 rounded-xl border border-[var(--border)] bg-white shadow-lg p-1 text-[13px]">
                   <button
                     onClick={() => {
                       setInvoiceModal({ source: "generated" });
                       setShowNewInvoiceMenu(false);
                     }}
-                    className="flex items-start gap-2 px-3 py-2 w-full hover:bg-[var(--bg-hover)] text-left transition-colors"
+                    className="flex items-start gap-2 rounded-lg px-2 py-1.5 w-full hover:bg-[var(--bg-hover)] text-left transition-colors"
                   >
                     <FileText className="h-4 w-4 text-[var(--text-muted)] shrink-0 mt-0.5" />
                     <span>
@@ -327,7 +335,7 @@ export default function InvoicesPage() {
                       setInvoiceModal({ source: "external" });
                       setShowNewInvoiceMenu(false);
                     }}
-                    className="flex items-start gap-2 px-3 py-2 w-full hover:bg-[var(--bg-hover)] text-left transition-colors"
+                    className="flex items-start gap-2 rounded-lg px-2 py-1.5 w-full hover:bg-[var(--bg-hover)] text-left transition-colors"
                   >
                     <Upload className="h-4 w-4 text-[var(--text-muted)] shrink-0 mt-0.5" />
                     <span>
@@ -398,7 +406,7 @@ export default function InvoicesPage() {
 
 function OverviewTab({ overview }: { overview: any }) {
   if (overview === undefined)
-    return <p className="text-[13px] text-[var(--text-muted)] py-8">Loading…</p>;
+    return <SkeletonTiles count={4} className="grid grid-cols-2 gap-3 lg:grid-cols-4" what="the overview" />;
 
   return (
     <div className="space-y-4">
@@ -491,7 +499,7 @@ function QuotationsTab({
   }
 
   if (quotations === undefined)
-    return <p className="text-[13px] text-[var(--text-muted)] py-8">Loading…</p>;
+    return <SkeletonTable rows={5} cols={7} what="quotations" />;
   if (quotations.length === 0)
     return (
       <EmptyState
@@ -518,7 +526,7 @@ function QuotationsTab({
           {quotations.map((q) => {
             const meta = QUOTE_STATUS[q.status] ?? QUOTE_STATUS.draft;
             return (
-              <TableRow key={q._id}>
+              <TableRow key={q._id} openId={q._id}>
                 <TableCell className="font-medium">{q.quoteNumber}</TableCell>
                 <TableCell>
                   <span className="inline-flex items-center gap-1.5">
@@ -613,20 +621,13 @@ function QuotationsTab({
       />
 
       {convertId && (
-        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
-          <Card className="w-full max-w-sm shadow-lg">
-            <h3 className="font-semibold text-[15px] text-[var(--text-primary)] mb-3">
-              Convert to invoice
-            </h3>
-            <label className={labelCls}>Due date (optional)</label>
-            <input
-              type="date"
-              value={convertDue}
-              onChange={(e) => setConvertDue(e.target.value)}
-              className={inputCls}
-            />
-            <div className="flex items-center gap-2 mt-4">
-              <Button variant="ghost" onClick={() => setConvertId(null)} className="flex-1">
+        <Modal
+          open
+          onClose={() => setConvertId(null)}
+          title="Convert to invoice"
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => setConvertId(null)}>
                 Cancel
               </Button>
               <Button
@@ -642,13 +643,19 @@ function QuotationsTab({
                   );
                   setConvertId(null);
                 }}
-                className="flex-1"
               >
                 Create invoice
               </Button>
-            </div>
-          </Card>
-        </div>
+            </>
+          }
+        >
+          <label className={labelCls}>Due date (optional)</label>
+          <DatePicker
+            value={convertDue}
+            onChange={setConvertDue}
+            className="w-full"
+          />
+        </Modal>
       )}
     </>
   );
@@ -680,7 +687,7 @@ function InvoicesTab({
   onOpen: (id: string) => void;
 }) {
   if (invoices === undefined)
-    return <p className="text-[13px] text-[var(--text-muted)] py-8">Loading…</p>;
+    return <SkeletonTable rows={5} cols={8} what="invoices" />;
   if (invoices.length === 0)
     return (
       <EmptyState
@@ -824,71 +831,66 @@ function QuotationModal({
   }
 
   return (
-    <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
-      <Card className="w-full max-w-2xl max-h-[90vh] overflow-y-auto">
-        <div className="flex items-center justify-between mb-4">
-          <h3 className="font-semibold text-[15px] text-[var(--text-primary)]">
-            {editId ? "Edit quotation (draft)" : "New quotation"}
-          </h3>
-          <button onClick={onClose} aria-label="Close" className="inline-flex items-center justify-center h-control w-control rounded-control text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors shrink-0">
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        <div className="grid grid-cols-2 gap-3 mb-4">
-          <div>
-            <label className={labelCls}>Brand (client)</label>
-            <select
-              value={brandId}
-              onChange={(e) => setBrandId(e.target.value)}
-              disabled={!!editId}
-              className={inputCls + " appearance-none cursor-pointer disabled:opacity-60"}
-            >
-              <option value="">Choose brand…</option>
-              {brands.map((b: any) => (
-                <option key={b._id} value={b._id}>{b.name}</option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className={labelCls}>Project name</label>
-            <input
-              value={projectName}
-              onChange={(e) => setProjectName(e.target.value)}
-              placeholder="e.g. Diwali Campaign 2026"
-              className={inputCls}
-            />
-          </div>
-        </div>
-
-        <LineItemEditor items={items} onChange={setItems} gstPercent={gst} onGstChange={setGst} />
-
-        <div className="grid grid-cols-2 gap-3 mt-4">
-          <div>
-            <label className={labelCls}>Valid until (optional)</label>
-            <input type="date" value={validUntil} onChange={(e) => setValidUntil(e.target.value)} className={inputCls} />
-          </div>
-          <div>
-            <label className={labelCls}>Notes (optional)</label>
-            <input
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              placeholder="Payment terms, scope notes…"
-              className={inputCls}
-            />
-          </div>
-        </div>
-
-        <div className="flex items-center justify-end gap-2 mt-5">
+    <Modal
+      open
+      onClose={onClose}
+      title={editId ? "Edit quotation (draft)" : "New quotation"}
+      size="lg"
+      footer={
+        <>
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
           <Button onClick={handleSave} disabled={!valid || saving} loading={saving}>
             {editId ? "Save changes" : "Create draft"}
           </Button>
-        </div>
-      </Card>
+        </>
+      }
+    >
+    <div className="grid grid-cols-2 gap-3 mb-4">
+      <div>
+        <label className={labelCls}>Brand (client)</label>
+        <select
+          value={brandId}
+          onChange={(e) => setBrandId(e.target.value)}
+          disabled={!!editId}
+          className={inputCls + " cursor-pointer disabled:opacity-60"}
+        >
+          <option value="">Choose brand…</option>
+          {brands.map((b: any) => (
+            <option key={b._id} value={b._id}>{b.name}</option>
+          ))}
+        </select>
+      </div>
+      <div>
+        <label className={labelCls}>Project name</label>
+        <input
+          value={projectName}
+          onChange={(e) => setProjectName(e.target.value)}
+          placeholder="e.g. Diwali Campaign 2026"
+          className={inputCls}
+        />
+      </div>
     </div>
+
+    <LineItemEditor items={items} onChange={setItems} gstPercent={gst} onGstChange={setGst} />
+
+    <div className="grid grid-cols-2 gap-3 mt-4">
+      <div>
+        <label className={labelCls}>Valid until (optional)</label>
+        <DatePicker value={validUntil} onChange={setValidUntil} className="w-full" />
+      </div>
+      <div>
+        <label className={labelCls}>Notes (optional)</label>
+        <input
+          value={notes}
+          onChange={(e) => setNotes(e.target.value)}
+          placeholder="Payment terms, scope notes…"
+          className={inputCls}
+        />
+      </div>
+    </div>
+    </Modal>
   );
 }
 
@@ -979,102 +981,97 @@ function NewInvoiceModal({
   }
 
   return (
-    <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
-      <Card className="w-full max-w-2xl max-h-[90vh] overflow-y-auto">
-        <div className="flex items-center justify-between mb-4">
-          <h3 className="font-semibold text-[15px] text-[var(--text-primary)]">
-            {source === "generated" ? "Generate invoice" : "Track external invoice"}
-          </h3>
-          <button onClick={onClose} aria-label="Close" className="inline-flex items-center justify-center h-control w-control rounded-control text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors shrink-0">
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        <div className="grid grid-cols-3 gap-3 mb-4">
-          <div>
-            <label className={labelCls}>Brand (client)</label>
-            <select
-              value={brandId}
-              onChange={(e) => setBrandId(e.target.value)}
-              className={inputCls + " appearance-none cursor-pointer"}
-            >
-              <option value="">Choose brand…</option>
-              {brands.map((b: any) => (
-                <option key={b._id} value={b._id}>{b.name}</option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className={labelCls}>Issue date</label>
-            <input type="date" value={issueDate} onChange={(e) => setIssueDate(e.target.value)} className={inputCls} />
-          </div>
-          <div>
-            <label className={labelCls}>Due date (optional)</label>
-            <input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} className={inputCls} />
-          </div>
-        </div>
-
-        {source === "generated" ? (
-          <LineItemEditor items={items} onChange={setItems} gstPercent={gst} onGstChange={setGst} />
-        ) : (
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className={labelCls}>Invoice number</label>
-              <input
-                value={number}
-                onChange={(e) => setNumber(e.target.value)}
-                placeholder="As it appears on the invoice"
-                className={inputCls}
-              />
-            </div>
-            <div>
-              <label className={labelCls}>Total amount (₹, incl. tax)</label>
-              <input
-                type="number"
-                min={0}
-                value={amount}
-                onChange={(e) => setAmount(e.target.value)}
-                className={inputCls}
-              />
-            </div>
-            <div className="col-span-2">
-              <label className={labelCls}>Invoice PDF (optional)</label>
-              <label className="flex items-center gap-2 px-3 py-2.5 rounded-md border border-dashed border-[var(--border-strong)] cursor-pointer hover:bg-[var(--bg-hover)] transition-colors">
-                <Upload className="h-4 w-4 text-[var(--text-muted)]" />
-                <span className="text-[13px] text-[var(--text-secondary)] truncate">
-                  {pdfFile ? pdfFile.name : "Attach the invoice PDF"}
-                </span>
-                <input
-                  type="file"
-                  accept="application/pdf"
-                  className="hidden"
-                  onChange={(e) => setPdfFile(e.target.files?.[0] ?? null)}
-                />
-              </label>
-            </div>
-          </div>
-        )}
-
-        <div className="mt-4">
-          <label className={labelCls}>Notes (optional)</label>
-          <input
-            value={notes}
-            onChange={(e) => setNotes(e.target.value)}
-            placeholder="Internal note about this invoice"
-            className={inputCls}
-          />
-        </div>
-
-        <div className="flex items-center justify-end gap-2 mt-5">
+    <Modal
+      open
+      onClose={onClose}
+      title={source === "generated" ? "Generate invoice" : "Track external invoice"}
+      size="lg"
+      footer={
+        <>
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
           <Button onClick={handleSave} disabled={!valid || saving} loading={saving}>
             {source === "generated" ? "Create draft" : "Track invoice"}
           </Button>
-        </div>
-      </Card>
+        </>
+      }
+    >
+    <div className="grid grid-cols-3 gap-3 mb-4">
+      <div>
+        <label className={labelCls}>Brand (client)</label>
+        <select
+          value={brandId}
+          onChange={(e) => setBrandId(e.target.value)}
+          className={inputCls + " cursor-pointer"}
+        >
+          <option value="">Choose brand…</option>
+          {brands.map((b: any) => (
+            <option key={b._id} value={b._id}>{b.name}</option>
+          ))}
+        </select>
+      </div>
+      <div>
+        <label className={labelCls}>Issue date</label>
+        <DatePicker value={issueDate} onChange={setIssueDate} className="w-full" />
+      </div>
+      <div>
+        <label className={labelCls}>Due date (optional)</label>
+        <DatePicker value={dueDate} onChange={setDueDate} className="w-full" />
+      </div>
     </div>
+
+    {source === "generated" ? (
+      <LineItemEditor items={items} onChange={setItems} gstPercent={gst} onGstChange={setGst} />
+    ) : (
+      <div className="grid grid-cols-2 gap-3">
+        <div>
+          <label className={labelCls}>Invoice number</label>
+          <input
+            value={number}
+            onChange={(e) => setNumber(e.target.value)}
+            placeholder="As it appears on the invoice"
+            className={inputCls}
+          />
+        </div>
+        <div>
+          <label className={labelCls}>Total amount (₹, incl. tax)</label>
+          <input
+            type="number"
+            min={0}
+            value={amount}
+            onChange={(e) => setAmount(e.target.value)}
+            className={inputCls}
+          />
+        </div>
+        <div className="col-span-2">
+          <label className={labelCls}>Invoice PDF (optional)</label>
+          <label className="flex items-center gap-2 px-3 py-2.5 rounded-md border border-dashed border-[var(--border-strong)] cursor-pointer hover:bg-[var(--bg-hover)] transition-colors">
+            <Upload className="h-4 w-4 text-[var(--text-muted)]" />
+            <span className="text-[13px] text-[var(--text-secondary)] truncate">
+              {pdfFile ? pdfFile.name : "Attach the invoice PDF"}
+            </span>
+            <input
+              type="file"
+              accept="application/pdf"
+              className="hidden"
+              onChange={(e) => setPdfFile(e.target.files?.[0] ?? null)}
+            />
+          </label>
+        </div>
+      </div>
+    )}
+
+    <div className="mt-4">
+      <label className={labelCls}>Notes (optional)</label>
+      <input
+        value={notes}
+        onChange={(e) => setNotes(e.target.value)}
+        placeholder="Internal note about this invoice"
+        className={inputCls}
+      />
+    </div>
+    </Modal>
   );
 }
 
@@ -1274,7 +1271,7 @@ function InvoiceDetailModal({
                   }
                   disabled={busy}
                   aria-label="Remove payment"
-                  className="ml-auto inline-flex items-center justify-center h-7 w-7 shrink-0 rounded-md text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--danger-dim)] transition-colors"
+                  className="ml-auto inline-flex items-center justify-center h-6 w-6 shrink-0 rounded-md text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--danger-dim)] transition-colors"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
@@ -1290,11 +1287,11 @@ function InvoiceDetailModal({
             </div>
             <div>
               <label className={labelCls}>Date</label>
-              <input type="date" value={payDate} onChange={(e) => setPayDate(e.target.value)} className={inputCls} />
+              <DatePicker value={payDate} onChange={setPayDate} className="w-full" />
             </div>
             <div>
               <label className={labelCls}>Method</label>
-              <select value={payMethod} onChange={(e) => setPayMethod(e.target.value)} className={inputCls + " appearance-none cursor-pointer"}>
+              <select value={payMethod} onChange={(e) => setPayMethod(e.target.value)} className={inputCls + " cursor-pointer"}>
                 {["Bank transfer", "UPI", "Cheque", "Cash", "Other"].map((m) => (
                   <option key={m} value={m}>{m}</option>
                 ))}
@@ -1436,135 +1433,132 @@ function AgencyProfileModal({
   }
 
   return (
-    <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
-      <Card className="w-full max-w-2xl max-h-[90vh] overflow-y-auto">
-        <div className="flex items-center justify-between mb-4">
-          <h3 className="font-semibold text-[15px] text-[var(--text-primary)]">Agency profile</h3>
-          <button onClick={onClose} aria-label="Close" className="inline-flex items-center justify-center h-control w-control rounded-control text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors shrink-0">
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        <div className="grid grid-cols-2 gap-3">
-          <div className="col-span-2">
-            <label className={labelCls}>Agency name</label>
-            <input value={form.name} onChange={(e) => set("name", e.target.value)} className={inputCls} />
-          </div>
-          <div className="col-span-2">
-            <label className={labelCls}>Address (one line per row)</label>
-            <textarea
-              value={form.address}
-              onChange={(e) => set("address", e.target.value)}
-              rows={2}
-              className={inputCls + " resize-none"}
-            />
-          </div>
-          <div>
-            <label className={labelCls}>GSTIN</label>
-            <input value={form.gstin} onChange={(e) => set("gstin", e.target.value)} className={inputCls} />
-          </div>
-          <div>
-            <label className={labelCls}>Default GST %</label>
-            <input
-              type="number"
-              value={form.defaultGstPercent}
-              onChange={(e) => set("defaultGstPercent", Number(e.target.value))}
-              className={inputCls}
-            />
-          </div>
-          <div>
-            <label className={labelCls}>Email</label>
-            <input value={form.email} onChange={(e) => set("email", e.target.value)} className={inputCls} />
-          </div>
-          <div>
-            <label className={labelCls}>Phone</label>
-            <input value={form.phone} onChange={(e) => set("phone", e.target.value)} className={inputCls} />
-          </div>
-
-          <div className="col-span-2 border-t border-[var(--border-subtle)] pt-3 mt-1">
-            <p className="text-[13px] font-semibold text-[var(--text-primary)] mb-1">
-              Bank details (shown on generated documents)
-            </p>
-          </div>
-          <div>
-            <label className={labelCls}>Bank name</label>
-            <input value={form.bankName} onChange={(e) => set("bankName", e.target.value)} className={inputCls} />
-          </div>
-          <div>
-            <label className={labelCls}>Account name</label>
-            <input value={form.accountName} onChange={(e) => set("accountName", e.target.value)} className={inputCls} />
-          </div>
-          <div>
-            <label className={labelCls}>Account number</label>
-            <input value={form.accountNumber} onChange={(e) => set("accountNumber", e.target.value)} className={inputCls} />
-          </div>
-          <div>
-            <label className={labelCls}>IFSC</label>
-            <input value={form.ifsc} onChange={(e) => set("ifsc", e.target.value)} className={inputCls} />
-          </div>
-          <div>
-            <label className={labelCls}>UPI ID</label>
-            <input value={form.upiId} onChange={(e) => set("upiId", e.target.value)} className={inputCls} />
-          </div>
-
-          <div className="col-span-2 border-t border-[var(--border-subtle)] pt-3 mt-1">
-            <p className="text-[13px] font-semibold text-[var(--text-primary)] mb-1">
-              Document numbering
-            </p>
-          </div>
-          <div>
-            <label className={labelCls}>Invoice prefix</label>
-            <input value={form.invoicePrefix} onChange={(e) => set("invoicePrefix", e.target.value)} className={inputCls} />
-          </div>
-          <div>
-            <label className={labelCls}>Next invoice #</label>
-            <input
-              type="number"
-              value={form.nextInvoiceNumber}
-              onChange={(e) => set("nextInvoiceNumber", Number(e.target.value))}
-              className={inputCls}
-            />
-          </div>
-          <div>
-            <label className={labelCls}>Quotation prefix</label>
-            <input value={form.quotePrefix} onChange={(e) => set("quotePrefix", e.target.value)} className={inputCls} />
-          </div>
-          <div>
-            <label className={labelCls}>Next quotation #</label>
-            <input
-              type="number"
-              value={form.nextQuoteNumber}
-              onChange={(e) => set("nextQuoteNumber", Number(e.target.value))}
-              className={inputCls}
-            />
-          </div>
-          {profile && (
-            <p className="col-span-2 text-[12px] text-[var(--warning)]">
-              Changing counters can create duplicate document numbers. Only lower them if you know why.
-            </p>
-          )}
-
-          <div className="col-span-2">
-            <label className={labelCls}>Terms note (printed at the bottom of documents)</label>
-            <textarea
-              value={form.termsNote}
-              onChange={(e) => set("termsNote", e.target.value)}
-              rows={2}
-              className={inputCls + " resize-none"}
-              placeholder="e.g. 50% advance, balance on delivery. Payment within 15 days."
-            />
-          </div>
-        </div>
-
-        <div className="flex items-center justify-end gap-2 mt-5">
+    <Modal
+      open
+      onClose={onClose}
+      title="Agency profile"
+      size="lg"
+      footer={
+        <>
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
           <Button onClick={handleSave} disabled={saving} loading={saving}>
             Save profile
           </Button>
-        </div>
-      </Card>
+        </>
+      }
+    >
+    <div className="grid grid-cols-2 gap-3">
+      <div className="col-span-2">
+        <label className={labelCls}>Agency name</label>
+        <input value={form.name} onChange={(e) => set("name", e.target.value)} className={inputCls} />
+      </div>
+      <div className="col-span-2">
+        <label className={labelCls}>Address (one line per row)</label>
+        <textarea
+          value={form.address}
+          onChange={(e) => set("address", e.target.value)}
+          rows={2}
+          className={inputCls + " resize-none"}
+        />
+      </div>
+      <div>
+        <label className={labelCls}>GSTIN</label>
+        <input value={form.gstin} onChange={(e) => set("gstin", e.target.value)} className={inputCls} />
+      </div>
+      <div>
+        <label className={labelCls}>Default GST %</label>
+        <input
+          type="number"
+          value={form.defaultGstPercent}
+          onChange={(e) => set("defaultGstPercent", Number(e.target.value))}
+          className={inputCls}
+        />
+      </div>
+      <div>
+        <label className={labelCls}>Email</label>
+        <input value={form.email} onChange={(e) => set("email", e.target.value)} className={inputCls} />
+      </div>
+      <div>
+        <label className={labelCls}>Phone</label>
+        <input value={form.phone} onChange={(e) => set("phone", e.target.value)} className={inputCls} />
+      </div>
+
+      <div className="col-span-2 border-t border-[var(--border-subtle)] pt-3 mt-1">
+        <p className="text-[13px] font-semibold text-[var(--text-primary)] mb-1">
+          Bank details (shown on generated documents)
+        </p>
+      </div>
+      <div>
+        <label className={labelCls}>Bank name</label>
+        <input value={form.bankName} onChange={(e) => set("bankName", e.target.value)} className={inputCls} />
+      </div>
+      <div>
+        <label className={labelCls}>Account name</label>
+        <input value={form.accountName} onChange={(e) => set("accountName", e.target.value)} className={inputCls} />
+      </div>
+      <div>
+        <label className={labelCls}>Account number</label>
+        <input value={form.accountNumber} onChange={(e) => set("accountNumber", e.target.value)} className={inputCls} />
+      </div>
+      <div>
+        <label className={labelCls}>IFSC</label>
+        <input value={form.ifsc} onChange={(e) => set("ifsc", e.target.value)} className={inputCls} />
+      </div>
+      <div>
+        <label className={labelCls}>UPI ID</label>
+        <input value={form.upiId} onChange={(e) => set("upiId", e.target.value)} className={inputCls} />
+      </div>
+
+      <div className="col-span-2 border-t border-[var(--border-subtle)] pt-3 mt-1">
+        <p className="text-[13px] font-semibold text-[var(--text-primary)] mb-1">
+          Document numbering
+        </p>
+      </div>
+      <div>
+        <label className={labelCls}>Invoice prefix</label>
+        <input value={form.invoicePrefix} onChange={(e) => set("invoicePrefix", e.target.value)} className={inputCls} />
+      </div>
+      <div>
+        <label className={labelCls}>Next invoice #</label>
+        <input
+          type="number"
+          value={form.nextInvoiceNumber}
+          onChange={(e) => set("nextInvoiceNumber", Number(e.target.value))}
+          className={inputCls}
+        />
+      </div>
+      <div>
+        <label className={labelCls}>Quotation prefix</label>
+        <input value={form.quotePrefix} onChange={(e) => set("quotePrefix", e.target.value)} className={inputCls} />
+      </div>
+      <div>
+        <label className={labelCls}>Next quotation #</label>
+        <input
+          type="number"
+          value={form.nextQuoteNumber}
+          onChange={(e) => set("nextQuoteNumber", Number(e.target.value))}
+          className={inputCls}
+        />
+      </div>
+      {profile && (
+        <p className="col-span-2 text-[12px] text-[var(--warning)]">
+          Changing counters can create duplicate document numbers. Only lower them if you know why.
+        </p>
+      )}
+
+      <div className="col-span-2">
+        <label className={labelCls}>Terms note (printed at the bottom of documents)</label>
+        <textarea
+          value={form.termsNote}
+          onChange={(e) => set("termsNote", e.target.value)}
+          rows={2}
+          className={inputCls + " resize-none"}
+          placeholder="e.g. 50% advance, balance on delivery. Payment within 15 days."
+        />
+      </div>
     </div>
+    </Modal>
   );
 }

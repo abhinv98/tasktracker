@@ -508,9 +508,14 @@ export const uploadUrl = mutation({
 export const addAudio = mutation({
   args: { code: v.string(), seq: v.number(), storageId: v.id("_storage"), startedAt: v.number(), speakers: v.string() },
   handler: async (ctx, { code, seq, storageId, startedAt, speakers }) => {
-    await requireStaff(ctx);
+    const me = await requireStaff(ctx);
     const r = await roomBy(ctx, code);
     if (!r || r.status === "cancelled") throw new Error("Meeting not found");
+    // The call's sound is its own people's to send. Sending any other storage id would put that file in the notes and
+    // have sweepAudio delete it.
+    if (!runs(r, me) && !(r.joined ?? []).includes(me._id)) throw new Error("Only someone in the meeting can record it");
+    const meta = await ctx.db.system.get(storageId);
+    if (!meta || Date.now() - meta._creationTime > 10 * 60 * 1000) throw new Error("The recording was not uploaded");
     // ponytail: 200 pieces of 3 minutes is a 10 hour meeting; nothing real is longer.
     if (!Number.isInteger(seq) || seq < 0 || seq > 200) throw new Error("Bad piece");
     const pieceId = await ctx.db.insert("meetAudio", { roomId: r._id, seq, storageId, startedAt, speakers: speakers.slice(0, 12000) });

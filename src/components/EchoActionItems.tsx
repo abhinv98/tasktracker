@@ -5,7 +5,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
-import { Button, Modal, Panel, useToast } from "@/components/ui";
+import { Button, DatePicker, Modal, Panel, useToast } from "@/components/ui";
 import { fieldClass } from "@/components/ui/classes";
 import { NewSelfTaskModal } from "@/components/NewSelfTaskModal";
 
@@ -134,7 +134,7 @@ function TaskForm({ item, delegate, onClose }: { item: Item; delegate: boolean; 
             </label>
             <label className="block">
               <span className={LABEL}>By when</span>
-              <input type="date" value={due} onChange={(e) => setDue(e.target.value)} className={`${fieldClass} w-full`} />
+              <DatePicker value={due} onChange={setDue} className="w-full" />
             </label>
             {options.recruit ? (
               <>

@@ -5,6 +5,8 @@ interface CardProps {
   onClick?: () => void;
   style?: React.CSSProperties;
   accent?: "admin" | "manager" | "employee" | "none";
+  /** The id a link's ?open= names this card by (lib/useOpenParam.ts). */
+  openId?: string;
 }
 
 const accentColors: Record<string, string> = {
@@ -20,12 +22,14 @@ export function Card({
   onClick,
   style,
   accent,
+  openId,
 }: CardProps) {
   const hasAccent = accent && accent !== "none";
   const accentColor = hasAccent ? accentColors[accent] : undefined;
 
   return (
     <div
+      data-open-id={openId}
       className={`
         relative bg-white rounded-lg border border-[var(--border)]
         p-4 transition-all duration-150

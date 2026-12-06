@@ -34,9 +34,12 @@ function dueLabel(deadline: number, now: number, overdue: boolean) {
 export function TodayList({
   tasks,
   onOpen,
+  allHref,
 }: {
   tasks: TodayTask[] | undefined;
   onOpen: (taskId: string) => void;
+  /** Where "All my tasks" goes. None for a role without such a page (My Tasks is for admins). */
+  allHref?: string;
 }) {
   const active = useQuery(api.timeTracking.getActiveTimer);
   const startTimer = useMutation(api.timeTracking.startTimer);
@@ -69,7 +72,7 @@ export function TodayList({
     <Panel
       title="Your week"
       count={due.length}
-      action={due.length > visible.length ? { label: "All my tasks", href: "/my-tasks" } : undefined}
+      action={due.length > visible.length && allHref ? { label: "All my tasks", href: allHref } : undefined}
     >
       {tasks === undefined ? null : visible.length === 0 ? (
         <PanelEmpty>Nothing of yours is due in the next 7 days.</PanelEmpty>
@@ -102,13 +105,16 @@ export function TodayList({
                     {dueLabel(t.deadline!, now, overdue)}
                   </span>
                 </button>
-                {t.status !== "review" && (
+                {t.status === "review" ? (
+                  // No timer on work in review; the gap keeps the dates in line.
+                  <span className="w-control shrink-0" aria-hidden />
+                ) : (
                   <button
                     type="button"
                     onClick={() => void toggleTimer(t._id)}
                     aria-label={running ? `Stop timer on ${t.title}` : `Start timer on ${t.title}`}
                     title={running ? "Stop timer" : "Start timer"}
-                    className={`shrink-0 p-1.5 rounded-lg border transition-colors ${
+                    className={`inline-flex items-center justify-center h-control w-control shrink-0 rounded-control border transition-colors ${
                       running
                         ? "border-[var(--accent-admin)] bg-[var(--accent-admin-dim)] text-[var(--accent-admin-text)]"
                         : "border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)]"

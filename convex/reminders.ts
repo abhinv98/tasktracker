@@ -28,14 +28,14 @@ export const checkDeadlines = internalMutation({
 
       // 24h reminder
       if (task.deadline > now && task.deadline <= in24h) {
-        // Check if we already sent a reminder recently (within 12h)
+        // Once per deadline: the window is 24h long and the cron runs hourly, so look back the whole 24h.
         const recentNotifs = await ctx.db
           .query("notifications")
           .withIndex("by_task", (q) =>
             q
               .eq("taskId", task._id)
               .eq("recipientId", task.assigneeId)
-              .gt("createdAt", now - 12 * 60 * 60 * 1000)
+              .gt("createdAt", now - 24 * 60 * 60 * 1000)
           )
           .collect();
         const alreadySent = recentNotifs.some((n) => n.type === "deadline_reminder");
@@ -88,7 +88,8 @@ export const checkDeadlines = internalMutation({
                 .gt("createdAt", now - 24 * 60 * 60 * 1000)
             )
             .collect();
-          const alreadySent = recentNotifs.some((n) => n.type === "deadline_reminder");
+          // Only an earlier overdue notice counts: the assignee's "due in 24 hours" one shares the type.
+          const alreadySent = recentNotifs.some((n) => n.type === "deadline_reminder" && n.title === "Task overdue");
           if (!alreadySent) {
             await ctx.db.insert("notifications", {
               recipientId: recipientId as any,
@@ -116,7 +117,9 @@ export const checkDeadlines = internalMutation({
       if (
         !brief.deadline ||
         brief.status === "completed" ||
-        brief.status === "archived"
+        brief.status === "archived" ||
+        // Paused, as its tasks are above.
+        brief.status === "on_hold"
       )
         continue;
 

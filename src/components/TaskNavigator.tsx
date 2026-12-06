@@ -38,7 +38,7 @@ export function TaskNavigator({
       const params = new URLSearchParams();
       if (loc.brandId) params.set("brand", loc.brandId);
       if (loc.month) params.set("month", loc.month);
-      params.set("task", taskId);
+      params.set("open", taskId);
       router.push(`/content-calendar?${params.toString()}`);
     } else {
       router.push(`/brief/${loc.briefId}?task=${taskId}`);

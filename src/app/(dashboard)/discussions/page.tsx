@@ -5,7 +5,8 @@ import { useQuery, useMutation } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
 import { CommentThread } from "@/components/comments/CommentThread";
-import { StatusBadge } from "@/components/ui";
+import { SkeletonRows, StatusBadge } from "@/components/ui";
+import { useOpenParam } from "@/lib/useOpenParam";
 import { BRIEF_STATUS_COLORS, BRIEF_STATUS_LABELS } from "@/lib/statusColors";
 import {
   MessageCircle,
@@ -28,6 +29,14 @@ export default function DiscussionsPage() {
     null
   );
   const [searchQuery, setSearchQuery] = useState("");
+  // ?open=<brief id>: that brief's discussion, open, and its row marked. Only a brief on this list: any other
+  // id (garbled, or not theirs) would go to the brief's queries as it is.
+  useOpenParam(briefs !== undefined, (id) => {
+    const brief = briefs?.find((b) => b._id === id && b.status !== "archived" && b.manage);
+    if (!brief) return;
+    setSearchQuery("");
+    setSelectedBriefId(brief._id);
+  });
 
   // Mark as read when opening a brief
   useEffect(() => {
@@ -79,7 +88,7 @@ export default function DiscussionsPage() {
   if (!user) return null;
 
   return (
-    <div className="flex h-[calc(100vh-3.5rem)] md:h-screen bg-[var(--bg-primary)]">
+    <div className="flex h-[calc(100vh-3.5rem)] md:h-full bg-[var(--bg-primary)]">
       {/* Left Panel - Brief List */}
       {/* Phones show one pane at a time: the list, or the open thread. */}
       <div className={`${selectedBriefId ? "hidden md:flex" : "flex"} w-full md:w-80 shrink-0 flex-col border-r border-[var(--border)] bg-white`}>
@@ -103,7 +112,8 @@ export default function DiscussionsPage() {
 
         {/* Brief list */}
         <div className="flex-1 overflow-y-auto">
-          {filteredBriefs.length === 0 && (
+          {briefs === undefined && <SkeletonRows what="discussions" />}
+          {briefs !== undefined && filteredBriefs.length === 0 && (
             <div className="flex flex-col items-center justify-center py-12 px-4">
               <Briefcase className="h-8 w-8 text-[var(--text-muted)] mb-2" />
               <p className="text-[12px] text-[var(--text-muted)] text-center">
@@ -118,6 +128,7 @@ export default function DiscussionsPage() {
             return (
               <button
                 key={brief._id}
+                data-open-id={brief._id}
                 onClick={() => setSelectedBriefId(brief._id)}
                 className={`w-full text-left px-4 py-3 border-b border-[var(--border-subtle)] transition-colors ${
                   isSelected

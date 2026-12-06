@@ -1,7 +1,7 @@
 // The Overview's counting: dates in a range, a position filter, and forward moves stamped on save.
 // Run: npx tsx scripts/recruitOverview.check.ts
 import assert from "node:assert";
-import { dayStart, inRange, newest, tally, withMove } from "../convex/lib/recruitOverview";
+import { COUNTED, dayStart, inRange, newest, spread, tally, withMove, type Counted } from "../convex/lib/recruitOverview";
 import { appliedIn } from "../convex/lib/applicantMatch";
 import { STANDARD_STEPS } from "../convex/lib/hirePipeline";
 
@@ -34,6 +34,28 @@ assert.equal(tally(rows, NOV, 1), 1);
 assert.equal(tally(rows, ALL, undefined), 5);
 // A role is its own position: its people are not the position above's.
 assert.equal(tally(rows, ALL, 3), 0);
+
+// What a number counts from the trackers, on which dates: the tile and the list it opens go by the same rule.
+{
+  const DEC = { from: "2026-12-01", to: "2026-12-31" };
+  const hits = (key: Counted, rows: { fields: Record<string, unknown>; createdAt?: number }[], range: typeof DEC) =>
+    rows.filter((r) => COUNTED[key].when(r).some((w) => inRange(w, range))).length;
+  const interviews = [
+    { fields: { status: "Completed", date: "2026-12-02" } },
+    { fields: { status: "Completed", date: "2026-11-20" } },
+    { fields: { status: "Planned", date: "2026-12-06" } },
+    { fields: { status: "Completed" } }, // undated: all time only
+  ];
+  assert.deepEqual([hits("interviewsDone", interviews, DEC), hits("interviewsDone", interviews, ALL)], [1, 3]);
+  const assignments = [{ fields: { sentDate: "2026-12-04" } }, { fields: { sentDate: "2026-12-01", receivedDate: "2026-12-03" } }, { fields: {} }];
+  assert.deepEqual([hits("assignmentsGiven", assignments, ALL), hits("assignmentsReceived", assignments, ALL)], [2, 1]);
+  // An offer not sent yet counts on the day it was added.
+  const offers = [{ fields: { offerSent: "2026-11-30" }, createdAt: Date.parse("2026-12-02T06:00:00Z") }, { fields: {}, createdAt: Date.parse("2026-12-02T06:00:00Z") }];
+  assert.deepEqual([hits("offers", offers, DEC), hits("offers", offers, ALL)], [1, 2]);
+  // Moved: any of their moves in the range; never moved is never counted.
+  const people = [{ fields: { movedOn: "2026-11-20 2026-12-03" } }, { fields: { movedOn: "" } }, { fields: { firstContact: "2026-12-05" } }];
+  assert.deepEqual([hits("moved", people, DEC), hits("moved", people, ALL), hits("shortlisted", people, ALL), hits("shortlisted", people, DEC)], [1, 1, 3, 1]);
+}
 
 // Forward moves only, between steps of one pipeline.
 assert.equal(withMove(STANDARD_STEPS, "Screening", "Interview 1", undefined, "2026-11-30"), "2026-11-30");
@@ -92,6 +114,34 @@ let early = 0;
 
 void Promise.all(runs).then(() => {
   assert.ok(early > 50, `stopped early in ${early} of 300`);
+// The sparkline's series: the range cut into at most 12 stretches, oldest first.
+{
+  const rows = [
+    { at: 1, when: ["2026-11-01"] },
+    { at: 1, when: ["2026-11-30"] },
+    { at: 2, when: ["2026-11-15", "2026-11-16"] },
+    { at: 1, when: ["2026-10-31", undefined, ""] }, // before the range, and undated: not drawn
+  ];
+  // 30 days in stretches of 3 days: 10 of them.
+  const nov = spread(rows, NOV, undefined, "2026-12-04");
+  assert.equal(nov.length, 10);
+  assert.equal(nov[0], 1);
+  assert.equal(nov[9], 1);
+  // One row with two dates is one, at its later date (16 Nov, the sixth stretch), as the tile counts it once.
+  assert.equal(nov[4], 0);
+  assert.equal(nov[5], 1);
+  assert.equal(nov.reduce((a, b) => a + b, 0), 3);
+  assert.equal(nov.reduce((a, b) => a + b, 0), tally(rows, NOV, undefined), "the line adds up to the tile");
+  // One position only.
+  assert.equal(spread(rows, NOV, 2, "2026-12-04").reduce((a, b) => a + b, 0), 1);
+  // A single day is one stretch.
+  assert.deepEqual(spread(rows, { from: "2026-11-30", to: "2026-11-30" }, undefined, "2026-12-04"), [1]);
+  // No start: the 12 weeks up to the end (84 days, 7 to a stretch), today when there is no end either.
+  const open = spread(rows, ALL, undefined, "2026-12-04");
+  assert.equal(open.length, 12);
+  assert.equal(open.reduce((a, b) => a + b, 0), 4);
+  // A range that ends before it starts draws nothing.
+  assert.deepEqual(spread(rows, { from: "2026-12-01", to: "2026-11-01" }, undefined, "2026-12-04"), []);
+}
   console.log("recruitOverview: all checks passed");
 });
-

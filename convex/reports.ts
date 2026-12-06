@@ -1,6 +1,8 @@
 import { getAuthUserId } from "./lib/internalAuth";
 import { query } from "./_generated/server";
 import { v } from "convex/values";
+import type { Doc } from "./_generated/dataModel";
+import { openableTasks } from "./lib/openableTasks";
 
 export const getEmployeeReport = query({
   args: {
@@ -88,41 +90,59 @@ export const getEmployeeReport = query({
     const startMs = args.startDate ? new Date(args.startDate + "T00:00:00+05:30").getTime() : 0;
     const endMs = args.endDate ? new Date(args.endDate + "T23:59:59.999+05:30").getTime() : Date.now();
 
+    const inRange = (t: Doc<"tasks">) => {
+      const assignedAt = t.assignedAt ?? t._creationTime;
+      if (assignedAt && assignedAt >= startMs && assignedAt <= endMs) return true;
+      if (t.deadline && t.deadline >= startMs && t.deadline <= endMs) return true;
+      if (t.completedAt && t.completedAt >= startMs && t.completedAt <= endMs) return true;
+      return false;
+    };
+    // "review" tasks are already submitted and awaiting approval — they
+    // shouldn't count as overdue against the assignee.
+    const isOverdue = (t: Doc<"tasks">) =>
+      !!t.deadline &&
+      !closedBriefIds.has(t.briefId) &&
+      t.deadline < Date.now() &&
+      t.status !== "done" &&
+      t.status !== "review";
+
+    // The rows: tasks assigned, due or done in the range, and tasks the person logged time on in it (as the
+    // Work Log does), so the Time column adds up to the Time Spent tile. Only from briefs the viewer may open.
+    const taskById = new Map(allTasks.map((t) => [t._id as string, t]));
+    const entriesInRange = allTimeEntries.filter((te) => te.startedAt >= startMs && te.startedAt <= endMs);
+    const reported = new Set<string>(args.employeeId ? [args.employeeId] : employees.map((e) => e._id));
+    const candidates = new Set(allTasks.filter((t) => reported.has(t.assigneeId) && inRange(t)));
+    for (const te of entriesInRange) {
+      const t = reported.has(te.userId) ? taskById.get(te.taskId) : undefined;
+      if (t) candidates.add(t);
+    }
+    const shown = new Set<string>((await openableTasks(ctx, user, [...candidates])).map((t) => t._id));
+
     function buildEmployeeReport(empId: string) {
       const emp = allUsers.find((u) => u._id === empId);
       if (!emp) return null;
 
-      let empTasks = allTasks.filter((t) => t.assigneeId === empId);
-
       // Apply brand filter at task level
-      if (brandBriefIds) {
-        empTasks = empTasks.filter((t) => brandBriefIds!.has(t.briefId));
+      const counted = (t: Doc<"tasks"> | undefined): t is Doc<"tasks"> =>
+        !!t && shown.has(t._id) && (!brandBriefIds || brandBriefIds.has(t.briefId));
+
+      const timeEntries = entriesInRange.filter((te) => te.userId === empId && counted(taskById.get(te.taskId)));
+      const totalMinutes = timeEntries.reduce((sum, te) => sum + (te.durationMinutes ?? 0), 0);
+      const minutesByTask = new Map<string, number>();
+      for (const te of timeEntries) {
+        minutesByTask.set(te.taskId, (minutesByTask.get(te.taskId) ?? 0) + (te.durationMinutes ?? 0));
       }
 
-      const tasksInRange = empTasks.filter((t) => {
-        const assignedAt = t.assignedAt ?? (t as any)._creationTime;
-        if (assignedAt && assignedAt >= startMs && assignedAt <= endMs) return true;
-        if (t.deadline && t.deadline >= startMs && t.deadline <= endMs) return true;
-        if (t.completedAt && t.completedAt >= startMs && t.completedAt <= endMs) return true;
-        return false;
-      });
-
-      const completedTasks = tasksInRange.filter((t) => t.status === "done");
-      // "review" tasks are already submitted and awaiting approval — they
-      // shouldn't count as overdue against the assignee.
-      const overdueTasks = tasksInRange.filter(
-        (t) =>
-          t.deadline &&
-          !closedBriefIds.has(t.briefId) &&
-          t.deadline < Date.now() &&
-          t.status !== "done" &&
-          t.status !== "review"
-      );
-
-      const timeEntries = allTimeEntries.filter(
-        (te) => te.userId === empId && te.startedAt >= startMs && te.startedAt <= endMs
-      );
-      const totalMinutes = timeEntries.reduce((sum, te) => sum + (te.durationMinutes ?? 0), 0);
+      const ownInRange = allTasks.filter((t) => t.assigneeId === empId && inRange(t) && counted(t));
+      const ownIds = new Set<string>(ownInRange.map((t) => t._id));
+      const tasksInRange = [
+        ...ownInRange,
+        ...[...minutesByTask.keys()].filter((id) => !ownIds.has(id)).map((id) => taskById.get(id)!),
+      ];
+      // Completed and overdue are the person's own tasks only, not someone else's they logged time on.
+      const ownTasks = tasksInRange.filter((t) => t.assigneeId === empId);
+      const completedTasks = ownTasks.filter((t) => t.status === "done");
+      const overdueTasks = ownTasks.filter(isOverdue);
 
       const totalTimeFromTasks = completedTasks
         .filter((t) => t.completedAt && t.assignedAt)
@@ -172,6 +192,9 @@ export const getEmployeeReport = query({
           deadlineExtended: t.deadlineExtended ?? false,
           originalDeadline: t.originalDeadline,
           changesCount: t.changesCount ?? 0,
+          timeSpentMinutes: minutesByTask.get(t._id) ?? 0,
+          // Same rule as the Overdue tile.
+          overdue: t.assigneeId === empId && isOverdue(t),
         };
       });
 

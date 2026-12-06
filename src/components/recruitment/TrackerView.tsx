@@ -1,5 +1,6 @@
 "use client";
 
+import { isPanelEscape } from "@/components/ui/Modal";
 import { useEffect, useMemo, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useMutation } from "convex/react";
@@ -8,7 +9,7 @@ import { useAuthToken } from "@convex-dev/auth/react";
 import { Briefcase, ChevronDown, ChevronUp, ExternalLink, FileText, KanbanSquare, List, Plus, Trash2, X } from "lucide-react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
-import { Button, EmptyState, PageHeader, SkeletonPageHeader, SkeletonTable, useConfirm, useToast } from "@/components/ui";
+import { Button, EmptyState, PageHeader, SegmentedTabs, SkeletonPageHeader, SkeletonTable, useConfirm, useToast } from "@/components/ui";
 import { iconButtonClass, iconButtonDangerClass } from "@/components/ui/classes";
 import { FilterTray, SearchField, StatChips } from "@/components/ui/Tray";
 import { TRACKERS, TRACKER_KEYS, contactsText, type TrackerKey } from "@/convex/lib/hrTrackers";
@@ -18,6 +19,7 @@ import { parseCtcLpa, parseYears } from "@/lib/recruitParse";
 import { CandidateFacts, CandidateWorkspace } from "./CandidateWorkspace";
 import { CopyLink } from "./CopyLink";
 import { ALL_TIME, DateRange, inRange, type Range } from "./DateRange";
+import { COUNTED, type Counted } from "@/convex/lib/recruitOverview";
 import { OpenRoundModal, noLink } from "./OpenRound";
 import { NO_ROUND, RoundsRail } from "./RoundsRail";
 import { FieldGrid, toValues } from "./hrFields";
@@ -50,6 +52,7 @@ export function TrackerView({ tracker }: { tracker: TrackerKey }) {
   const router = useRouter();
   const pathname = usePathname();
   const params = useSearchParams();
+  const { toast } = useToast();
 
   const [chip, setChip] = useState<Chip>("all");
   const [search, setSearch] = useState("");
@@ -58,9 +61,15 @@ export function TrackerView({ tracker }: { tracker: TrackerKey }) {
     Object.fromEntries(fields.filter((f) => params.get(f.key) && !params.get("new")).map((f) => [f.key, params.get(f.key) as string]))
   );
   const [mine, setMine] = useState(false);
-  // Interviews: by the day they are on. Undated ones show only under All time.
-  const dated = tracker === "interviews";
-  const [range, setRange] = useState<Range>(ALL_TIME);
+  // A number on the Overview brings what it counted along (?counted=, from, to, position), so the list shows the same rows.
+  const [counted, setCounted] = useState<Counted | null>(() => {
+    const key = params.get("counted");
+    return key && key in COUNTED && COUNTED[key as Counted].tracker === tracker ? (key as Counted) : null;
+  });
+  const [position, setPosition] = useState(() => (counted && params.get("position")) || "");
+  // Interviews: by the day they are on. Undated ones show only under All time. A counted list: by the dates it was counted on.
+  const dated = tracker === "interviews" || !!counted;
+  const [range, setRange] = useState<Range>(() => (dated ? { from: params.get("from") ?? "", to: params.get("to") ?? "" } : ALL_TIME));
   const board = "board" in meta ? meta.board : undefined;
   const [view, setView] = useState<"table" | "board">(board && params.get("view") === "board" ? "board" : "table");
   const [editing, setEditing] = useState<Editing | null>(null);
@@ -99,6 +108,8 @@ export function TrackerView({ tracker }: { tracker: TrackerKey }) {
     } else {
       const row = data.byId.get(open ?? "");
       if (row && row.tracker === tracker) setEditing({ row, draft: draftOf(row) });
+      // Deleted since the link was made, or not one this person can see.
+      else toast("info", "That record is no longer here.");
     }
     setRoundPanel(null);
     router.replace(hiring && picked.reqId ? `${pathname}?reqId=${picked.reqId}` : pathname);
@@ -118,7 +129,7 @@ export function TrackerView({ tracker }: { tracker: TrackerKey }) {
 
   if (!data) {
     return (
-      <div className="p-4 sm:p-8">
+      <div className="p-4 sm:p-6 lg:p-8">
         <SkeletonPageHeader />
         <SkeletonTable />
       </div>
@@ -126,7 +137,7 @@ export function TrackerView({ tracker }: { tracker: TrackerKey }) {
   }
   if (meta.hrOnly && !data.full) {
     return (
-      <div className="p-4 sm:p-8">
+      <div className="p-4 sm:p-6 lg:p-8">
         <EmptyState title={`${meta.label} is for HR`} description="Ask HR or a super admin if you need to see it." />
       </div>
     );
@@ -169,11 +180,14 @@ export function TrackerView({ tracker }: { tracker: TrackerKey }) {
     (which === "live" && isLive(label)) ||
     (which === "done" && !isLive(label));
   const needle = search.trim().toLowerCase();
+  /** The position a row is counted under on the Overview: a candidate's, or for the rest their candidate's. */
+  const positionAt = (row: Row) => data.positionOf(hiring ? row.fields : (data.byId.get(String(row.fields.candidateId ?? ""))?.fields ?? {}))?.id ?? "";
   // Everything but the health chip, so the chips count what the other filters leave.
   const narrowed = rows.filter(
     ({ row }) =>
       (!mine || isMine(row, data)) &&
-      (!dated || inRange(String(row.fields.date ?? ""), range)) &&
+      (counted ? COUNTED[counted].when(row).some((w) => inRange(w, range)) : !dated || inRange(String(row.fields.date ?? ""), range)) &&
+      (!position || positionAt(row) === position) &&
       filterFields.every((f) => !chosen[f.key] || filedAt(f, row) === chosen[f.key]) &&
       (!needle ||
         `${row.code} ${columns.map((f) => (f.type === "contacts" ? `${show(f, row, data)} ${contactsText(row.fields[f.key])}` : show(f, row, data))).join(" ")}`.toLowerCase().includes(needle))
@@ -197,7 +211,7 @@ export function TrackerView({ tracker }: { tracker: TrackerKey }) {
         .map(({ r }) => r)
     : keyed;
   // Hiring: the round is picked at the side, and stays when the filters are cleared.
-  const filtersOn = !!needle || mine || chip !== "all" || !!range.from || !!range.to || Object.entries(chosen).some(([key, value]) => value && !(hiring && key === "reqId"));
+  const filtersOn = !!needle || mine || chip !== "all" || !!counted || !!range.from || !!range.to || Object.entries(chosen).some(([key, value]) => value && !(hiring && key === "reqId"));
 
   // A new row starts inside what the list is narrowed to (the round being looked
   // at), but not with a status someone happened to be filtering by.
@@ -235,7 +249,7 @@ export function TrackerView({ tracker }: { tracker: TrackerKey }) {
       !rows.some(({ row }) => row.fields.reqId === round._id));
 
   return (
-    <div className="p-4 sm:p-8">
+    <div className="p-4 sm:p-6 lg:p-8">
       <PageHeader
         title={meta.label}
         subtitle={hiring ? "Everyone you shortlisted, by hiring round. Pick a round to see who is in it." : meta.blurb}
@@ -362,6 +376,21 @@ export function TrackerView({ tracker }: { tracker: TrackerKey }) {
             Mine
           </button>
         )}
+        {counted && (
+          // What the Overview counted: these rows, on these dates. Off, the list is everyone again.
+          <button
+            type="button"
+            onClick={() => {
+              setCounted(null);
+              setPosition("");
+              setRange(ALL_TIME);
+            }}
+            className="inline-flex h-control items-center gap-1.5 rounded-control border border-[var(--accent-admin)] bg-[var(--accent-admin-dim)] px-3 text-[13px] font-medium text-[var(--accent-admin-text)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-admin)]"
+          >
+            {[COUNTED[counted].label, position && (data.jobs.find((j) => j.id === position)?.name ?? "one position")].filter(Boolean).join(" · ")}
+            <X size={12} aria-label="Show everyone" />
+          </button>
+        )}
         {dated && <DateRange value={range} onChange={setRange} />}
         {/* Candidates: anyone who ever applied, whatever their position or round. */}
         {hiring && data.full && needle.length >= 2 && (
@@ -379,6 +408,8 @@ export function TrackerView({ tracker }: { tracker: TrackerKey }) {
               setChip("all");
               setMine(false);
               setRange(ALL_TIME);
+              setCounted(null);
+              setPosition("");
               setPicked(hiring && chosen.reqId ? { reqId: chosen.reqId } : {});
             }}
             className="text-[12px] font-medium text-[var(--text-muted)] underline underline-offset-2 hover:text-[var(--text-primary)]"
@@ -391,26 +422,15 @@ export function TrackerView({ tracker }: { tracker: TrackerKey }) {
           {visible.length === rows.length || hiring ? visible.length : `${visible.length} of ${rows.length}`}
         </span>
         {board && (
-          <div role="group" aria-label="View" className="flex rounded-control border border-[var(--border)] bg-white p-0.5">
-            {(
-              [
-                ["table", "List", List],
-                ["board", "Board", KanbanSquare],
-              ] as const
-            ).map(([value, label, Icon]) => (
-              <button
-                key={value}
-                type="button"
-                aria-pressed={view === value}
-                onClick={() => setView(value)}
-                className={`inline-flex h-[26px] items-center gap-1.5 rounded-[7px] px-2.5 text-[12px] font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-admin)] ${
-                  view === value ? "bg-[var(--bg-hover)] text-[var(--text-primary)]" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                <Icon size={13} aria-hidden />
-                {label}
-              </button>
-            ))}
+          <div role="group" aria-label="View">
+            <SegmentedTabs
+              value={view}
+              options={[
+                { value: "table", label: "List", icon: List },
+                { value: "board", label: "Board", icon: KanbanSquare },
+              ]}
+              onChange={setView}
+            />
           </div>
         )}
       </div>
@@ -615,7 +635,7 @@ function RecordPanel({
   }
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const onKey = (e: KeyboardEvent) => isPanelEscape(e) && onClose();
     document.addEventListener("keydown", onKey);
     document.body.style.overflow = "hidden";
     return () => {
@@ -666,12 +686,12 @@ function RecordPanel({
         aria-label={row ? `${meta.one} ${row.code}` : `New ${meta.one}`}
         className="animate-slidePanelIn fixed right-0 top-0 z-50 flex h-full w-full max-w-[720px] flex-col bg-white shadow-2xl"
       >
-        <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-6 py-4">
+        <div className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5">
           <div className="min-w-0">
             <h2 className="truncate text-[15px] font-semibold text-[var(--text-primary)]">
               {row ? rowTitle(row, data) || row.code : `New ${meta.one}`}
             </h2>
-            <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
+            <p className="mt-0.5 truncate text-[12px] text-[var(--text-muted)]">
               {row ? `${row.code} · ${meta.label}` : "It gets its ID when you save."}
             </p>
           </div>

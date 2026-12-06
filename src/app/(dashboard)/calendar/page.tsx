@@ -7,7 +7,7 @@ import { CalendarPlus, Check, ChevronLeft, ChevronRight, Copy, FileText, Plus, T
 import { formatLpa, formatYears, parseCtcLpa, parseYears } from "@/lib/recruitParse";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
-import { Button, PageHeader, Select, useToast } from "@/components/ui";
+import { Button, DatePicker, PageHeader, Select, Skeleton, TimePicker, useToast } from "@/components/ui";
 import { Modal } from "@/components/ui/Modal";
 import { GoogleMeetingForm, LinkRow, MeetingMadeModal, type Made } from "@/components/meet/GoogleMeeting";
 import { fieldBaseClass, fieldClass, iconButtonClass, iconButtonDangerClass } from "@/components/ui/classes";
@@ -36,12 +36,19 @@ const monday = (ms: number) => {
   return d.getTime();
 };
 const mins = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
+/** An interview's start: its day and time are India's, as MyInterviews reads them. Null when no time is set. */
+const interviewStart = (i: { date: string; time: string }) => (/^\d\d:\d\d$/.test(i.time) ? Date.parse(`${i.date}T${i.time}:00+05:30`) : null);
+/** The start of a "YYYY-MM-DD" day on this calendar, built from its parts (a date string alone reads as UTC). */
+const dayStart = (date: string) => {
+  const [y, m, d] = date.split("-").map(Number);
+  return new Date(y, m - 1, d).getTime();
+};
 const errorText = (e: unknown, fallback: string) => (e instanceof Error ? e.message.replace(/^.*Uncaught Error: /, "").split("\n")[0] : fallback);
 
 type Meeting = NonNullable<ReturnType<typeof useQuery<typeof api.meet.list>>>[number];
 type Draft = { code?: string; title: string; date: string; time: string; minutes: number; brandId: string; staffIds: string[]; guests: { name: string; email: string }[]; lobby: boolean };
 type Interview = NonNullable<ReturnType<typeof useQuery<typeof api.hrOps.calendarInterviews>>>[number];
-type Item = { key: string; start: number; minutes: number; title: string; sub: string; color: string; meeting?: Meeting; google?: GoogleEvent; interview?: Interview; href?: string };
+type Item = { key: string; start: number; minutes: number; title: string; sub: string; color: string; meeting?: Meeting; google?: GoogleEvent; interview?: Interview; href?: string; untimed?: boolean };
 type GoogleEvent = { id: string; title: string; start: number; end: number; joinUrl: string | null; people: number; mine: boolean };
 
 /** "On now", "in 25 min", or the day and time. */
@@ -104,6 +111,8 @@ export default function CalendarPage() {
   const [starting, setStarting] = useState(false);
 
   const days = [...Array(7)].map((_, i) => week + i * DAY);
+  // This week's meetings, interviews and Google events are all in: only then can a day say it has nothing.
+  const weekIn = interviews !== undefined && (!OWN_ROOMS || meetings !== undefined) && google?.week === week;
   // Someone else's calendar is their interviews only: my meetings, my Google Calendar and my free hours are not theirs.
   const mineToo = view === "me" || view === "all";
   const items: Item[] = [
@@ -116,17 +125,20 @@ export default function CalendarPage() {
       color: m.brand?.color || "var(--accent-admin)",
       meeting: m,
     })),
-    ...(interviews ?? [])
-      .filter((i) => /^\d\d:\d\d$/.test(i.time))
-      .map((i) => ({
+    // One with no time set shows on its day, above the hours, not at one of them.
+    ...(interviews ?? []).map((i) => {
+      const start = interviewStart(i);
+      return {
         key: `i-${i._id}`,
-        start: new Date(`${i.date}T${i.time}:00`).getTime(),
+        start: start ?? dayStart(i.date),
+        untimed: start === null,
         minutes: 45,
         title: `Interview: ${i.candidate}`,
         sub: [i.role, i.mine ? "" : i.interviewer && `with ${i.interviewer}`].filter(Boolean).join(" · ") || i.round || "Recruitment",
         color: "var(--accent-employee)",
         interview: i,
-      })),
+      };
+    }),
     // An interview's own event on Google is the same meeting: it shows once, as the interview.
     ...(mineToo && google?.week === week ? google.events : []).filter((g) => !g.joinUrl || !(interviews ?? []).some((i) => i.meetLink === g.joinUrl)).map((g) => ({
       key: `g-${g.id}`,
@@ -141,7 +153,7 @@ export default function CalendarPage() {
   // The whole day is drawn, midnight to midnight, in a box that scrolls.
   const first = 0;
   const last = 24;
-  const next = items.filter((it) => it.start + it.minutes * 60_000 > now && it.meeting?.status !== "ended").sort((a, b) => a.start - b.start)[0];
+  const next = items.filter((it) => !it.untimed && it.start + it.minutes * 60_000 > now && it.meeting?.status !== "ended").sort((a, b) => a.start - b.start)[0];
   const shown = meetings?.find((m) => m.code === open) ?? null;
 
   const blank = (at: number): Draft => ({ title: "", date: dayKey(at), time: `${pad(new Date(at).getHours())}:${pad(new Date(at).getMinutes())}`, minutes: 30, brandId: "", staffIds: [], guests: [], lobby: true });
@@ -281,7 +293,11 @@ export default function CalendarPage() {
                   <Plus size={15} />
                 </button>
               </h2>
-              {todays.length === 0 ? (
+              {todays.length === 0 && !weekIn ? (
+                <div aria-hidden className="px-3 py-2.5">
+                  <Skeleton className="h-[13px] w-[45%]" />
+                </div>
+              ) : todays.length === 0 ? (
                 <p className="px-3 py-2 text-[13px] text-[var(--text-muted)]">Nothing planned.</p>
               ) : (
                 <ul className="divide-y divide-[var(--border-subtle)]">
@@ -292,7 +308,7 @@ export default function CalendarPage() {
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-[13px] font-medium text-[var(--text-primary)]">{it.title}</span>
                           <span className="block truncate text-[12px] text-[var(--text-muted)]">
-                            {clock(it.start)} · {it.sub}
+                            {it.untimed ? "No time set" : clock(it.start)} · {it.sub}
                           </span>
                         </span>
                       </Entry>
@@ -314,6 +330,19 @@ export default function CalendarPage() {
             return (
               <div key={d} className={`sticky top-0 z-[3] border-b border-l border-[var(--border-subtle)] bg-white px-2 py-2 text-[12px] font-medium ${today ? "text-[var(--accent-admin-text)]" : "text-[var(--text-secondary)]"}`}>
                 {new Date(d).toLocaleDateString("en-IN", { weekday: "short" })} <span className="text-[14px] font-semibold text-[var(--text-primary)]">{new Date(d).getDate()}</span>
+                {items
+                  .filter((it) => it.untimed && dayKey(it.start) === dayKey(d))
+                  .map((it) => (
+                    <Entry
+                      key={it.key}
+                      it={it}
+                      onOpen={setOpen} onGoogle={setShownGoogle} onInterview={setShownInterview}
+                      className="mt-1 flex w-full items-center gap-1.5 overflow-hidden rounded-md border border-black/5 bg-white px-2 py-1 text-left text-[12px] font-medium leading-4 text-[var(--text-primary)] shadow-sm hover:shadow focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-admin)]"
+                    >
+                      <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: it.color }} aria-hidden />
+                      <span className="truncate">{it.title}</span>
+                    </Entry>
+                  ))}
               </div>
             );
           })}
@@ -325,8 +354,8 @@ export default function CalendarPage() {
             ))}
           </div>
           {days.map((d) => {
-            const todays = items.filter((it) => dayKey(it.start) === dayKey(d));
-            const free = (mineToo ? (slots?.windows ?? []) : []).filter((w) => w.day === new Date(d).getDay());
+            const todays = items.filter((it) => !it.untimed && dayKey(it.start) === dayKey(d));
+            const free =(mineToo ? (slots?.windows ?? []) : []).filter((w) => w.day === new Date(d).getDay());
             return (
               <div
                 key={d}
@@ -382,7 +411,7 @@ export default function CalendarPage() {
         </div>
       </div>
       <p className="mt-2 hidden flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-[var(--text-muted)] md:flex">
-        <span>All 24 hours are here: scroll inside the calendar. Click an empty hour to make a meeting there.</span>
+        <span>All 24 hours are here: scroll inside the calendar. Click an empty hour to make a meeting there. An interview with no time set is under its day.</span>
         {[
           ...(OWN_ROOMS ? [["Our meetings", "var(--accent-admin)"]] : []),
           ["Interviews", "var(--accent-employee)"],
@@ -501,7 +530,10 @@ const LABEL = "mb-1 block text-[12px] font-medium text-[var(--text-secondary)]";
  * expect where HR lets this person see it, their resume to read before going in, and the way in.
  */
 function InterviewCard({ i, onClose }: { i: Interview; onClose: () => void }) {
-  const at = new Date(`${i.date}T${i.time}:00`).getTime();
+  const at = interviewStart(i);
+  // The Candidates page opens only for HR and super admins; anyone else would be sent back.
+  const me = useQuery(api.users.getCurrentUser);
+  const full = !!me && (me.isHR === true || me.isSuperAdmin === true);
   const pay = "currentCtc" in i ? [parseCtcLpa(i.currentCtc) !== null && `Current CTC ${formatLpa(parseCtcLpa(i.currentCtc))}`, parseCtcLpa(i.expectedCtc) !== null && `Expected CTC ${formatLpa(parseCtcLpa(i.expectedCtc))}`].filter(Boolean) : [];
   const about = [
     "experience" in i && parseYears(i.experience) !== null && `${formatYears(parseYears(i.experience))} experience`,
@@ -517,7 +549,7 @@ function InterviewCard({ i, onClose }: { i: Interview; onClose: () => void }) {
       size="md"
       footer={
         <>
-          {i.candidateId && (
+          {i.candidateId && full && (
             <Link href={`/recruitment/t/pipeline?open=${i.candidateId}`} className="mr-auto text-[13px] font-medium text-[var(--accent-admin-text)] underline-offset-2 hover:underline">
               Open the candidate
             </Link>
@@ -546,7 +578,7 @@ function InterviewCard({ i, onClose }: { i: Interview; onClose: () => void }) {
         <p className={ROW}>
           <span className="text-[var(--text-muted)]">When</span>
           <span>
-            {new Date(at).toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" })}, {clock(at)}
+            {new Date(at ?? dayStart(i.date)).toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" })}, {at === null ? "no time set" : clock(at)}
             {i.mode ? ` · ${i.mode}` : ""}
           </span>
         </p>
@@ -568,15 +600,24 @@ function InterviewCard({ i, onClose }: { i: Interview; onClose: () => void }) {
         )}
         {!i.resume && <p className="text-[var(--text-muted)]">No resume is on file for this candidate.</p>}
         {!i.meetLink && <p className="text-[var(--text-muted)]">{i.mode && i.mode !== "Google Meet" ? "This interview is not on a call." : "No call link yet. One is made when the interviewer has connected Google Calendar."}</p>}
-        {i.mine && (
-          <p className="text-[var(--text-muted)]">
-            Once it is over,{" "}
-            <Link href={`/interview/${i._id}`} className="font-medium text-[var(--accent-admin-text)] underline-offset-2 hover:underline">
-              give your feedback
-            </Link>
-            .
-          </p>
-        )}
+        {/* Feedback already given is said so, with the way to read or correct it; only an interview still waiting asks for it. */}
+        {i.mine &&
+          (i.said ? (
+            <p className="text-[var(--text-muted)]">
+              You gave your feedback: <span className="font-medium text-[var(--text-primary)]">{i.said}</span>.{" "}
+              <Link href={`/interview/${i._id}`} className="font-medium text-[var(--accent-admin-text)] underline-offset-2 hover:underline">
+                Open it
+              </Link>
+            </p>
+          ) : (
+            <p className="text-[var(--text-muted)]">
+              Once it is over,{" "}
+              <Link href={`/interview/${i._id}`} className="font-medium text-[var(--accent-admin-text)] underline-offset-2 hover:underline">
+                give your feedback
+              </Link>
+              .
+            </p>
+          ))}
       </div>
     </Modal>
   );
@@ -587,6 +628,8 @@ function GoogleCard({ g, onClose, onDeleted }: { g: GoogleEvent; onClose: () => 
   const remove = useAction(api.gmeet.remove);
   const { toast } = useToast();
   const [busy, setBusy] = useState(false);
+  // Asked in the footer, not in a box of its own: a confirm window would open under this one.
+  const [asking, setAsking] = useState(false);
   return (
     <Modal
       open
@@ -594,20 +637,34 @@ function GoogleCard({ g, onClose, onDeleted }: { g: GoogleEvent; onClose: () => 
       title={g.title}
       size="md"
       footer={
-        <>
-          {g.mine && (
+        asking ? (
+          <>
+            <span className="mr-auto self-center text-[13px] text-[var(--text-primary)]">Delete this meeting from your Google Calendar? Google tells everyone invited.</span>
+            <Button variant="ghost" onClick={() => setAsking(false)}>
+              Cancel
+            </Button>
             <Button
-              variant="secondary"
+              variant="destructive"
               loading={busy}
               onClick={async () => {
-                if (!window.confirm("Delete this meeting from your Google Calendar? Google tells everyone invited.")) return;
                 setBusy(true);
                 const got = await remove({ eventId: g.id }).catch(() => ({ ok: false, problem: "Could not delete it. Try again." }));
                 setBusy(false);
                 if (got.ok) onDeleted();
-                else toast("error", got.problem ?? "Could not delete it");
+                else {
+                  setAsking(false);
+                  toast("error", got.problem ?? "Could not delete it");
+                }
               }}
             >
+              <Trash2 size={14} />
+              Delete
+            </Button>
+          </>
+        ) : (
+        <>
+          {g.mine && (
+            <Button variant="secondary" onClick={() => setAsking(true)}>
               <Trash2 size={14} />
               Delete
             </Button>
@@ -619,6 +676,7 @@ function GoogleCard({ g, onClose, onDeleted }: { g: GoogleEvent; onClose: () => 
             </Button>
           )}
         </>
+        )
       }
     >
       <div className="flex flex-col gap-2 text-[13px] text-[var(--text-primary)]">
@@ -678,7 +736,7 @@ function MeetingForm({ draft: first, onClose, onSaved }: { draft: Draft; onClose
       size="md"
       footer={
         <>
-          <Button variant="secondary" onClick={onClose}>
+          <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
           <Button loading={saving} onClick={save}>
@@ -695,11 +753,11 @@ function MeetingForm({ draft: first, onClose, onSaved }: { draft: Draft; onClose
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <label className="block">
             <span className={LABEL}>Date</span>
-            <input type="date" value={d.date} onChange={(e) => set({ date: e.target.value })} className={`${fieldClass} w-full`} />
+            <DatePicker value={d.date} onChange={(date) => set({ date })} className="w-full" />
           </label>
           <label className="block">
             <span className={LABEL}>Starts</span>
-            <input type="time" step={900} value={d.time} onChange={(e) => set({ time: e.target.value })} className={`${fieldClass} w-full`} />
+            <TimePicker value={d.time} onChange={(time) => set({ time })} className="w-full" />
           </label>
           <label className="block">
             <span className={LABEL}>Length</span>
@@ -777,6 +835,8 @@ function MeetingCard({ m, onClose, onEdit }: { m: Meeting; onClose: () => void; 
   const [copied, setCopied] = useState(false);
   const link = typeof window === "undefined" ? "" : `${window.location.origin}/meet/${m.code}`;
   const people = [...m.guests.map((g) => (g.email ? `${g.name} (${g.email})` : g.name))];
+  // Asked in the footer, not in a box of its own: a confirm window would open under this one.
+  const [asking, setAsking] = useState<"delete" | "cancel" | null>(null);
 
   return (
     <Modal
@@ -785,28 +845,56 @@ function MeetingCard({ m, onClose, onEdit }: { m: Meeting; onClose: () => void; 
       title={m.title}
       size="md"
       footer={
-        <>
-          {m.mine && m.status !== "live" && (
+        asking === "delete" ? (
+          <>
+            <span className="mr-auto self-center text-[13px] text-[var(--text-primary)]">
+              {m.status === "ended" ? "Delete this meeting from the calendar? Its notes stay under Meetings." : "Delete this meeting? Its link will stop working."}
+            </span>
+            <Button variant="ghost" onClick={() => setAsking(null)}>
+              Cancel
+            </Button>
             <Button
-              variant="secondary"
+              variant="destructive"
               onClick={async () => {
-                if (!window.confirm(m.status === "ended" ? "Delete this meeting from the calendar? Its notes stay under Meetings." : "Delete this meeting? Its link will stop working.")) return;
-                await remove({ code: m.code }).then(onClose, (e) => toast("error", errorText(e, "Could not delete it")));
+                await remove({ code: m.code }).then(onClose, (e) => {
+                  setAsking(null);
+                  toast("error", errorText(e, "Could not delete it"));
+                });
               }}
             >
+              <Trash2 size={14} />
+              Delete
+            </Button>
+          </>
+        ) : asking === "cancel" ? (
+          <>
+            <span className="mr-auto self-center text-[13px] text-[var(--text-primary)]">Cancel this meeting? Its link will stop working.</span>
+            <Button variant="ghost" onClick={() => setAsking(null)}>
+              Keep it
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={async () => {
+                await cancel({ code: m.code }).then(onClose, (e) => {
+                  setAsking(null);
+                  toast("error", errorText(e, "Could not cancel it"));
+                });
+              }}
+            >
+              Cancel meeting
+            </Button>
+          </>
+        ) : (
+        <>
+          {m.mine && m.status !== "live" && (
+            <Button variant="secondary" onClick={() => setAsking("delete")}>
               <Trash2 size={14} />
               Delete
             </Button>
           )}
           {m.mine && m.status === "planned" && (
             <>
-              <Button
-                variant="secondary"
-                onClick={async () => {
-                  if (!window.confirm("Cancel this meeting? Its link will stop working.")) return;
-                  await cancel({ code: m.code }).then(onClose, (e) => toast("error", errorText(e, "Could not cancel it")));
-                }}
-              >
+              <Button variant="secondary" onClick={() => setAsking("cancel")}>
                 Cancel meeting
               </Button>
               <Button variant="secondary" onClick={onEdit}>
@@ -821,6 +909,7 @@ function MeetingCard({ m, onClose, onEdit }: { m: Meeting; onClose: () => void; 
             </Button>
           )}
         </>
+        )
       }
     >
       <div className="flex flex-col gap-3 text-[13px] text-[var(--text-primary)]">

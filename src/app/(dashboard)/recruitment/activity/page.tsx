@@ -26,7 +26,7 @@ export default function RecruitmentActivityPage() {
 
   if (logs === undefined) {
     return (
-      <div className="p-8">
+      <div className="p-4 sm:p-6 lg:p-8">
         <SkeletonPageHeader />
         <SkeletonTable rows={10} cols={5} what="email activity" />
       </div>
@@ -34,7 +34,7 @@ export default function RecruitmentActivityPage() {
   }
 
   return (
-    <div className="p-8">
+    <div className="p-4 sm:p-6 lg:p-8">
       <Link
         href="/recruitment/applicants"
         className="inline-flex items-center gap-1.5 mb-4 text-[12px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"

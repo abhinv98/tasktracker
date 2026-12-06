@@ -105,4 +105,17 @@ assert.match(changeRefused(4, undefined, now), /hr@ecultify\.com/);
   assert.ok(!awaitsLink({ ...row, status: "Cancelled" }, "u1", noon));
   assert.ok(!awaitsLink({ ...row, time: "" }, "u1", noon), "no time, no event");
 }
+// India's day and month, as invoices (Overdue, Collected this month), the manager work log (MoMs by day) and
+// the analytics week labels read them: at 00:30 and 05:29 India time UTC is still on the day before.
+for (const t of [fromIst("2026-12-01", "00:30"), fromIst("2026-12-01", "05:29")]) {
+  assert.equal(istDate(t), "2026-12-01");
+  const dayStart = fromIst(istDate(t), "00:00");
+  assert.equal(new Date(dayStart).toISOString(), "2026-11-30T18:30:00.000Z");
+  assert.ok(fromIst("2026-11-30", "12:00") < dayStart, "an invoice due yesterday is overdue from midnight");
+  assert.ok(!(fromIst("2026-12-01", "12:00") < dayStart), "one due today is not");
+  assert.equal(fromIst(istDate(t).slice(0, 8) + "01", "00:00"), dayStart, "on the 1st the month starts today");
+  assert.equal(new Date(t).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "Asia/Kolkata" }), "Dec 1");
+}
+// A meeting saved at India midnight (18:30 UTC the day before) is on its own India day.
+assert.equal(istDate(Date.parse("2026-11-30T18:30:00Z")), "2026-12-01");
 console.log("slots: all checks passed");

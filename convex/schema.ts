@@ -155,6 +155,17 @@ export default defineSchema({
      *  archived by a brand hold, so manually archived briefs stay archived. */
     statusBeforeHold: v.optional(v.string()),
     brandId: v.optional(v.id("brands")),
+    /** The last "Move to <brand>" that gave this brief its brand (briefs.moveBriefsToBrand): who did it, when, into
+     *  which brand, and the manager it gave the brief if it had none. Only that person may take it back, within ten
+     *  minutes (undoBriefBrandMoves), which clears it. */
+    brandMove: v.optional(
+      v.object({
+        by: v.id("users"),
+        at: v.number(),
+        brandId: v.id("brands"),
+        managerId: v.optional(v.id("users")),
+      })
+    ),
     /** Expected number of creative deliverables (e.g. 4 static posts). Default UI treats missing as 1. */
     creativesRequired: v.optional(v.number()),
   })
@@ -323,6 +334,31 @@ export default defineSchema({
     .index("by_mainAssigneeStatus_teamLeadStatus", ["mainAssigneeStatus", "teamLeadStatus"])
     .index("by_clientStatus", ["clientStatus"]),
 
+  // ─── COPY LOG ────────────────────────────────
+  /** Every creative copy and caption handed in on a content-calendar post, as it was at that moment
+   *  (contentCalendar.saveSubmittedCopy). Append-only and kept when the task or deliverable is deleted.
+   *  Approval and client status are not stamped here: join on deliverableId. */
+  copyLog: defineTable({
+    brandId: v.optional(v.id("brands")),
+    briefId: v.id("briefs"),
+    postTaskId: v.id("tasks"),
+    copyTaskId: v.id("tasks"),
+    postDate: v.optional(v.string()),
+    platform: v.optional(v.string()),
+    contentType: v.optional(v.string()),
+    /** The post's own title then. */
+    postTitle: v.string(),
+    creativeCopy: v.optional(v.string()),
+    caption: v.optional(v.string()),
+    submittedBy: v.id("users"),
+    submittedAt: v.number(),
+    deliverableId: v.optional(v.id("deliverables")),
+    /** Filled in afterwards by contentCalendar.backfillCopyLog, not at a hand-in. */
+    backfilled: v.optional(v.boolean()),
+  })
+    .index("by_brand_date", ["brandId", "postDate"])
+    .index("by_post", ["postTaskId"]),
+
   // ─── COMMENTS ──────────────────────────────────
   comments: defineTable({
     parentType: v.union(v.literal("brief"), v.literal("task")),
@@ -425,6 +461,8 @@ export default defineSchema({
     message: v.string(),
     briefId: v.optional(v.id("briefs")),
     taskId: v.optional(v.id("tasks")),
+    /** The page in the app to open, for a notification not about a task or brief (an interview, a client request). */
+    link: v.optional(v.string()),
     triggeredBy: v.id("users"),
     read: v.boolean(),
     createdAt: v.number(),
@@ -1305,7 +1343,24 @@ export default defineSchema({
     authorId: v.optional(v.id("users")),
     authorName: v.string(),
     createdAt: v.number(),
-  }).index("by_candidate", ["candidateId", "createdAt"]),
+  })
+    .index("by_candidate", ["candidateId", "createdAt"])
+    // The Overview's rejections in a date range, read in one go (recruitOverview.stats).
+    .index("by_created", ["createdAt"]),
+
+  /** How many applicants are filed under each position with each role text, by decision: what the lists
+   *  of positions show, kept so they need not read every applicant (lib/applicantCounts.ts). */
+  recruitCounts: defineTable({
+    jobSourceId: v.number(),
+    /** The role text they applied with, trimmed and lower case; "" for the position itself. */
+    position: v.string(),
+    fresh: v.number(),
+    shortlisted: v.number(),
+    onHold: v.number(),
+    rejected: v.number(),
+    /** The newest createdAt among them, 0 if none has one. */
+    lastApplied: v.number(),
+  }).index("by_key", ["jobSourceId", "position"]),
 
   // ─── HR TRACKERS ───────────────────────────────
   // Every row of the HR operating system (open positions, pipeline candidates,

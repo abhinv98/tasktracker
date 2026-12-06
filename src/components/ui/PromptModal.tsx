@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef } from "react";
 import { Loader2 } from "lucide-react";
+import { Button } from "./Button";
 
 interface PromptModalProps {
   open: boolean;
@@ -73,7 +74,7 @@ export function PromptModal({
       <div className="fixed inset-0 z-50 flex items-center justify-center pointer-events-none">
       <div className="w-[90vw] max-w-[400px] bg-white rounded-xl shadow-2xl border border-[var(--border)] animate-scaleIn pointer-events-auto">
         <form onSubmit={handleSubmit}>
-          <div className="p-5">
+          <div className="px-6 py-5">
             <h3 className="font-semibold text-[15px] text-[var(--text-primary)]">
               {title}
             </h3>
@@ -90,23 +91,21 @@ export function PromptModal({
               className="mt-3 w-full px-3 py-2 rounded-lg border border-[var(--border)] text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-disabled)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-admin)] focus:border-transparent"
             />
           </div>
-          <div className="flex items-center justify-end gap-2 px-5 py-3.5 border-t border-[var(--border)] bg-[var(--bg-primary)] rounded-b-xl">
-            <button
+          <div className="flex items-center justify-end gap-2 px-6 py-4 border-t border-[var(--border)] bg-[var(--bg-primary)] rounded-b-xl">
+            <Button
               type="button"
-              onClick={onCancel}
+              variant="ghost"
+              onClick={() => {
+                onCancel();
+              }}
               disabled={loading}
-              className="px-4 py-2 rounded-lg text-[13px] font-medium text-[var(--text-secondary)] bg-white border border-[var(--border)] hover:bg-[var(--bg-hover)] hover:border-[var(--border-strong)] transition-all disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {cancelLabel}
-            </button>
-            <button
-              type="submit"
-              disabled={loading || !value.trim()}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-[13px] font-medium text-white bg-[var(--accent-admin-strong)] hover:bg-[#a04525] transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-            >
+            </Button>
+            <Button type="submit" variant="primary" disabled={loading || !value.trim()}>
               {loading ? activeLabel : confirmLabel}
               {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            </button>
+            </Button>
           </div>
         </form>
       </div>

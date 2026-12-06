@@ -4,8 +4,8 @@ import { useMutation, useQuery } from "convex/react";
 import { useState, useEffect } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { api } from "@/convex/_generated/api";
-import { Badge, Button, Card, Input, SegmentedTabs, Textarea, useToast } from "@/components/ui";
-import { Plus, X, Briefcase } from "lucide-react";
+import { Badge, Button, Card, Input, Modal, SegmentedTabs, SkeletonTiles, Textarea, useToast } from "@/components/ui";
+import { Plus, Briefcase } from "lucide-react";
 
 const BRAND_COLORS = [
   "#d97757", "#6a9bcc", "#788c5d", "#b07cc6", "#cc8f5e",
@@ -65,9 +65,7 @@ export default function BrandsTab() {
   }
 
   if (brands === undefined) {
-    return (
-      <p className="text-[13px] text-[var(--text-secondary)]">Loading...</p>
-    );
+    return <SkeletonTiles what="brands" />;
   }
 
   return (
@@ -173,67 +171,58 @@ export default function BrandsTab() {
       </div>
 
       {/* Create Brand Modal */}
-      {showModal && (
-        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
-          <Card className="w-full max-w-md">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="font-semibold text-[15px] text-[var(--text-primary)]">
-                Create Brand
-              </h2>
-              <button
-                onClick={() => setShowModal(false)}
-                aria-label="Close"
-                className="inline-flex items-center justify-center h-control w-control rounded-control text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-              >
-                <X className="h-4 w-4" />
-              </button>
+      <Modal
+        open={showModal}
+        onClose={() => setShowModal(false)}
+        title="Create Brand"
+        size="md"
+        footer={
+          <>
+            <Button type="button" variant="ghost" onClick={() => setShowModal(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" form="create-brand-form" variant="primary">
+              Create
+            </Button>
+          </>
+        }
+      >
+        <form id="create-brand-form" onSubmit={handleCreate} className="flex flex-col gap-4">
+          <Input
+            label="Brand Name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="e.g. Acme Corp"
+            required
+          />
+          <Textarea
+            label="Description (optional)"
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            placeholder="Brief description of this brand"
+          />
+          <div>
+            <label className="font-medium text-[13px] text-[var(--text-secondary)] block mb-2">
+              Color
+            </label>
+            <div className="flex gap-2 flex-wrap">
+              {BRAND_COLORS.map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  onClick={() => setColor(c)}
+                  aria-label={`Color ${c}`}
+                  aria-pressed={color === c}
+                  className={`w-control h-control rounded-control border-2 transition-all ${
+                    color === c ? "border-[var(--text-primary)] scale-110" : "border-transparent"
+                  }`}
+                  style={{ backgroundColor: c }}
+                />
+              ))}
             </div>
-            <form onSubmit={handleCreate} className="flex flex-col gap-4">
-              <Input
-                label="Brand Name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. Acme Corp"
-                required
-              />
-              <Textarea
-                label="Description (optional)"
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                placeholder="Brief description of this brand"
-              />
-              <div>
-                <label className="font-medium text-[13px] text-[var(--text-secondary)] block mb-2">
-                  Color
-                </label>
-                <div className="flex gap-2 flex-wrap">
-                  {BRAND_COLORS.map((c) => (
-                    <button
-                      key={c}
-                      type="button"
-                      onClick={() => setColor(c)}
-                      aria-label={`Color ${c}`}
-                      aria-pressed={color === c}
-                      className={`w-control h-control rounded-control border-2 transition-all ${
-                        color === c ? "border-[var(--text-primary)] scale-110" : "border-transparent"
-                      }`}
-                      style={{ backgroundColor: c }}
-                    />
-                  ))}
-                </div>
-              </div>
-              <div className="flex gap-2">
-                <Button type="submit" variant="primary">
-                  Create
-                </Button>
-                <Button type="button" variant="ghost" onClick={() => setShowModal(false)}>
-                  Cancel
-                </Button>
-              </div>
-            </form>
-          </Card>
-        </div>
-      )}
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

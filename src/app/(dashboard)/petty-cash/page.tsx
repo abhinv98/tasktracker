@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
+import { useOpenParam } from "@/lib/useOpenParam";
 import { Id } from "@/convex/_generated/dataModel";
 import {
   PageHeader,
@@ -13,6 +14,7 @@ import {
   Textarea,
   Modal,
   ConfirmModal,
+  DatePicker,
   Table,
   TableBody,
   TableCell,
@@ -137,12 +139,12 @@ function AllocationModal({
             onChange={(e) => setAmount(e.target.value)}
             placeholder="14900"
           />
-          <Input
-            label="Date"
-            type="date"
-            value={date}
-            onChange={(e) => setDate(e.target.value)}
-          />
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="allocation-date" className="font-medium text-[13px] text-[var(--text-secondary)]">
+              Date
+            </label>
+            <DatePicker id="allocation-date" value={date} onChange={setDate} className="w-full" />
+          </div>
         </div>
         <Input
           label="Note"
@@ -268,12 +270,12 @@ function HandoutModal({
             onChange={(e) => setAmountGiven(e.target.value)}
             placeholder="2000"
           />
-          <Input
-            label="Date"
-            type="date"
-            value={givenDate}
-            onChange={(e) => setGivenDate(e.target.value)}
-          />
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="handout-date" className="font-medium text-[13px] text-[var(--text-secondary)]">
+              Date
+            </label>
+            <DatePicker id="handout-date" value={givenDate} onChange={setGivenDate} className="w-full" />
+          </div>
         </div>
         <p className="text-[12px] text-[var(--text-muted)]">
           None of this counts as spent yet. It&apos;s settled when the remainder
@@ -419,6 +421,13 @@ export default function PettyCashPage() {
   const [search, setSearch] = useState("");
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [showAllocations, setShowAllocations] = useState(false);
+  // ?open=<handout id>: nothing filtered out or folded away, and the handout marked.
+  useOpenParam(data !== undefined, () => {
+    setHolderFilter("");
+    setStatusFilter("");
+    setSearch("");
+    setCollapsed(new Set());
+  });
 
   const allocations = (data?.allocations ?? []) as unknown as Allocation[];
   const handouts = (data?.disbursements ?? []) as unknown as Handout[];
@@ -467,7 +476,7 @@ export default function PettyCashPage() {
 
   if (data === undefined) {
     return (
-      <div className="p-8 flex flex-col gap-4">
+      <div className="p-4 sm:p-6 lg:p-8">
         <SkeletonPageHeader />
         <SkeletonCards />
       </div>
@@ -477,8 +486,10 @@ export default function PettyCashPage() {
   const noHolders = holders.length === 0;
 
   return (
-    <div className="p-8 flex flex-col gap-4">
+    <div className="p-4 sm:p-6 lg:p-8 flex flex-col gap-4">
+      {/* Its own margin plus the column's gap-4 make the same space every page has under its header. */}
       <PageHeader
+        className="!mb-2"
         title="Petty Cash"
         subtitle="Floats held by HR and accounts, what's out with the office boys, and what it went on"
         icon={Wallet}
@@ -532,6 +543,7 @@ export default function PettyCashPage() {
             {open.map((h) => (
               <Card
                 key={h._id}
+                openId={h._id}
                 className="p-4 flex flex-col gap-3"
               >
                 <div className="flex items-start justify-between gap-2">
@@ -732,7 +744,7 @@ export default function PettyCashPage() {
                       </TableHeader>
                       <TableBody>
                         {m.items.map((h) => (
-                          <TableRow key={h._id}>
+                          <TableRow key={h._id} openId={h._id}>
                             <TableCell>
                               <span className="text-[12px] tabular-nums text-[var(--text-secondary)] whitespace-nowrap">
                                 {formatDay(h.givenDate)}

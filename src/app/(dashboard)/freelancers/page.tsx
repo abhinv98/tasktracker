@@ -1,6 +1,7 @@
 "use client";
 
-import { SkeletonPageHeader, SkeletonTable } from "@/components/ui";
+import { SkeletonPageHeader, SkeletonList } from "@/components/ui";
+import { useOpenParam } from "@/lib/useOpenParam";
 
 import { useQuery } from "convex/react";
 import { api } from "../../../../convex/_generated/api";
@@ -40,19 +41,22 @@ function initials(name?: string, email?: string) {
 
 export default function FreelancersPage() {
   const data = useQuery(api.freelancers.getFreelancersOverview);
+  // ?open=<user id>: that freelancer's card, scrolled to and marked.
+  useOpenParam(!!data);
 
   if (data === undefined) {
     return (
-      <div className="p-8">
+      <div className="p-4 sm:p-6 lg:p-8">
         <SkeletonPageHeader />
-        <SkeletonTable rows={6} cols={5} what="freelancers" />
+        {/* One block per freelancer, as the cards below. */}
+        <SkeletonList rows={3} what="freelancers" />
       </div>
     );
   }
 
   if (data === null) {
     return (
-      <div className="p-8">
+      <div className="p-4 sm:p-6 lg:p-8">
         <p className="text-[13px] text-[var(--text-secondary)]">
           Access denied. Only brand managers can view this page.
         </p>
@@ -85,7 +89,7 @@ export default function FreelancersPage() {
       ) : (
         <div className="flex flex-col gap-4">
           {data.freelancers.map((f) => (
-            <Card key={f._id}>
+            <Card key={f._id} openId={f._id}>
               {/* Freelancer header */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
                 <div className="flex items-center gap-3">

@@ -4,7 +4,7 @@ import { useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { useMemo } from "react";
 import { api } from "@/convex/_generated/api";
-import { Badge } from "@/components/ui";
+import { Badge, SkeletonTiles } from "@/components/ui";
 import { BarList, ChartCard, Columns, SparkStat, StackedBar, shareLabel } from "@/components/ui/Charts";
 import { BRIEF_STATUS_COLORS, BRIEF_STATUS_LABELS } from "@/lib/statusColors";
 import { TASK_STATUS_META } from "@/lib/status";
@@ -63,9 +63,7 @@ type Analytics = NonNullable<FunctionReturnType<typeof api.analytics.getDashboar
 export default function AnalyticsTab() {
   const data = useQuery(api.analytics.getDashboardAnalytics);
   if (!data) {
-    return (
-      <p className="text-[13px] text-[var(--text-secondary)]">Loading analytics...</p>
-    );
+    return <SkeletonTiles count={6} className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6" what="analytics" />;
   }
   return <AnalyticsView data={data} />;
 }

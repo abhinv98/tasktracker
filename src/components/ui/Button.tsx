@@ -103,8 +103,10 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
             aria-hidden
           />
         )}
+        {/* Every icon in a button is 14px, whatever its call site asks for (size-3.5 would be 12.6px here).
+            A spinner passed in keeps its own size. */}
         <span
-          className={`inline-flex items-center gap-2 ${busy ? "invisible" : ""}`}
+          className={`inline-flex items-center gap-2 [&_svg:not(.animate-spin)]:size-[14px] ${busy ? "invisible" : ""}`}
         >
           {children}
         </span>

@@ -28,6 +28,7 @@ import { EmailPreview } from "@/components/recruitment/TemplateEditor";
 import { valuesFor } from "@/lib/templateHtml";
 import { positionCode } from "@/convex/lib/hirePipeline";
 import { MoveApplicants } from "@/components/recruitment/MoveApplicants";
+import { markWhenShown } from "@/lib/useOpenParam";
 import { ALL_TIME, DateRange, inRange, type Range } from "@/components/recruitment/DateRange";
 import { ArrowLeft, ArrowLeftRight, Check, Mail, Pause, RotateCcw, SlidersHorizontal, Trash2, UserSearch, X } from "lucide-react";
 
@@ -61,8 +62,18 @@ export default function RecruitmentJobPage() {
   const teamView = searchParams.get("team") ?? "";
   const [chip, setChip] = useState<Chip>(isPositionStatus(asked) ? asked : highlight ? "all" : "new");
   const [filter, setFilter] = useState<Narrow>(NO_NARROW);
-  // When they applied. Legacy imports have no date: they show only under All time.
-  const [range, setRange] = useState<Range>(ALL_TIME);
+  // When they applied. Legacy imports have no date: they show only under All time. A count on Positions brings its dates along.
+  const [range, setRange] = useState<Range>(() => ({ from: searchParams.get("from") ?? "", to: searchParams.get("to") ?? "" }));
+  // Someone asked for while already on this page (a search, say): nothing on screen may hide them.
+  const [askedFor, setAskedFor] = useState(highlight);
+  if (highlight !== askedFor) {
+    setAskedFor(highlight);
+    if (highlight) {
+      setChip("all");
+      setFilter(NO_NARROW);
+      setRange(ALL_TIME);
+    }
+  }
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [panel, setPanel] = useState<{ id: Id<"recruitCandidates">; order: Id<"recruitCandidates">[] } | null>(null);
   const [mailOpen, setMailOpen] = useState(false);
@@ -70,6 +81,12 @@ export default function RecruitmentJobPage() {
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [moving, setMoving] = useState(false);
+
+  // A link to one applicant (?highlight=, from search or a move): their row, scrolled to once the list is in.
+  const listed = candidates !== undefined;
+  useEffect(() => {
+    if (highlight && listed) markWhenShown(highlight);
+  }, [highlight, listed]);
 
   // Bulk delete, mail and move act on every pick, so drop the ones a new filter hides.
   useEffect(() => setSelected(new Set()), [chip, filter, range, jobSourceId, teamView]);
@@ -118,11 +135,27 @@ export default function RecruitmentJobPage() {
   const picks = useMemo(() => new Set(rows.filter((r) => selected.has(r._id)).map((r) => r._id as string)), [rows, selected]);
   const ids = useMemo(() => [...picks] as Id<"recruitCandidates">[], [picks]);
 
-  if (jobs === undefined || candidates === undefined) {
+  // A position not among theirs: whether that is a refusal or a removed position depends on whether they are HR.
+  if (jobs === undefined || candidates === undefined || (!job && hr === undefined)) {
     return (
-      <div className="p-4 sm:p-8">
+      <div className="p-4 sm:p-6 lg:p-8">
         <SkeletonPageHeader />
         <SkeletonTable rows={8} cols={6} what="applicants" />
+      </div>
+    );
+  }
+  // Someone else's position: only that, not an empty list that reads as if nobody applied.
+  if (!job && !hr?.full) {
+    return (
+      <div className="p-4 sm:p-6 lg:p-8">
+        <Link
+          href="/recruitment/applicants"
+          className="mb-4 inline-flex items-center gap-1.5 text-[12px] font-medium text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
+        >
+          <ArrowLeft size={13} />
+          All positions
+        </Link>
+        <EmptyState icon={UserSearch} title="Not one of your positions" description="This position is not one of yours, or it was removed." />
       </div>
     );
   }
@@ -137,18 +170,17 @@ export default function RecruitmentJobPage() {
   /** Where the team is an either-or, shortlisting from a team's entry gives them to it. */
   const gives = viewed && !meta?.divide ? viewed : undefined;
 
-  /** Their row says what was done, and they are no longer among the ticked. */
-  function decided(id: string, to: PositionStatus) {
-    changed.decided(rows.filter((r) => r._id === id), to);
-    setSelected((was) => new Set([...was].filter((x) => x !== id)));
+  /** Their row says what was done at once, and once it has gone through they are no longer among the ticked. */
+  function decided(id: string, to: PositionStatus, done: Promise<boolean>) {
+    changed.decided(rows.filter((r) => r._id === id), to, done);
+    void done.then((ok) => ok && setSelected((was) => new Set([...was].filter((x) => x !== id))));
   }
 
   async function moveSelected(to: PositionStatus, team = gives?._id) {
-    const people = rows.filter((r) => picks.has(r._id));
-    if (ids.length && (await move(ids, to, undefined, team))) {
-      changed.decided(people, to);
-      setSelected(new Set());
-    }
+    if (!ids.length) return;
+    const done = move(ids, to, undefined, team);
+    changed.decided(rows.filter((r) => picks.has(r._id)), to, done);
+    if (await done) setSelected(new Set());
   }
 
   async function putInTeam(people: Id<"recruitCandidates">[], team: string) {
@@ -196,7 +228,7 @@ export default function RecruitmentJobPage() {
   }
 
   return (
-    <div className="p-4 sm:p-8">
+    <div className="p-4 sm:p-6 lg:p-8">
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <Link
           href="/recruitment/applicants"
@@ -255,21 +287,15 @@ export default function RecruitmentJobPage() {
         }
       />
 
-      {!job && hr && (
+      {!job && (
         <p className="mb-3 rounded-lg bg-[var(--warning-dim)] px-3 py-2 text-[13px] text-[var(--text-primary)]">
-          {!hr.full ? (
-            "This position is not one of yours, or it was removed."
-          ) : (
-            <>
-              {candidates.length > 0
-                ? "This position was removed, so nobody can apply for it. The people below are kept: tick them to move them to another position, or restore it in "
-                : "This position was removed, or never existed. Removed ones can be restored in "}
-              <Link href="/recruitment/setup" className="font-medium underline underline-offset-2">
-                Setup
-              </Link>
-              .
-            </>
-          )}
+          {candidates.length > 0
+            ? "This position was removed, so nobody can apply for it. The people below are kept: tick them to move them to another position, or restore it in "
+            : "This position was removed, or never existed. Removed ones can be restored in "}
+          <Link href="/recruitment/setup" className="font-medium underline underline-offset-2">
+            Setup
+          </Link>
+          .
         </p>
       )}
 
@@ -424,7 +450,7 @@ export default function RecruitmentJobPage() {
             selected={picks}
             onSelect={setSelected}
             onOpen={(id, order) => setPanel({ id, order })}
-            onMove={(a, to) => void move([a._id], to, a.name, gives?._id).then((ok) => ok && decided(a._id, to))}
+            onMove={(a, to) => decided(a._id, to, move([a._id], to, a.name, gives?._id))}
             changed={changed.map}
             places={places}
             teams={several ? { options: teams, divide: meta?.divide === true, onPick: (a, team) => void putInTeam([a._id], team) } : undefined}

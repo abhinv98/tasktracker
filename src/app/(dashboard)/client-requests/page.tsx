@@ -4,7 +4,9 @@ import { useMutation, useQuery } from "convex/react";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
-import { Badge, Button, ConfirmModal, EmptyState, PageHeader, SegmentedTabs, useToast, SkeletonList } from "@/components/ui";
+import { Badge, Button, ConfirmModal, DatePicker, EmptyState, PageHeader, SegmentedTabs, useToast, SkeletonList } from "@/components/ui";
+import { useOpenParam } from "@/lib/useOpenParam";
+import { iconButtonClass } from "@/components/ui/classes";
 import {
   Inbox,
   X,
@@ -356,6 +358,15 @@ export default function ClientRequestsPage() {
   }
 
   const [confirmDelete, setConfirmDelete] = useState(false);
+
+  // ?open=<request id>: its tab, its card marked, and its details open.
+  useOpenParam(requests !== undefined, (id) => {
+    const r = requests?.find((x) => x._id === id);
+    if (!r) return;
+    setTab(r.status === "on_hold" ? "held" : "pending");
+    setSelectedId(id);
+  });
+
   async function handleDelete() {
     setConfirmDelete(false);
     if (!selected) return;
@@ -461,12 +472,12 @@ export default function ClientRequestsPage() {
       {/* ═══ REVIEW SIDEBAR ═══ */}
       {selected && (
         <>
-          <div className="fixed inset-0 bg-black/20 z-40" onClick={() => setSelectedId(null)} />
-          <div className="fixed top-0 right-0 h-full w-[560px] max-w-[95vw] bg-white border-l border-[var(--border)] shadow-2xl z-50 flex flex-col">
-            <div className="flex items-center justify-between px-6 py-4 border-b border-[var(--border)]">
+          <div className="fixed inset-0 bg-black/40 z-40" onClick={() => setSelectedId(null)} />
+          <div className="fixed top-0 right-0 h-full w-full sm:w-[560px] bg-white border-l border-[var(--border)] shadow-2xl z-50 flex flex-col animate-slidePanelIn">
+            <div className="flex items-center justify-between h-14 px-5 border-b border-[var(--border)] shrink-0">
               <div className="flex items-center gap-2 min-w-0">
                 <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: selected.brandColor }} />
-                <span className="text-[13px] font-medium text-[var(--text-primary)] truncate">
+                <span className="text-[15px] font-semibold text-[var(--text-primary)] truncate">
                   {selected.brandName}
                 </span>
                 <Badge
@@ -479,7 +490,7 @@ export default function ClientRequestsPage() {
               <button
                 onClick={() => setSelectedId(null)}
                 aria-label="Close"
-                className="inline-flex items-center justify-center h-control w-control rounded-control text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+                className={iconButtonClass}
               >
                 <X className="h-4 w-4" />
               </button>
@@ -620,11 +631,10 @@ export default function ClientRequestsPage() {
                   Set the date we commit to. This is shown to the client and used as the task deadline.
                 </p>
                 <div className="flex items-center gap-2">
-                  <input
-                    type="date"
+                  <DatePicker
                     value={toDateInput(counterDate)}
-                    onChange={(e) => setCounterDate(fromDateInput(e.target.value))}
-                    className="flex-1 min-w-0 bg-[var(--bg-input)] border border-[var(--border)] rounded-control text-[13px] text-[var(--text-primary)] h-control px-2.5 focus:outline-none focus:ring-2 focus:ring-[var(--accent-admin)]"
+                    onChange={(v) => setCounterDate(fromDateInput(v))}
+                    className="flex-1 min-w-0"
                   />
                   {(selected.status === "pending_review" || selected.status === "on_hold") && (
                     <Button
@@ -741,7 +751,7 @@ export default function ClientRequestsPage() {
                           <select
                             value={existingBriefId}
                             onChange={(e) => setExistingBriefId(e.target.value)}
-                            className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-control text-[13px] text-[var(--text-primary)] h-control px-2.5 focus:outline-none focus:ring-2 focus:ring-[var(--accent-admin)] appearance-none cursor-pointer"
+                            className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-control text-[13px] text-[var(--text-primary)] h-control px-2.5 focus:outline-none focus:ring-2 focus:ring-[var(--accent-admin)] cursor-pointer"
                           >
                             <option value="">
                               {campaignBriefs === undefined
@@ -762,17 +772,16 @@ export default function ClientRequestsPage() {
 
                     {destKind === "calendar" && (
                       <div className="mt-3 space-y-2.5">
-                        <input
-                          type="date"
+                        <DatePicker
                           value={calDate}
-                          onChange={(e) => setCalDate(e.target.value)}
-                          className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-control text-[13px] text-[var(--text-primary)] h-control px-2.5 focus:outline-none focus:ring-2 focus:ring-[var(--accent-admin)]"
+                          onChange={setCalDate}
+                          className="w-full"
                         />
                         <div className="grid grid-cols-2 gap-2">
                           <select
                             value={calPlatform}
                             onChange={(e) => setCalPlatform(e.target.value)}
-                            className="bg-[var(--bg-input)] border border-[var(--border)] rounded-control text-[13px] text-[var(--text-primary)] h-control px-2.5 focus:outline-none focus:ring-2 focus:ring-[var(--accent-admin)] appearance-none cursor-pointer"
+                            className="bg-[var(--bg-input)] border border-[var(--border)] rounded-control text-[13px] text-[var(--text-primary)] h-control px-2.5 focus:outline-none focus:ring-2 focus:ring-[var(--accent-admin)] cursor-pointer"
                           >
                             {PLATFORMS.map((p) => (
                               <option key={p} value={p}>{p}</option>
@@ -781,7 +790,7 @@ export default function ClientRequestsPage() {
                           <select
                             value={calContentType}
                             onChange={(e) => setCalContentType(e.target.value)}
-                            className="bg-[var(--bg-input)] border border-[var(--border)] rounded-control text-[13px] text-[var(--text-primary)] h-control px-2.5 focus:outline-none focus:ring-2 focus:ring-[var(--accent-admin)] appearance-none cursor-pointer"
+                            className="bg-[var(--bg-input)] border border-[var(--border)] rounded-control text-[13px] text-[var(--text-primary)] h-control px-2.5 focus:outline-none focus:ring-2 focus:ring-[var(--accent-admin)] cursor-pointer"
                           >
                             {CONTENT_TYPES.map((t) => (
                               <option key={t} value={t}>{t}</option>
@@ -804,7 +813,7 @@ export default function ClientRequestsPage() {
                         <select
                           value={acceptAssigneeId}
                           onChange={(e) => setAcceptAssigneeId(e.target.value)}
-                          className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-control text-[13px] text-[var(--text-primary)] h-control px-2.5 focus:outline-none focus:ring-2 focus:ring-[var(--accent-admin)] appearance-none cursor-pointer"
+                          className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-control text-[13px] text-[var(--text-primary)] h-control px-2.5 focus:outline-none focus:ring-2 focus:ring-[var(--accent-admin)] cursor-pointer"
                         >
                           <option value="">Decide later</option>
                           {assignableUsers.map((u: any) => (
@@ -836,7 +845,7 @@ export default function ClientRequestsPage() {
                     <select
                       value={assigneeId}
                       onChange={(e) => setAssigneeId(e.target.value)}
-                      className="flex-1 bg-[var(--bg-input)] border border-[var(--border)] rounded-control text-[13px] text-[var(--text-primary)] h-control px-2.5 focus:outline-none focus:ring-2 focus:ring-[var(--accent-admin)] appearance-none cursor-pointer"
+                      className="flex-1 bg-[var(--bg-input)] border border-[var(--border)] rounded-control text-[13px] text-[var(--text-primary)] h-control px-2.5 focus:outline-none focus:ring-2 focus:ring-[var(--accent-admin)] cursor-pointer"
                     >
                       <option value="">{selected.assigned ? "Reassign to…" : "Choose assignee…"}</option>
                       {assignableUsers.map((u: any) => (
@@ -954,6 +963,7 @@ function RequestCard({ r, onClick }: { r: ClientRequest; onClick: () => void }) 
   return (
     <button
       onClick={onClick}
+      data-open-id={r._id}
       className="text-left w-full rounded-lg border border-[var(--border)] bg-white p-4 hover:border-[var(--border-strong)] transition-colors"
     >
       <div className="flex items-start justify-between gap-2 mb-1">

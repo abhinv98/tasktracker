@@ -2,6 +2,7 @@
 //   node scripts/deadlineInput.check.ts
 import assert from "node:assert/strict";
 import { deadlineInputToMs, deadlineToInput, formatDeadline } from "../src/lib/deadlineInput.ts";
+import { normalizeDeadlineToEndOfDay } from "../convex/lib/endOfDay.ts";
 
 // Date only means end of that day, and reads back as date only.
 const eod = deadlineInputToMs("2026-11-13");
@@ -25,4 +26,11 @@ assert.equal(formatDeadline(eod), "Nov 13");
 assert.match(formatDeadline(six), /^Nov 13, 6:00\sPM$/);
 assert.equal(formatDeadline(eod, true), "Nov 13, 2026");
 
+// The server's rule (convex/lib/endOfDay.ts, used for accepted client requests): a date picked at
+// India or UTC midnight is due at the end of that day; any other time is kept.
+const eodIso = (iso: string) => new Date(normalizeDeadlineToEndOfDay(Date.parse(iso))).toISOString();
+assert.equal(eodIso("2026-12-04T18:30:00.000Z"), "2026-12-05T18:29:59.999Z"); // 5 Dec, India midnight
+assert.equal(eodIso("2026-12-05T00:00:00.000Z"), "2026-12-05T23:59:59.999Z");
+assert.equal(eodIso("2026-12-04T19:00:00.000Z"), "2026-12-04T19:00:00.000Z"); // 00:30 India time, picked
+assert.equal(eodIso("2026-12-04T23:59:00.000Z"), "2026-12-04T23:59:00.000Z"); // 05:29 India time, picked
 console.log("deadlineInput: ok");

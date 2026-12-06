@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useMutation, useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
-import { Button, Textarea, useToast } from "@/components/ui";
+import { Button, Skeleton, SkeletonList, Textarea, useToast } from "@/components/ui";
 import { iconButtonClass } from "@/components/ui/classes";
 import { useConfirm } from "@/components/ui/ConfirmModal";
 import { POSITION_STATUSES, VERDICTS, positionStatus, stageMeta, type PositionStatus, type Stage, type Verdict } from "@/lib/recruitStages";
@@ -52,8 +52,8 @@ export function CandidatePanel({
   onGo?: (id: Id<"recruitCandidates">) => void;
   onClose: () => void;
   onOpenOther?: (id: Id<"recruitCandidates">, jobSourceId: number) => void;
-  /** Told what was done from here, so the list behind can show it on their row. */
-  onDecided?: (id: Id<"recruitCandidates">, to: PositionStatus) => void;
+  /** Told what was done from here as it is pressed, so the list behind can show it on their row. `done`: whether it went through. */
+  onDecided?: (id: Id<"recruitCandidates">, to: PositionStatus, done: Promise<boolean>) => void;
   onMoved?: (id: Id<"recruitCandidates">, to: { id: number; name: string }) => void;
 }) {
   // The last person stays on screen while the next one loads, so stepping does not flicker.
@@ -125,7 +125,9 @@ export function CandidatePanel({
     // A fresh application is dealt with: on to the next one straight away. If the
     // save fails, its message names the person.
     if (positionStatus(c.stage as Stage) === "new") go(after);
-    void moveApplicants([candidateId], to, c.name, team?._id).then((ok) => ok && onDecided?.(candidateId, to));
+    // Saved first, on its own line: `onDecided?.(…, moveApplicants(…))` would skip the save where no onDecided is given.
+    const saved = moveApplicants([candidateId], to, c.name, team?._id);
+    onDecided?.(candidateId, to, saved);
   }
 
   // The page behind shouldn't scroll under the panel.
@@ -141,7 +143,7 @@ export function CandidatePanel({
     const onKey = (e: KeyboardEvent) => {
       // A dialog on top has the keyboard to itself.
       if (document.querySelector("dialog[open]")) return;
-      if (e.key === "Escape") return onClose();
+      if (e.key === "Escape") return e.defaultPrevented ? undefined : onClose();
       const el = e.target as HTMLElement;
       // Nor while giving feedback: after a verdict is picked, the next keys are the feedback, not a decision.
       if (e.metaKey || e.ctrlKey || e.altKey || e.repeat || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable || el.closest("[data-feedback]")) return;
@@ -185,13 +187,20 @@ export function CandidatePanel({
         className="animate-slidePanelIn fixed right-0 top-0 z-50 flex h-full w-full max-w-[860px] flex-col bg-white shadow-2xl"
       >
         {c === undefined ? (
-          <div className="p-6 text-[13px] text-[var(--text-secondary)]">Loading…</div>
+          <>
+            <div className="flex h-14 shrink-0 items-center border-b border-[var(--border-subtle)] px-5">
+              <Skeleton className="h-[15px] w-[180px]" />
+            </div>
+            <div className="p-6">
+              <SkeletonList rows={4} what="the applicant" />
+            </div>
+          </>
         ) : c === null ? (
           <div className="p-6 text-[13px] text-[var(--text-secondary)]">Candidate not found.</div>
         ) : (
           <>
             {/* Header */}
-            <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-6 py-4">
+            <div className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5">
               <div className="min-w-0">
                 <h2 className="flex items-center gap-2 text-[15px] font-semibold text-[var(--text-primary)]">
                   <span className="truncate">{c.name}</span>
@@ -205,7 +214,7 @@ export function CandidatePanel({
                     {standing.value === "shortlisted" && inPlay ? ` · ${inPlay}` : ""}
                   </span>
                 </h2>
-                <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
+                <p className="mt-0.5 truncate text-[12px] text-[var(--text-muted)]">
                   {c.position || c.jobName}
                   {c.createdAt ? ` · applied ${when(c.createdAt).split(",")[0]}` : ` · applied b${UNDATED.slice(1)}`}
                   {c.through ? ` · through ${c.through}` : ""}
@@ -272,9 +281,10 @@ export function CandidatePanel({
               )}
             </div>
 
-            <div className="flex min-h-0 flex-1">
+            {/* Side by side from md up. On a phone one under the other, scrolled together, so neither is squeezed. */}
+            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto md:flex-row md:overflow-visible">
               {/* Left: facts, notes, timeline */}
-              <div className="flex w-[46%] min-w-[320px] flex-col overflow-y-auto border-r border-[var(--border-subtle)]">
+              <div className="flex shrink-0 flex-col border-b border-[var(--border-subtle)] md:w-[46%] md:min-w-[320px] md:shrink md:overflow-y-auto md:border-b-0 md:border-r">
                 <div className="grid grid-cols-2 gap-x-4 gap-y-3 px-6 py-4">
                   {[
                     ["Email", c.email, `mailto:${c.email}`],
@@ -489,7 +499,7 @@ export function CandidatePanel({
               </div>
 
               {/* Right: the CV itself, rendered rather than linked away to */}
-              <div className="flex min-w-0 flex-1 flex-col bg-[var(--bg-primary)]">
+              <div className="flex min-h-[70vh] min-w-0 flex-1 flex-col bg-[var(--bg-primary)] md:min-h-0">
                 <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-2">
                   <span className="text-[12px] font-medium text-[var(--text-muted)]">
                     Résumé
@@ -523,7 +533,7 @@ export function CandidatePanel({
                   <iframe
                     src={c.resume}
                     title={`Résumé — ${c.name}`}
-                    className="h-full w-full border-0"
+                    className="w-full flex-1 border-0"
                   />
                 ) : (
                   <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">

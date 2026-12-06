@@ -2,10 +2,11 @@
 
 import { useQuery } from "convex/react";
 import { useState } from "react";
-import { useRouter } from "next/navigation";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
-import { Badge, Card, EmptyState, PageHeader, StatStrip, StatTile, StatusBadge } from "@/components/ui";
+import { Badge, Card, DatePicker, EmptyState, PageHeader, SkeletonTiles, StatStrip, StatTile, StatusBadge } from "@/components/ui";
+import { TaskNavigator } from "@/components/TaskNavigator";
+import { formatMinutes } from "@/components/ui/TaskTimeSection";
 import { taskStatusMeta } from "@/lib/status";
 
 function getTodayStr(): string {
@@ -20,7 +21,7 @@ function getMonthAgoStr(): string {
 }
 
 export default function ReportsPage() {
-  const router = useRouter();
+  const [openTaskId, setOpenTaskId] = useState<string | null>(null);
   const user = useQuery(api.users.getCurrentUser);
   const allUsers = useQuery(api.users.listAllUsers);
   const employees = (allUsers ?? []).filter((u) => u.name || u.email);
@@ -69,21 +70,11 @@ export default function ReportsPage() {
         </div>
         <div>
           <label className="text-[12px] font-medium text-[var(--text-muted)] block mb-1">Start Date</label>
-          <input
-            type="date"
-            value={startDate}
-            onChange={(e) => setStartDate(e.target.value)}
-            className="bg-[var(--bg-input)] border border-[var(--border)] rounded-control text-[var(--text-primary)] h-control px-2.5 text-[13px] focus:outline-none focus:ring-2 focus:ring-[var(--accent-admin)]"
-          />
+          <DatePicker value={startDate} onChange={setStartDate} />
         </div>
         <div>
           <label className="text-[12px] font-medium text-[var(--text-muted)] block mb-1">End Date</label>
-          <input
-            type="date"
-            value={endDate}
-            onChange={(e) => setEndDate(e.target.value)}
-            className="bg-[var(--bg-input)] border border-[var(--border)] rounded-control text-[var(--text-primary)] h-control px-2.5 text-[13px] focus:outline-none focus:ring-2 focus:ring-[var(--accent-admin)]"
-          />
+          <DatePicker value={endDate} onChange={setEndDate} />
         </div>
       </div>
 
@@ -121,7 +112,7 @@ export default function ReportsPage() {
                 <StatTile label="Total Tasks" value={emp.totalTasks} />
                 <StatTile label="Completed" value={emp.completedTasks} />
                 <StatTile label="Overdue" value={emp.overdueTasks} hint={emp.overdueTasks > 0 ? "Past deadline" : undefined} bad />
-                <StatTile label="Time Spent" value={`${Math.round(emp.totalMinutes / 60)}h`} />
+                <StatTile label="Time Spent" value={formatMinutes(emp.totalMinutes)} />
                 <StatTile label="Briefs" value={emp.briefCount} />
                 <StatTile label="Avg Completion" value={`${emp.avgCompletionHours}h`} />
               </StatStrip>
@@ -144,12 +135,12 @@ export default function ReportsPage() {
                       <tbody>
                         {emp.tasks.map((task: any) => {
                           const sc = taskStatusMeta(task.status);
-                          const isOverdue = task.deadline && task.deadline < Date.now() && task.status !== "done" && task.status !== "review";
+                          const isOverdue = task.overdue;
                           return (
                             <tr
                               key={task._id}
                               className="border-t border-[var(--border-subtle)] hover:bg-[var(--bg-primary)] cursor-pointer transition-colors"
-                              onClick={() => router.push(`/brief/${task.briefId}`)}
+                              onClick={() => setOpenTaskId(task._id)}
                             >
                               <td className="px-4 py-2">
                                 <span className="text-[13px] text-[var(--text-primary)] font-medium">{task.title}</span>
@@ -169,7 +160,7 @@ export default function ReportsPage() {
                               </td>
                               <td className="px-4 py-2 text-right">
                                 <span className="text-[12px] tabular-nums text-[var(--text-muted)]">
-                                  {task.timeSpentMinutes > 0 ? `${Math.round(task.timeSpentMinutes)}m` : "-"}
+                                  {task.timeSpentMinutes > 0 ? formatMinutes(task.timeSpentMinutes) : "-"}
                                 </span>
                               </td>
                             </tr>
@@ -186,10 +177,10 @@ export default function ReportsPage() {
       ) : report?.employees && report.employees.length === 0 ? (
         <EmptyState title="No data found for the selected filters." />
       ) : (
-        <Card>
-          <p className="text-[13px] text-[var(--text-muted)] text-center py-8">Loading...</p>
-        </Card>
+        <SkeletonTiles count={3} className="flex flex-col gap-4" what="reports" />
       )}
+
+      <TaskNavigator taskId={openTaskId} onClose={() => setOpenTaskId(null)} />
     </div>
   );
 }

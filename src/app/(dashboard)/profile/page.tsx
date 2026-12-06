@@ -13,6 +13,9 @@ import {
   SectionHeader,
   SegmentedTabs,
   Select,
+  SkeletonList,
+  SkeletonPageHeader,
+  SkeletonTiles,
   Textarea,
   useToast,
 } from "@/components/ui";
@@ -95,8 +98,9 @@ export default function ProfilePage() {
 
   if (user === undefined) {
     return (
-      <div className="p-8">
-        <p className="text-[13px] text-[var(--text-muted)]">Loading...</p>
+      <div className="p-4 sm:p-6 lg:p-8">
+        <SkeletonPageHeader />
+        <SkeletonTiles count={2} className="grid gap-4 lg:grid-cols-2 items-start max-w-6xl" what="your profile" />
       </div>
     );
   }
@@ -206,11 +210,11 @@ export default function ProfilePage() {
     // right when Suggestion Box landed on the All Suggestions view (and
     // truncated the tab underline). Drop the page-level cap; the Account
     // form keeps its own max-w-xl below so it stays compact.
-    <div className="p-8">
+    <div className="p-4 sm:p-6 lg:p-8">
       <PageHeader title="Profile" subtitle="Manage your account" />
 
       {/* ═══ TAB BAR ═══ */}
-      <div className="flex items-center gap-1 mb-6 border-b border-[var(--border)] -mx-8 px-8">
+      <div className="flex gap-1 mb-6 -mx-4 px-4 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8 overflow-x-auto shadow-[inset_0_-1px_0_var(--border)] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {(
           [
             { id: "account" as ProfileTab, label: "Account", icon: UserIcon },
@@ -224,7 +228,7 @@ export default function ProfilePage() {
             key={tab.id}
             type="button"
             onClick={() => setActiveTab(tab.id)}
-            className={`flex items-center gap-2 px-4 py-3 text-[13px] font-medium border-b-2 transition-colors -mb-px ${
+            className={`flex h-11 shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-3 text-[13px] font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent-admin)] ${
               activeTab === tab.id
                 ? "border-[var(--text-primary)] text-[var(--text-primary)]"
                 : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -583,7 +587,7 @@ function MySuggestionsView() {
         <SectionHeader title="Your submissions" count={mySuggestions?.length} />
 
         {mySuggestions === undefined ? (
-          <p className="text-[13px] text-[var(--text-muted)]">Loading...</p>
+          <SkeletonList rows={3} what="your suggestions" />
         ) : mySuggestions.length === 0 ? (
           <EmptyState title="You haven't submitted any suggestions yet." />
         ) : (
@@ -810,9 +814,7 @@ function AllSuggestionsView() {
   }, [allSuggestions, statusFilter]);
 
   if (allSuggestions === undefined) {
-    return (
-      <p className="text-[13px] text-[var(--text-muted)]">Loading...</p>
-    );
+    return <SkeletonList rows={4} what="suggestions" />;
   }
 
   if (allSuggestions === null) {

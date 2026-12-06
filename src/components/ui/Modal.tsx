@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useSyncExternalStore, type RefObject } from "react";
 import { X, type LucideIcon } from "lucide-react";
+import { iconButtonClass } from "./classes";
 
 type ModalSize = "sm" | "md" | "lg";
 /** What a window's cursor starts on: something to type in or pick from, not a tick box or a file button. */
@@ -23,6 +24,40 @@ const SIZES: Record<ModalSize, string> = {
   md: "max-w-[560px]",
   lg: "max-w-[760px]",
 };
+
+// The dialogs open now, the last opened last. A pop-up message is drawn inside the last one (Toast.tsx):
+// anything outside an open dialog sits under its backdrop and cannot be clicked.
+const onTop: HTMLDialogElement[] = [];
+const watchers = new Set<() => void>();
+function setOnTop(el: HTMLDialogElement, open: boolean) {
+  const at = onTop.indexOf(el);
+  if (at >= 0) onTop.splice(at, 1);
+  if (open) onTop.push(el);
+  watchers.forEach((tell) => tell());
+}
+const watch = (tell: () => void) => {
+  watchers.add(tell);
+  return () => void watchers.delete(tell);
+};
+/** The dialog in front of everything, or null with none open. */
+export function useTopDialog() {
+  return useSyncExternalStore(watch, () => onTop[onTop.length - 1] ?? null, () => null);
+}
+/** For a component that opens a native dialog with showModal(): call it after the effect that opens it. */
+export function useOnTop(ref: RefObject<HTMLDialogElement | null>, open: boolean) {
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || !open) return;
+    setOnTop(el, true);
+    return () => setOnTop(el, false);
+  }, [ref, open]);
+}
+
+/** For a panel that closes on Escape: is this Escape meant for it? Not when a calendar, time list or menu
+ *  took the key (they mark the event handled), nor with a dialog open over the panel. */
+export function isPanelEscape(e: KeyboardEvent) {
+  return e.key === "Escape" && !e.defaultPrevented && !document.querySelector("dialog[open]");
+}
 
 /**
  * The one modal. Built on native <dialog>.showModal(), which hands us focus
@@ -56,6 +91,7 @@ export function Modal({
     // cannot do it: it fires while the dialog is still closed, when nothing takes the cursor.)
     (el.querySelector<HTMLElement>("[data-autofocus]") ?? body.current?.querySelector<HTMLElement>(FIELD))?.focus();
   }, [open]);
+  useOnTop(ref, open);
 
   // Escape fires `cancel` before `close`; route both through onClose so the
   // parent's state stays the single source of truth.
@@ -111,9 +147,10 @@ export function Modal({
             type="button"
             onClick={onClose}
             aria-label="Close dialog"
-            className="flex items-center justify-center w-7 h-7 rounded-md hover:bg-[var(--bg-hover)] transition-colors shrink-0"
+            // -my-1 keeps the header as tall as it was with the old 25px button.
+            className={`${iconButtonClass} -my-1`}
           >
-            <X size={15} className="text-[var(--text-muted)]" />
+            <X size={15} />
           </button>
         </div>
 

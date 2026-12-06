@@ -1,4 +1,5 @@
 import { getAuthUserId } from "./lib/internalAuth";
+import { canViewTask } from "./lib/guards";
 import { mutation, query } from "./_generated/server";
 import { v } from "convex/values";
 
@@ -7,6 +8,10 @@ export const listSummaries = query({
   handler: async (ctx, { taskId }) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
+    // Only for someone who may open the task: an HR task's notes are HR's.
+    const me = await ctx.db.get(userId);
+    const task = await ctx.db.get(taskId);
+    if (!me || !task || !(await canViewTask(ctx, me, task))) return [];
 
     const summaries = await ctx.db
       .query("taskDailySummaries")

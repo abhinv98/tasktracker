@@ -88,4 +88,15 @@ const reworkedThenRejected = del({ submittedAt: 250, teamLeadStatus: "changes_re
 assert.equal(openChangeRequest(task(), [c4, reworkedThenRejected])!.note, "Still off");
 assert.equal(isDeliverableSettled(c4, task(), [c4, reworkedThenRejected]), true);
 
+// The client asks for changes (the row goes back to "pending"), the assignee reworks it, the reworked
+// version is approved. The client's row is a request, so it never counts as work still to approve
+// (approvals.finalizeApprovedDeliverable), and the resubmission answers it, so the brand manager's
+// send-back control goes (approvals.openClientFeedback).
+const fromClient = del({ submittedAt: 100, status: "pending", clientStatus: "client_changes_requested", clientNote: "Bigger logo", clientReviewedAt: 300 });
+const reworked = del({ submittedAt: 400, status: "approved", teamLeadStatus: "approved" });
+assert.notEqual(changeRequestOf(fromClient), null);
+assert.deepEqual([fromClient, reworked].filter((d) => !changeRequestOf(d)), [reworked]);
+assert.equal(isDeliverableSettled(fromClient, task({ clientFacing: true }), [fromClient]), false);
+assert.equal(isDeliverableSettled(fromClient, task({ clientFacing: true }), [fromClient, reworked]), true);
+
 console.log("changeRequests: ok");

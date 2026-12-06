@@ -1,40 +1,29 @@
 import { OPEN_BRIEF_STATUSES, openBriefsAndTasks } from "./lib/openBriefs";
 import { getAuthUserId } from "./lib/internalAuth";
 import { stopTaskTimers } from "./lib/stopTaskTimers";
+import { openableTasks } from "./lib/openableTasks";
 import { canViewBrief, canViewTask, canViewThread, guardRecruitment, myCandidate, recruitAccess, recruitmentBriefView, visibleTasks } from "./lib/guards";
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { syncSingleTaskBriefStatus, syncBriefStatusFromTasks, reopenBriefForNewTask } from "./lib/syncBriefStatus";
 import { cascadeDoneToChildren } from "./lib/cascadeTaskStatus";
-import { autoApproveDeliverablesForTaskTree, openChangeRequest, requesterName } from "./lib/autoApproveDeliverables";
+import { autoApproveDeliverablesForTaskTree, changeRequestOf, openChangeRequest, requesterName } from "./lib/autoApproveDeliverables";
 import { cascadeDeleteTask } from "./lib/cascadeDeleteTask";
 import { recomputeBriefDeadline } from "./lib/recomputeBriefDeadline";
 import { tagForOversight } from "./lib/tagForOversight";
-import { ensureSheetForMonth, canEditCalendarBrief, moveEntryChildrenPostDate } from "./contentCalendar";
+import { ensureSheetForMonth, canEditCalendarBrief, canViewBrandCalendar, moveEntryChildrenPostDate, postCopyTaskId } from "./contentCalendar";
+import { autoHandoffIfNeeded, propagateResourcesToDownstreamTasks, tasksAwaitingMyReview } from "./approvals";
 import { parseArgs } from "util";
+import { normalizeDeadlineToEndOfDay } from "./lib/endOfDay";
 
-function normalizeDeadlineToEndOfDay(deadline: number): number {
-  const d = new Date(deadline);
-  const uh = d.getUTCHours(), um = d.getUTCMinutes(), us = d.getUTCSeconds();
-  // Midnight UTC
-  if (uh === 0 && um === 0 && us === 0) {
-    d.setUTCHours(23, 59, 59, 999);
-    return d.getTime();
-  }
-  // Midnight IST (UTC+5:30) = 18:30:00 UTC previous day
-  if (uh === 18 && um === 30 && us === 0) {
-    // Move to 23:59:59 IST same day = 18:29:59 UTC next day
-    d.setUTCDate(d.getUTCDate() + 1);
-    d.setUTCHours(18, 29, 59, 999);
-    return d.getTime();
-  }
-  return deadline;
-}
 
 export const listTasksForBrief = query({
-  args: { briefId: v.id("briefs") },
-  handler: async (ctx, { briefId }) => {
+  // Any string, as briefs.getBrief: the brief page asks with whatever id its address holds.
+  args: { briefId: v.string() },
+  handler: async (ctx, args) => {
+    const briefId = ctx.db.normalizeId("briefs", args.briefId);
+    if (!briefId) return { tasks: [], byTeam: {}, users: [] };
     const me = await getAuthUserId(ctx);
     const meDoc = me ? await ctx.db.get(me) : null;
     if (!meDoc || !(await canViewBrief(ctx, meDoc, briefId))) {
@@ -100,6 +89,9 @@ export const listTasksForUser = query({
   handler: async (ctx, { userId }) => {
     const caller = await getAuthUserId(ctx);
     if (!caller) return [];
+    // Your own tasks, or anyone's for an admin (the Planner shows a manager someone else's day). Nobody else's.
+    const viewer = caller === userId ? null : await ctx.db.get(caller);
+    if (caller !== userId && viewer?.role !== "admin") return [];
     const tasks = await ctx.db
       .query("tasks")
       .withIndex("by_assignee_sort", (q) => q.eq("assigneeId", userId))
@@ -118,12 +110,15 @@ export const listTasksForUser = query({
     // Paused (on-hold) briefs drop out too: their tasks can't be worked on,
     // and leaving them "pending" here made paused work look outstanding.
     // They come back unchanged when the brief resumes.
-    const visible = tasks
+    let visible = tasks
       .filter((t) => {
         const brief = briefMap.get(t.briefId);
         return brief && brief.status !== "archived" && brief.status !== "on_hold";
       })
       .sort((a, b) => a.sortOrder - b.sortOrder);
+    // Someone else's list holds only what the viewer may open themselves (HR and recruitment work stays
+    // with whoever may see it): the rule the rest of the Planner, Work Log and Reports use.
+    if (viewer) visible = await openableTasks(ctx, viewer, visible);
 
     // Subtask cards show their master task's name, so resolve every distinct
     // parent in one batch rather than per-card.
@@ -180,6 +175,14 @@ export const listMyWork = query({
       .query("tasks")
       .withIndex("by_assigned_by", (q) => q.eq("assignedBy", userId))
       .collect();
+    // Tasks with work waiting on my decision, as the Deliverables page's review tabs list it. One someone
+    // else delegated joins Supervising, so every task counted as waiting on me has its Review now here.
+    const reviewIds = await tasksAwaitingMyReview(ctx, userId);
+    const delegatedIds = new Set<string>(delegated.map((t) => t._id));
+    for (const id of reviewIds) {
+      const t = delegatedIds.has(id) ? null : await ctx.db.get(id);
+      if (t) delegated.push(t);
+    }
     await nameCandidates(ctx, mine, userId);
     await nameCandidates(ctx, delegated, userId);
 
@@ -238,8 +241,8 @@ export const listMyWork = query({
         const d = decorate(t);
         return {
           ...d,
-          // Awaiting my review when the task is back in review state.
-          needsReview: t.status === "review",
+          // Awaiting my review: work on it waits on me (not on a team lead, another manager or the client).
+          needsReview: reviewIds.has(t._id),
           isDone: t.status === "done",
         };
       })
@@ -277,11 +280,10 @@ export const getTaskLocation = query({
     if (!userId) return { ok: false as const, reason: "Not signed in." };
 
     const task = await ctx.db.get(taskId);
-    if (!task)
-      return {
-        ok: false as const,
-        reason: "This task no longer exists. It was deleted.",
-      };
+    const me = await ctx.db.get(userId);
+    if (!task || !me) return { ok: false as const, reason: "This task no longer exists. It was deleted." };
+    // Nothing more about a task the caller may not open.
+    if (!(await canViewTask(ctx, me, task))) return { ok: false as const, reason: "You don't have access to this task." };
 
     const brief = await ctx.db.get(task.briefId);
     if (!brief)
@@ -296,7 +298,13 @@ export const getTaskLocation = query({
         reason: `This task's brief "${brief.title}" is archived. Archived briefs are hidden from Briefs and the Content Calendar. Restore it from Archive to open the task there.`,
       };
 
-    if (brief.briefType === "content_calendar") {
+    // HR has no Content Calendar page, and an employee may not have this brand's
+    // calendar (a team lead opening a member's post from Oversight): the brief page opens the task instead.
+    if (
+      brief.briefType === "content_calendar" &&
+      me.isHR !== true &&
+      (await canViewBrandCalendar(ctx, userId, brief.brandId))
+    ) {
       // Month comes from the task's own postDate, else its parent entry's.
       let postDate = task.postDate;
       if (!postDate && task.parentTaskId) {
@@ -320,11 +328,13 @@ export const getTaskLocation = query({
 });
 
 export const getTaskDetail = query({
-  args: { taskId: v.id("tasks") },
-  handler: async (ctx, { taskId }) => {
+  // Any text: a link's address can carry a garbled id, and that is "no such task", not an error.
+  args: { taskId: v.string() },
+  handler: async (ctx, args) => {
     const me = await getAuthUserId(ctx);
     const meDoc = me ? await ctx.db.get(me) : null;
-    if (!meDoc) return null;
+    const taskId = ctx.db.normalizeId("tasks", args.taskId);
+    if (!meDoc || !taskId) return null;
     const raw = await ctx.db.get(taskId);
     if (!raw) return null;
     if (!(await canViewTask(ctx, meDoc, raw))) return null;
@@ -355,7 +365,9 @@ export const getTaskDetail = query({
     // Changes asked for and not yet answered by a new submission.
     const request = openChangeRequest(raw, deliverables);
     const changeRequest = request ? { ...request, requestedBy: await requesterName(ctx, request) } : null;
-    return { task, brief, assignee, assignedBy, deliverables, candidate, manage, changeRequest };
+    // A calendar post's copy task hands in its Creative copy and Caption with the deliverable.
+    const isPostCopyTask = brief?.briefType === "content_calendar" && (await postCopyTaskId(ctx, raw)) === raw._id;
+    return { task, brief, assignee, assignedBy, deliverables, candidate, manage, changeRequest, isPostCopyTask };
   },
 });
 
@@ -583,6 +595,8 @@ export const updateTask = mutation({
 
     if (Object.keys(updates).length > 0) {
       await ctx.db.patch(taskId, updates);
+      // Whoever loses the task stops logging time on it.
+      if ("assigneeId" in updates) await stopTaskTimers(ctx, taskId);
 
       // Reassignment resets the task to pending; a completed brief reopens.
       // Each helper no-ops on the brief type it doesn't own.
@@ -763,6 +777,19 @@ export const updateTaskStatus = mutation({
     // (e.g. Content Calendar parent entry → [Copy] + [Design] children).
     // Helper is idempotent and recurses through already-done middle layers.
     if (newStatus === "done") {
+      // The newest work handed in, read before empty creative slots are filled
+      // in: it is what a calendar post passes to the next team.
+      const handedIn = task.handoffTargetTeamId
+        ? (
+            await ctx.db
+              .query("deliverables")
+              .withIndex("by_task", (q) => q.eq("taskId", taskId))
+              .collect()
+          )
+            .filter((d) => !changeRequestOf(d))
+            .sort((a, b) => b.submittedAt - a.submittedAt)[0]
+        : undefined;
+
       await cascadeDoneToChildren(ctx, taskId, userId);
 
       // Marking a task done is authoritative: auto-approve every
@@ -771,6 +798,11 @@ export const updateTaskStatus = mutation({
       // (e.g. a team lead approving days later). Only admins/BMs reach
       // here — the throw above blocks employees.
       await autoApproveDeliverablesForTaskTree(ctx, taskId, userId);
+
+      // What approving it would do next: connected tasks get its work, and a
+      // calendar post goes on to the next team.
+      await propagateResourcesToDownstreamTasks(ctx, taskId, task.briefId);
+      if (handedIn) await autoHandoffIfNeeded(ctx, task, brief, handedIn, userId, Date.now());
     }
 
     if (task.assignedBy !== userId) {
@@ -910,7 +942,10 @@ export const requestTaskRedo = mutation({
       overdueContactDenied: undefined,
     };
     if (newDeadline !== undefined) {
-      redoPatch.deadline = normalizeDeadlineToEndOfDay(newDeadline);
+      const deadline = normalizeDeadlineToEndOfDay(newDeadline);
+      // A deadline already gone would show the reopened task overdue at once.
+      if (deadline < Date.now()) throw new Error("The new deadline has already passed. Pick today or a later date.");
+      redoPatch.deadline = deadline;
       redoPatch.originalDeadline = task.originalDeadline ?? task.deadline;
       redoPatch.deadlineExtended = true;
     }
@@ -1059,6 +1094,8 @@ export const reassignTask = mutation({
 
     const oldAssignee = task.assigneeId;
     await ctx.db.patch(taskId, { assigneeId: newAssigneeId, assignedAt: Date.now() });
+    // Whoever loses the task stops logging time on it.
+    if (oldAssignee !== newAssigneeId) await stopTaskTimers(ctx, taskId);
 
     await ctx.db.insert("notifications", {
       recipientId: oldAssignee,
@@ -1129,7 +1166,9 @@ export const deleteTask = mutation({
 
     // After deletion, refresh the parent brief's status (e.g. removing the
     // last open task on a master brief should auto-complete it; deleting the
-    // only blocking in-progress task should let it move to "review").
+    // only blocking in-progress task should let it move to "review"). Each
+    // helper no-ops on the brief type it doesn't own.
+    await syncSingleTaskBriefStatus(ctx, briefId);
     await syncBriefStatusFromTasks(ctx, briefId);
 
     // Removing a task may shrink the brief's latest deadline window.
@@ -1389,13 +1428,17 @@ export const createEmployeeTask = mutation({
     }
 
     const brief = await ctx.db.get(args.briefId);
-    if (!brief) throw new Error("Brief not found");
+    if (!brief || !(await canViewBrief(ctx, user, args.briefId))) throw new Error("Brief not found");
     if (brief.briefType === "recruitment") throw new Error("Tasks in a recruitment brief are given out by the people hiring");
 
     const existingTasks = await ctx.db
       .query("tasks")
       .withIndex("by_assignee_sort", (q) => q.eq("assigneeId", userId))
       .collect();
+    // Only a brief they already work in: their task list then shows nothing they could not see already.
+    if (!existingTasks.some((t) => t.briefId === args.briefId)) {
+      throw new Error("You can add a task only to a brief you already have a task in");
+    }
     const maxOrder = existingTasks.length
       ? Math.max(...existingTasks.map((t) => t.sortOrder))
       : 0;
@@ -1628,6 +1671,15 @@ export const extendTaskDeadline = mutation({
   },
 });
 
+/** Overdue as managers are told of it (the dashboard's Needs attention, and its overdue counts): past its
+ *  deadline and not done; not submitted for review (out of the assignee's hands), on hold or already
+ *  answered; its brief not completed, archived or on hold. */
+export function overdueForManager(t: Doc<"tasks">, brief: Doc<"briefs"> | null | undefined, now: number) {
+  if (!t.deadline || t.deadline >= now || t.overdueAcknowledged === true) return false;
+  if (t.status === "done" || t.status === "review" || t.status === "on-hold") return false;
+  return brief?.status !== "completed" && brief?.status !== "archived" && brief?.status !== "on_hold";
+}
+
 export const listOverdueTasksForManager = query({
   handler: async (ctx) => {
     const userId = await getAuthUserId(ctx);
@@ -1645,39 +1697,17 @@ export const listOverdueTasksForManager = query({
       .collect();
     const myBrandIds = new Set<string>(myBrandAssignments.map((bm) => bm.brandId));
     // Completed and archived briefs are skipped below anyway, so read only
-    // the open ones this manager owns, and their tasks.
-    const { briefs, tasks: allTasks } = await openBriefsAndTasks(
-      ctx,
-      (b) => b.assignedManagerId === userId || (!!b.brandId && myBrandIds.has(b.brandId))
-    );
+    // the open ones this manager owns, and their tasks. A super admin's
+    // dashboard counts every open brief's tasks, so they are flagged on all of them.
+    const isMine = (b: Doc<"briefs">) =>
+      user.isSuperAdmin === true || b.assignedManagerId === userId || (!!b.brandId && myBrandIds.has(b.brandId));
+    const { briefs, tasks: allTasks } = await openBriefsAndTasks(ctx, isMine);
 
-    // Filter to briefs where this user is the assignedManager or is a brand manager for the brief's brand
-    const myBriefIds = new Set(
-      briefs
-        .filter((b) => b.assignedManagerId === userId || (b.brandId && myBrandIds.has(b.brandId)))
-        .map((b) => b._id)
-    );
+    const myBriefIds = new Set(briefs.filter(isMine).map((b) => b._id));
 
-    const overdueTasks = allTasks.filter((t) => {
-      if (
-        !(
-          t.deadline &&
-          t.deadline < now &&
-          t.status !== "done" &&
-          // Submitted-for-review tasks are out of the assignee's hands; don't
-          // flag the manager either — it isn't the assignee's overdue work.
-          t.status !== "review" &&
-          t.status !== "on-hold" &&
-          t.overdueAcknowledged !== true &&
-          myBriefIds.has(t.briefId)
-        )
-      ) {
-        return false;
-      }
-      const brief = briefs.find((b) => b._id === t.briefId);
-      if (brief?.status === "completed" || brief?.status === "archived" || brief?.status === "on_hold") return false;
-      return true;
-    });
+    const overdueTasks = allTasks.filter(
+      (t) => myBriefIds.has(t.briefId) && overdueForManager(t, briefs.find((b) => b._id === t.briefId), now)
+    );
 
     // Also check briefs with deadlines that have NO tasks assigned yet
     const overdueBriefsNoTasks = briefs.filter((b) => {

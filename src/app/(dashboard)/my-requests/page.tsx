@@ -3,6 +3,7 @@
 import { useMutation, useQuery } from "convex/react";
 import { useState } from "react";
 import { api } from "@/convex/_generated/api";
+import { useOpenParam } from "@/lib/useOpenParam";
 import { Id } from "@/convex/_generated/dataModel";
 import { PageHeader, Badge, Button, ConfirmModal, EmptyState, Input, Modal, Select, SegmentedTabs, SectionHeader, Textarea, StatusBadge, useToast, SkeletonCards } from "@/components/ui";
 import {
@@ -120,7 +121,7 @@ function RequestCard({
   const meta = statusMeta(req.status);
 
   return (
-    <div className="flex flex-col rounded-lg border border-[var(--border)] bg-white p-4 h-full">
+    <div data-open-id={req._id} className="flex flex-col rounded-lg border border-[var(--border)] bg-white p-4 h-full">
       <div className="flex items-start justify-between gap-2">
         <Badge>{categoryLabel(req.category)}</Badge>
         <div className="flex flex-col items-end gap-1 shrink-0">
@@ -193,6 +194,8 @@ export default function MyRequestsPage() {
   const [showModal, setShowModal] = useState(false);
   const [tab, setTab] = useState<Tab>("all");
   const [deleting, setDeleting] = useState<MyRequest | null>(null);
+  // ?open=<request id>: shown under All, and marked.
+  useOpenParam(requests !== undefined, () => setTab("all"));
 
   async function handleDelete() {
     if (!deleting) return;

@@ -4,7 +4,8 @@ import { useMutation, useQuery } from "convex/react";
 import { useEffect, useState } from "react";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
-import { Badge, Button, Card, ConfirmModal, Input, Select, Textarea, useToast } from "@/components/ui";
+import { Badge, Button, Card, ConfirmModal, Input, Select, SkeletonTiles, Textarea, useToast } from "@/components/ui";
+import { useOpenParam } from "@/lib/useOpenParam";
 import { X, UserPlus, Trash2 } from "lucide-react";
 
 const TEAM_COLORS = ["#d97757", "#6a9bcc", "#788c5d", "#b0aea5", "#c0392b"];
@@ -72,6 +73,12 @@ export default function TeamsPanel() {
       setAddMemberUserId("");
     }, 300);
   }
+
+  // ?open=<team id>: that team's panel, open. Only a team on the list: any other id would go to getTeamMembers as it is.
+  useOpenParam(teams !== undefined, (id) => {
+    const team = teams?.find((t) => t._id === id);
+    if (team) openPanel(team._id);
+  });
 
   async function handleAddMember() {
     if (!addMemberUserId || !selectedTeamId) return;
@@ -143,10 +150,12 @@ export default function TeamsPanel() {
         </Button>
       </div>
 
+      {teams === undefined && <SkeletonTiles what="teams" />}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {teams?.map((team) => (
           <Card
             key={team._id}
+            openId={team._id}
             hover
             onClick={() => openPanel(team._id)}
             className={`transition-all duration-150 ${

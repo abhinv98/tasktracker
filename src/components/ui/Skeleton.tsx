@@ -38,12 +38,18 @@ function LoadingLabel({ what }: { what: string }) {
 /** Matches the PageHeader block so the title area doesn't jump on arrival. */
 export function SkeletonPageHeader() {
   return (
-    <div className="flex items-center justify-between gap-3 pb-4 mb-6 border-b border-[var(--border-subtle)]">
-      <div className="flex flex-col gap-2">
-        <Skeleton className="h-[22px] w-[180px]" />
-        <Skeleton className="h-[13px] w-[260px]" />
+    // PageHeader's own layout. Each bar sits in a box the height of the line it stands for: the 26px title's
+    // 32.5px line, then mt-1 and the 13px subtitle's 19.5px line.
+    <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 mb-6">
+      <div>
+        <div className="flex h-[32.5px] items-center">
+          <Skeleton className="h-[24px] w-[180px]" />
+        </div>
+        <div className="mt-1 flex h-[19.5px] items-center">
+          <Skeleton className="h-[13px] w-[260px] max-w-full" />
+        </div>
       </div>
-      <Skeleton className="h-[34px] w-[140px] rounded-md" />
+      <Skeleton className="h-control w-[140px] rounded-control" />
     </div>
   );
 }
@@ -66,7 +72,7 @@ export function SkeletonCards({
             // Cards stagger by 60ms so the grid reads as filling in rather than
             // flashing as one block. Caps at 5 so a long list doesn't crawl.
             style={{ animationDelay: `${(i % 5) * 60}ms` }}
-            className="animate-fadeIn rounded-xl border border-[var(--border)] bg-white p-4"
+            className="animate-fadeIn rounded-lg border border-[var(--border)] bg-white p-4"
           >
             <div className="flex items-start justify-between gap-2">
               <div className="flex flex-col gap-1.5">
@@ -79,8 +85,8 @@ export function SkeletonCards({
             <Skeleton className="mt-2 h-[12px] w-[95%]" />
             <Skeleton className="mt-1.5 h-[12px] w-[55%]" />
             <div className="mt-5 flex gap-2 border-t border-[var(--border-subtle)] pt-3">
-              <Skeleton className="h-[30px] w-[88px] rounded-md" />
-              <Skeleton className="h-[30px] w-[88px] rounded-md" />
+              <Skeleton className="h-control w-[88px] rounded-control" />
+              <Skeleton className="h-control w-[88px] rounded-control" />
             </div>
           </div>
         ))}
@@ -102,8 +108,9 @@ export function SkeletonTable({
   return (
     <>
       <LoadingLabel what={what} />
-      <div className="rounded-xl border border-[var(--border)] bg-white overflow-hidden">
-        <div className="flex gap-4 border-b border-[var(--border)] bg-[var(--bg-hover)] px-4 py-2.5">
+      {/* Rows as tall as the Table component's: a h-8 header on the page ground, h-9 rows. */}
+      <div className="rounded-lg border border-[var(--border)] bg-white overflow-hidden">
+        <div className="flex h-8 items-center gap-4 border-b border-[var(--border)] bg-[var(--bg-primary)] px-3">
           {Array.from({ length: cols }, (_, i) => (
             <Skeleton key={i} className="h-[11px] flex-1" />
           ))}
@@ -111,7 +118,7 @@ export function SkeletonTable({
         {Array.from({ length: rows }, (_, r) => (
           <div
             key={r}
-            className="flex gap-4 border-b border-[var(--border-subtle)] px-4 py-3"
+            className="flex h-9 items-center gap-4 border-b border-[var(--border-subtle)] px-3"
           >
             {Array.from({ length: cols }, (_, c) => (
               <div key={c} className="flex-1">
@@ -123,6 +130,50 @@ export function SkeletonTable({
                 />
               </div>
             ))}
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
+/** A grid of plain cards (a name and two lines), e.g. teams, brands, notes. `className` sets the columns
+ *  to the real grid's. */
+export function SkeletonTiles({
+  count = 6,
+  className = "grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3",
+  what = "cards",
+}: {
+  count?: number;
+  className?: string;
+  what?: string;
+}) {
+  return (
+    <>
+      <LoadingLabel what={what} />
+      <div className={className} aria-hidden>
+        {Array.from({ length: count }, (_, i) => (
+          <div key={i} className="rounded-lg border border-[var(--border)] bg-white p-4">
+            <Skeleton className="h-[16px]" style={{ width: `${40 + ((i * 17) % 30)}%` }} />
+            <Skeleton className="mt-2.5 h-[12px] w-[75%]" />
+            <Skeleton className="mt-1.5 h-[12px] w-[35%]" />
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
+/** Rows split by hairlines, no box: the list down the side of a two-pane page (Discussions, Messages). */
+export function SkeletonRows({ rows = 6, what = "list" }: { rows?: number; what?: string }) {
+  return (
+    <>
+      <LoadingLabel what={what} />
+      <div aria-hidden>
+        {Array.from({ length: rows }, (_, i) => (
+          <div key={i} className="border-b border-[var(--border-subtle)] px-4 py-3">
+            <Skeleton className="h-[14px]" style={{ width: `${50 + ((i * 13) % 35)}%` }} />
+            <Skeleton className="mt-2 h-[11px] w-[40%]" />
           </div>
         ))}
       </div>

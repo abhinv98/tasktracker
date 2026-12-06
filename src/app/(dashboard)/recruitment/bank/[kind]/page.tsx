@@ -64,7 +64,7 @@ export default function RecruitBankPage() {
 
   if (items === undefined) {
     return (
-      <div className="p-8">
+      <div className="p-4 sm:p-6 lg:p-8">
         <SkeletonPageHeader />
         <SkeletonList rows={5} what={k.title} />
       </div>
@@ -72,7 +72,7 @@ export default function RecruitBankPage() {
   }
 
   return (
-    <div className="p-8">
+    <div className="p-4 sm:p-6 lg:p-8">
       <PageHeader
         title={k.title}
         subtitle={k.subtitle}

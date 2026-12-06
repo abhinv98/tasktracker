@@ -6,7 +6,7 @@ import { useQuery } from "convex/react";
 import { ClipboardList, Plus } from "lucide-react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
-import { Button, EmptyState, StatusBadge } from "@/components/ui";
+import { Button, EmptyState, SkeletonTable, StatusBadge } from "@/components/ui";
 import { AttachmentList } from "@/components/ui/AttachmentList";
 import { CommentThread } from "@/components/comments/CommentThread";
 import { isTaskOverdue, taskStatusMeta } from "@/lib/status";
@@ -32,22 +32,35 @@ export function RecruitmentBriefView({
   const view = useQuery(api.recruitTasks.forBrief, { briefId });
   const hr = useHrData();
   const [adding, setAdding] = useState(false);
-  if (!view) return <p className="p-8 text-[13px] text-[var(--text-muted)]">Loading…</p>;
+  if (!view) {
+    return (
+      <div className="p-4 sm:p-6">
+        <SkeletonTable rows={4} cols={5} what="tasks" />
+      </div>
+    );
+  }
   const manage = view.manage && !!hr && !archived;
+  // Candidates is HR's. Anyone else would be sent back to their positions, so they get the names without links.
+  const full = hr?.full === true;
 
   return (
     <div className={`grid flex-1 grid-cols-1 overflow-y-auto ${view.manage ? "lg:grid-cols-[minmax(0,1fr)_380px] lg:overflow-hidden" : ""}`}>
       <div className="min-w-0 p-4 sm:p-6 lg:overflow-y-auto">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0 text-[13px] text-[var(--text-secondary)]">
-            {view.round && (
-              <Link
-                href={`/recruitment/t/pipeline?view=board&reqId=${view.round._id}`}
-                className="font-medium text-[var(--accent-admin-text)] underline-offset-2 hover:underline"
-              >
-                {view.round.code} · {view.round.role}
-              </Link>
-            )}
+            {view.round &&
+              (full ? (
+                <Link
+                  href={`/recruitment/t/pipeline?view=board&reqId=${view.round._id}`}
+                  className="font-medium text-[var(--accent-admin-text)] underline-offset-2 hover:underline"
+                >
+                  {view.round.code} · {view.round.role}
+                </Link>
+              ) : (
+                <span className="font-medium text-[var(--text-primary)]">
+                  {view.round.code} · {view.round.role}
+                </span>
+              ))}
             {description && <p className="mt-1 whitespace-pre-wrap">{description}</p>}
           </div>
           {manage && !adding && (
@@ -97,7 +110,7 @@ export function RecruitmentBriefView({
                         </button>
                       </td>
                       <td className="px-4 py-2 text-[13px] text-[var(--text-secondary)]">
-                        {t.candidate && t.canOpen ? (
+                        {t.candidate && t.canOpen && full ? (
                           <Link
                             href={`/recruitment/t/pipeline?open=${t.candidateId}`}
                             onClick={(e) => e.stopPropagation()}

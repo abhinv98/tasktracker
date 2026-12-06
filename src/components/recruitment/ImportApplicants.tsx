@@ -125,7 +125,7 @@ export function ImportApplicants({ onClose }: { onClose: () => void }) {
           <Button onClick={onClose}>Done</Button>
         ) : (
           <>
-            <Button variant="secondary" onClick={onClose}>
+            <Button variant="ghost" onClick={onClose}>
               Cancel
             </Button>
             <Button loading={progress !== null} disabled={going === 0} onClick={run}>

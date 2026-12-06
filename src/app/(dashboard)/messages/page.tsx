@@ -5,7 +5,8 @@ import { useQuery, useMutation } from "convex/react";
 import { useSearchParams } from "next/navigation";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
-import { Button, useToast } from "@/components/ui";
+import { Button, Skeleton, useToast } from "@/components/ui";
+import { useOpenParam } from "@/lib/useOpenParam";
 import {
   MessageSquare,
   Search,
@@ -157,9 +158,12 @@ export default function MessagesPage() {
     }
   }, [searchParams]);
 
+  // ?to= can carry a garbled id: a person is asked about only once they are one of the contacts (or yourself).
+  const knownContact =
+    !!selectedContactId && (selectedContactId === user?._id || !!contacts?.some((c) => c._id === selectedContactId));
   const conversation = useQuery(
     api.dm.getConversation,
-    selectedContactId ? { otherUserId: selectedContactId } : "skip"
+    knownContact && selectedContactId ? { otherUserId: selectedContactId } : "skip"
   );
 
   const sendMessage = useMutation(api.dm.sendMessage);
@@ -167,13 +171,20 @@ export default function MessagesPage() {
 
   // Auto-mark read when opening a conversation
   useEffect(() => {
-    if (selectedContactId) {
+    if (selectedContactId && knownContact) {
       markRead({ otherUserId: selectedContactId });
     }
-  }, [selectedContactId, markRead, conversation]);
+  }, [selectedContactId, knownContact, markRead, conversation]);
 
-  // Auto-scroll to bottom
+  // ?to=<person>&open=<message id>: that message, scrolled to and marked, instead of the newest.
+  const landedAt = useRef(0);
+  useOpenParam(conversation !== undefined, () => {
+    landedAt.current = Date.now();
+  });
+
+  // Auto-scroll to bottom, except just after landing on one message.
   useEffect(() => {
+    if (Date.now() - landedAt.current < 4000) return;
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [conversation]);
 
@@ -245,7 +256,7 @@ export default function MessagesPage() {
   if (!user) return null;
 
   return (
-    <div className="flex h-[calc(100vh-3.5rem)] md:h-screen bg-[var(--bg-primary)]">
+    <div className="flex h-[calc(100vh-3.5rem)] md:h-full bg-[var(--bg-primary)]">
       {/* LEFT PANEL — Contact List */}
       {/* Phones show one pane at a time: the contacts, or the open chat. */}
       <div className={`${selectedContactId ? "hidden md:flex" : "flex"} w-full md:w-80 shrink-0 flex-col border-r border-[var(--border)] bg-white`}>
@@ -356,7 +367,16 @@ export default function MessagesPage() {
 
             {/* Messages */}
             <div className="flex-1 overflow-y-auto px-4 py-4">
-              {groupedMessages.length === 0 ? (
+              {conversation === undefined ? (
+                // Shaped like the conversation that is coming.
+                <div aria-hidden className="flex flex-col gap-3 pt-6">
+                  {[["start", 45], ["end", 30], ["start", 60], ["end", 40]].map(([side, w], i) => (
+                    <div key={i} className={`flex ${side === "end" ? "justify-end" : "justify-start"}`}>
+                      <Skeleton className="h-9 rounded-2xl" style={{ width: `${w}%` }} />
+                    </div>
+                  ))}
+                </div>
+              ) : groupedMessages.length === 0 ? (
                 <div className="flex flex-col items-center justify-center h-full text-center">
                   <MessageSquare className="h-8 w-8 text-[var(--text-muted)] mb-3" aria-hidden />
                   <p className="text-[14px] font-medium text-[var(--text-primary)]">No messages yet</p>
@@ -375,6 +395,7 @@ export default function MessagesPage() {
                     {group.messages.map((msg) => (
                       <div
                         key={msg._id}
+                        data-open-id={msg._id}
                         className={`flex mb-2 ${msg.isMine ? "justify-end" : "justify-start"}`}
                       >
                         <div className={`max-w-[70%] ${msg.isMine ? "order-1" : ""}`}>
@@ -432,13 +453,25 @@ export default function MessagesPage() {
                   onClick={handleSend}
                   disabled={!messageText.trim()}
                   aria-label="Send message"
-                  className="w-8 !px-0 shrink-0"
+                  className="w-control h-control !px-0 shrink-0"
                 >
                   <Send className="h-4 w-4" />
                 </Button>
               </div>
             </div>
           </>
+        ) : selectedContactId && contacts !== undefined ? (
+          /* ?to= named someone who is not on the list: everyone on staff is, so this person cannot be messaged */
+          <div className="flex-1 flex flex-col items-center justify-center text-center px-8">
+            <MessageSquare className="h-8 w-8 text-[var(--text-muted)] mb-3" aria-hidden />
+            <h2 className="text-[14px] font-medium text-[var(--text-primary)] mb-1">This person cannot be messaged here</h2>
+            <p className="text-[12px] text-[var(--text-muted)] max-w-[300px]">
+              Only people on the team can be messaged. Pick someone from the list.
+            </p>
+            <Button variant="secondary" className="mt-3 md:hidden" onClick={() => setSelectedContactId(null)}>
+              Back to the list
+            </Button>
+          </div>
         ) : (
           /* No conversation selected */
           <div className="flex-1 flex flex-col items-center justify-center text-center px-8">

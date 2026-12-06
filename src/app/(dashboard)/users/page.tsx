@@ -6,12 +6,14 @@ import { useAction, useMutation, useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
 import TeamsPanel from "@/components/teams/TeamsPanel";
-import { Badge, Button, Card, ConfirmModal, Input, PageHeader, PanelEmpty, SegmentedTabs, Select, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, useToast, SkeletonTable, SkeletonPageHeader } from "@/components/ui";
+import { Badge, Button, Card, ConfirmModal, Input, Modal, PageHeader, PanelEmpty, SegmentedTabs, Select, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, useToast, SkeletonTable, SkeletonPageHeader } from "@/components/ui";
+import { plainMessage } from "@/components/ui/Toast";
 import { Trash2, UserPlus, Copy, X, Check, Link2, KeyRound, Eye, EyeOff } from "lucide-react";
 import { getDisplayRole } from "@/lib/roles";
+import { useOpenParam } from "@/lib/useOpenParam";
 
 /* ─── Create-User Modal ─── */
-function CreateUserModal({ onClose }: { onClose: () => void }) {
+function CreateUserModal({ onClose, canInviteManager }: { onClose: () => void; canInviteManager: boolean }) {
   const teams = useQuery(api.teams.listTeams);
   const createInvite = useMutation(api.users.createInvite);
 
@@ -49,7 +51,8 @@ function CreateUserModal({ onClose }: { onClose: () => void }) {
       const link = `${window.location.origin}/sign-up?invite=${result.token}`;
       setInviteLink(link);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create invite");
+      // Shown in the window, not a toast: a toast would sit under the open dialog.
+      setError(err instanceof Error ? plainMessage(err.message) : "Failed to create invite");
     } finally {
       setSubmitting(false);
     }
@@ -68,138 +71,117 @@ function CreateUserModal({ onClose }: { onClose: () => void }) {
   }));
 
   return (
-    /* overlay */
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+    <Modal
+      open
+      onClose={onClose}
+      title="Create User Invite"
+      footer={
+        inviteLink ? (
+          <Button variant="secondary" onClick={onClose}>
+            Done
+          </Button>
+        ) : (
+          <>
+            <Button variant="ghost" type="button" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" form="create-user-form" disabled={submitting}>
+              {submitting ? "Creating…" : "Create Invite"}
+            </Button>
+          </>
+        )
+      }
     >
-      {/* modal card */}
-      <div
-        className="relative w-full max-w-[480px] mx-4 bg-white border border-[var(--border)] rounded-lg shadow-lg animate-in fade-in zoom-in-95 duration-200"
-      >
-        {/* header */}
-        <div className="flex items-center justify-between px-6 pt-5 pb-4 border-b border-[var(--border-subtle)]">
-          <h2 className="font-semibold text-[15px] text-[var(--text-primary)]">
-            Create User Invite
-          </h2>
-          <button
-            onClick={onClose}
-            aria-label="Close"
-            className="inline-flex items-center justify-center h-control w-control rounded-control text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-          >
-            <X size={16} />
-          </button>
-        </div>
-
-        {/* body */}
-        <div className="px-6 py-5">
-          {inviteLink ? (
-            /* ─── Success state ─── */
-            <div className="space-y-4">
-              <div className="flex items-center gap-2 text-[15px] font-medium text-[var(--accent-employee-text)]">
-                <Check size={16} />
-                Invite created successfully
+      {inviteLink ? (
+        /* ─── Success state ─── */
+        <div className="space-y-4">
+          <div className="flex items-center gap-2 text-[15px] font-medium text-[var(--accent-employee-text)]">
+            <Check size={16} />
+            Invite created successfully
+          </div>
+          <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-hover)] p-3.5">
+            <p className="text-[12px] font-medium text-[var(--text-muted)] mb-2">
+              Invite link
+            </p>
+            <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-1 min-w-0 bg-white border border-[var(--border)] rounded-md px-3 py-2">
+                <Link2 size={14} className="shrink-0 text-[var(--text-disabled)]" />
+                <span className="text-[13px] text-[var(--text-primary)] font-mono truncate">
+                  {inviteLink}
+                </span>
               </div>
-              <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-hover)] p-3.5">
-                <p className="text-[12px] font-medium text-[var(--text-muted)] mb-2">
-                  Invite link
-                </p>
-                <div className="flex items-center gap-2">
-                  <div className="flex items-center gap-2 flex-1 min-w-0 bg-white border border-[var(--border)] rounded-md px-3 py-2">
-                    <Link2 size={14} className="shrink-0 text-[var(--text-disabled)]" />
-                    <span className="text-[13px] text-[var(--text-primary)] font-mono truncate">
-                      {inviteLink}
-                    </span>
-                  </div>
-                  <Button
-                    variant="secondary"
-                    onClick={handleCopy}
-                    className="shrink-0 !px-3"
-                  >
-                    {copied ? <Check size={14} /> : <Copy size={14} />}
-                    {copied ? "Copied" : "Copy"}
-                  </Button>
-                </div>
-              </div>
-              <div className="flex justify-end pt-1">
-                <Button variant="secondary" onClick={onClose}>
-                  Done
-                </Button>
-              </div>
+              <Button
+                variant="secondary"
+                onClick={handleCopy}
+                className="shrink-0 !px-3"
+              >
+                {copied ? <Check size={14} /> : <Copy size={14} />}
+                {copied ? "Copied" : "Copy"}
+              </Button>
             </div>
-          ) : (
-            /* ─── Form state ─── */
-            <form onSubmit={handleSubmit} className="space-y-4">
-              <Input
-                label="Name"
-                placeholder="Jane Smith"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                required
-              />
-              <Input
-                label="Email"
-                type="email"
-                placeholder="jane@company.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                required
-              />
-              <Input
-                label="Designation (optional)"
-                placeholder="e.g. Senior Engineer"
-                value={designation}
-                onChange={(e) => setDesignation(e.target.value)}
-              />
-              <Select
-                label="Role"
-                value={role}
-                onChange={(e) =>
-                  setRole(e.target.value as "admin" | "employee" | "freelancer")
-                }
-                options={[
-                  { value: "admin", label: "Brand Manager" },
-                  { value: "employee", label: "Employee" },
-                  { value: "freelancer", label: "Freelancer" },
-                ]}
-              />
-              {teams && teams.length > 0 && (
-                <div>
-                  <Select
-                    label="Assign Team"
-                    value={teamId}
-                    onChange={(e) => setTeamId(e.target.value)}
-                    placeholder="No team"
-                    options={teamOptions}
-                  />
-                  <p className="mt-1 text-[12px] text-[var(--text-secondary)]">
-                    They'll be added to this team automatically when they sign
-                    up. You can change it later in the Teams tab.
-                  </p>
-                </div>
-              )}
-
-              {error && (
-                <p className="text-[13px] font-medium text-[var(--danger)]">
-                  {error}
-                </p>
-              )}
-
-              <div className="flex items-center justify-end gap-2 pt-2">
-                <Button variant="ghost" type="button" onClick={onClose}>
-                  Cancel
-                </Button>
-                <Button type="submit" disabled={submitting}>
-                  {submitting ? "Creating…" : "Create Invite"}
-                </Button>
-              </div>
-            </form>
-          )}
+          </div>
         </div>
-      </div>
-    </div>
+      ) : (
+        /* ─── Form state ─── */
+        <form id="create-user-form" onSubmit={handleSubmit} className="space-y-4">
+          <Input
+            label="Name"
+            placeholder="Jane Smith"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            required
+          />
+          <Input
+            label="Email"
+            type="email"
+            placeholder="jane@company.com"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            required
+          />
+          <Input
+            label="Designation (optional)"
+            placeholder="e.g. Senior Engineer"
+            value={designation}
+            onChange={(e) => setDesignation(e.target.value)}
+          />
+          <Select
+            label="Role"
+            value={role}
+            onChange={(e) =>
+              setRole(e.target.value as "admin" | "employee" | "freelancer")
+            }
+            options={[
+              // Only a super admin may invite a Brand Manager.
+              ...(canInviteManager ? [{ value: "admin", label: "Brand Manager" }] : []),
+              { value: "employee", label: "Employee" },
+              { value: "freelancer", label: "Freelancer" },
+            ]}
+          />
+          {teams && teams.length > 0 && (
+            <div>
+              <Select
+                label="Assign Team"
+                value={teamId}
+                onChange={(e) => setTeamId(e.target.value)}
+                placeholder="No team"
+                options={teamOptions}
+              />
+              <p className="mt-1 text-[12px] text-[var(--text-secondary)]">
+                They'll be added to this team automatically when they sign
+                up. You can change it later in the Teams tab.
+              </p>
+            </div>
+          )}
+
+          {error && (
+            <p className="text-[13px] font-medium text-[var(--danger)]">
+              {error}
+            </p>
+          )}
+        </form>
+      )}
+    </Modal>
   );
 }
 
@@ -244,7 +226,7 @@ function ResetPasswordModal({
       await resetPassword({ userId: user.id, newPassword: password });
       setDone(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to reset password");
+      setError(err instanceof Error ? plainMessage(err.message) : "Failed to reset password");
     } finally {
       setSubmitting(false);
     }
@@ -257,126 +239,111 @@ function ResetPasswordModal({
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+    <Modal
+      open
+      onClose={onClose}
+      title="Reset Password"
+      footer={
+        done ? (
+          <Button variant="secondary" onClick={onClose}>
+            Done
+          </Button>
+        ) : (
+          <>
+            <Button variant="ghost" type="button" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" form="reset-password-form" disabled={submitting}>
+              {submitting ? "Resetting…" : "Reset Password"}
+            </Button>
+          </>
+        )
+      }
     >
-      <div className="relative w-full max-w-[480px] mx-4 bg-white border border-[var(--border)] rounded-lg shadow-lg animate-in fade-in zoom-in-95 duration-200">
-        {/* header */}
-        <div className="flex items-center justify-between px-6 pt-5 pb-4 border-b border-[var(--border-subtle)]">
-          <h2 className="font-semibold text-[15px] text-[var(--text-primary)]">
-            Reset Password
-          </h2>
-          <button
-            onClick={onClose}
-            aria-label="Close"
-            className="inline-flex items-center justify-center h-control w-control rounded-control text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-          >
-            <X size={16} />
-          </button>
-        </div>
-
-        {/* body */}
-        <div className="px-6 py-5">
-          {done ? (
-            <div className="space-y-4">
-              <div className="flex items-center gap-2 text-[15px] font-medium text-[var(--accent-employee-text)]">
-                <Check size={16} />
-                Password updated for {user.name}
-              </div>
-              <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-hover)] p-3.5">
-                <p className="text-[12px] font-medium text-[var(--text-muted)] mb-2">
-                  New password. Share it securely
-                </p>
-                <div className="flex items-center gap-2">
-                  <div className="flex items-center flex-1 min-w-0 bg-white border border-[var(--border)] rounded-md px-3 py-2">
-                    <span className="text-[13px] text-[var(--text-primary)] font-mono truncate">
-                      {password}
-                    </span>
-                  </div>
-                  <Button
-                    variant="secondary"
-                    onClick={handleCopy}
-                    className="shrink-0 !px-3"
-                  >
-                    {copied ? <Check size={14} /> : <Copy size={14} />}
-                    {copied ? "Copied" : "Copy"}
-                  </Button>
-                </div>
-              </div>
-              <div className="flex justify-end pt-1">
-                <Button variant="secondary" onClick={onClose}>
-                  Done
-                </Button>
-              </div>
-            </div>
-          ) : (
-            <form onSubmit={handleSubmit} className="space-y-4">
-              <p className="text-[13px] text-[var(--text-secondary)]">
-                Set a new password for{" "}
-                <span className="font-medium text-[var(--text-primary)]">
-                  {user.name}
+      {done ? (
+        <div className="space-y-4">
+          <div className="flex items-center gap-2 text-[15px] font-medium text-[var(--accent-employee-text)]">
+            <Check size={16} />
+            Password updated for {user.name}
+          </div>
+          <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-hover)] p-3.5">
+            <p className="text-[12px] font-medium text-[var(--text-muted)] mb-2">
+              New password. Share it securely
+            </p>
+            <div className="flex items-center gap-2">
+              <div className="flex items-center flex-1 min-w-0 bg-white border border-[var(--border)] rounded-md px-3 py-2">
+                <span className="text-[13px] text-[var(--text-primary)] font-mono truncate">
+                  {password}
                 </span>
-                . They can sign in with it immediately and change it later from
-                their profile.
-              </p>
-              <div>
-                <div className="relative">
-                  <Input
-                    label="New Password"
-                    type={show ? "text" : "password"}
-                    placeholder="At least 8 characters"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    autoComplete="new-password"
-                    required
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShow((s) => !s)}
-                    className="absolute right-2.5 top-[30px] flex items-center justify-center w-7 h-7 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-                    title={show ? "Hide" : "Show"}
-                    aria-label={show ? "Hide password" : "Show password"}
-                  >
-                    {show ? <EyeOff size={15} /> : <Eye size={15} />}
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  onClick={generate}
-                  className="mt-1.5 text-[12px] font-medium text-[var(--accent-admin-text)] hover:underline"
-                >
-                  Generate a strong password
-                </button>
               </div>
-
-              {error && (
-                <p className="text-[13px] font-medium text-[var(--danger)]">
-                  {error}
-                </p>
-              )}
-
-              <div className="flex items-center justify-end gap-2 pt-2">
-                <Button variant="ghost" type="button" onClick={onClose}>
-                  Cancel
-                </Button>
-                <Button type="submit" disabled={submitting}>
-                  {submitting ? "Resetting…" : "Reset Password"}
-                </Button>
-              </div>
-            </form>
-          )}
+              <Button
+                variant="secondary"
+                onClick={handleCopy}
+                className="shrink-0 !px-3"
+              >
+                {copied ? <Check size={14} /> : <Copy size={14} />}
+                {copied ? "Copied" : "Copy"}
+              </Button>
+            </div>
+          </div>
         </div>
-      </div>
-    </div>
+      ) : (
+        <form id="reset-password-form" onSubmit={handleSubmit} className="space-y-4">
+          <p className="text-[13px] text-[var(--text-secondary)]">
+            Set a new password for{" "}
+            <span className="font-medium text-[var(--text-primary)]">
+              {user.name}
+            </span>
+            . They can sign in with it immediately and change it later from
+            their profile.
+          </p>
+          <div>
+            <div className="relative">
+              <Input
+                label="New Password"
+                type={show ? "text" : "password"}
+                placeholder="At least 8 characters"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                autoComplete="new-password"
+                required
+              />
+              <button
+                type="button"
+                onClick={() => setShow((s) => !s)}
+                className="absolute right-1.5 bottom-[5px] flex items-center justify-center w-6 h-6 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+                title={show ? "Hide" : "Show"}
+                aria-label={show ? "Hide password" : "Show password"}
+              >
+                {show ? <EyeOff size={15} /> : <Eye size={15} />}
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={generate}
+              className="mt-1.5 text-[12px] font-medium text-[var(--accent-admin-text)] hover:underline"
+            >
+              Generate a strong password
+            </button>
+          </div>
+
+          {error && (
+            <p className="text-[13px] font-medium text-[var(--danger)]">
+              {error}
+            </p>
+          )}
+        </form>
+      )}
+    </Modal>
   );
 }
 
 /* ─── Create Client Login Modal ─── */
 function CreateClientModal({ onClose }: { onClose: () => void }) {
   const brands = useQuery(api.brands.listBrands, {});
+  // A brand's client logins are for its own managers and super admins, so only those brands are offered.
+  const me = useQuery(api.users.getCurrentUser);
+  const myBrandIds = useQuery(api.brands.getMyManagedBrandIds);
   const createClient = useAction(api.clientUsers.adminCreateClientUser);
   const { toast } = useToast();
 
@@ -418,112 +385,99 @@ function CreateClientModal({ onClose }: { onClose: () => void }) {
       toast("success", `Client login created for ${email.trim()}`);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create client login");
+      setError(err instanceof Error ? plainMessage(err.message) : "Failed to create client login");
     } finally {
       setSubmitting(false);
     }
   }
 
-  const brandOptions = (brands ?? []).map((b: { _id: string; name: string }) => ({
+  const brandOptions = (brands ?? [])
+    .filter((b) => me?.isSuperAdmin === true || myBrandIds?.includes(b._id))
+    .map((b: { _id: string; name: string }) => ({
     value: b._id,
     label: b.name,
   }));
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+    <Modal
+      open
+      onClose={onClose}
+      title="Create Client Login"
+      footer={
+        <>
+          <Button variant="ghost" type="button" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" form="create-client-form" disabled={submitting}>
+            {submitting ? "Creating…" : "Create Login"}
+          </Button>
+        </>
+      }
     >
-      <div className="relative w-full max-w-[480px] mx-4 bg-white border border-[var(--border)] rounded-lg shadow-lg animate-in fade-in zoom-in-95 duration-200">
-        <div className="flex items-center justify-between px-6 pt-5 pb-4 border-b border-[var(--border-subtle)]">
-          <h2 className="font-semibold text-[15px] text-[var(--text-primary)]">
-            Create Client Login
-          </h2>
+      <form id="create-client-form" onSubmit={handleSubmit} className="space-y-4">
+        <p className="text-[13px] text-[var(--text-secondary)]">
+          Client logins are tied to one brand and only open that brand's portal. Share the
+          email and password with the client along with the portal link from the brand page.
+        </p>
+        <Select
+          label="Brand"
+          value={brandId}
+          onChange={(e) => setBrandId(e.target.value)}
+          options={brandOptions}
+          placeholder="Select a brand"
+          required
+        />
+        <Input
+          label="Name"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="Client's name"
+        />
+        <Input
+          label="Email"
+          type="email"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          placeholder="client@company.com"
+          required
+        />
+        <div>
+          <div className="relative">
+            <Input
+              label="Password"
+              type={show ? "text" : "password"}
+              placeholder="At least 8 characters"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              autoComplete="new-password"
+              required
+            />
+            <button
+              type="button"
+              onClick={() => setShow((s) => !s)}
+              className="absolute right-1.5 bottom-[5px] flex items-center justify-center w-6 h-6 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+              title={show ? "Hide" : "Show"}
+              aria-label={show ? "Hide password" : "Show password"}
+            >
+              {show ? <EyeOff size={15} /> : <Eye size={15} />}
+            </button>
+          </div>
           <button
-            onClick={onClose}
-            aria-label="Close"
-            className="inline-flex items-center justify-center h-control w-control rounded-control text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+            type="button"
+            onClick={generate}
+            className="mt-1.5 text-[12px] font-medium text-[var(--accent-admin-text)] hover:underline"
           >
-            <X size={16} />
+            Generate a strong password
           </button>
         </div>
-        <div className="px-6 py-5">
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <p className="text-[13px] text-[var(--text-secondary)]">
-              Client logins are tied to one brand and only open that brand's portal. Share the
-              email and password with the client along with the portal link from the brand page.
-            </p>
-            <Select
-              label="Brand"
-              value={brandId}
-              onChange={(e) => setBrandId(e.target.value)}
-              options={brandOptions}
-              placeholder="Select a brand"
-              required
-            />
-            <Input
-              label="Name"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Client's name"
-            />
-            <Input
-              label="Email"
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="client@company.com"
-              required
-            />
-            <div>
-              <div className="relative">
-                <Input
-                  label="Password"
-                  type={show ? "text" : "password"}
-                  placeholder="At least 8 characters"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  autoComplete="new-password"
-                  required
-                />
-                <button
-                  type="button"
-                  onClick={() => setShow((s) => !s)}
-                  className="absolute right-2.5 top-[30px] flex items-center justify-center w-7 h-7 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-                  title={show ? "Hide" : "Show"}
-                  aria-label={show ? "Hide password" : "Show password"}
-                >
-                  {show ? <EyeOff size={15} /> : <Eye size={15} />}
-                </button>
-              </div>
-              <button
-                type="button"
-                onClick={generate}
-                className="mt-1.5 text-[12px] font-medium text-[var(--accent-admin-text)] hover:underline"
-              >
-                Generate a strong password
-              </button>
-            </div>
-            {error && <p className="text-[13px] font-medium text-[var(--danger)]">{error}</p>}
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <Button variant="ghost" type="button" onClick={onClose}>
-                Cancel
-              </Button>
-              <Button type="submit" disabled={submitting}>
-                {submitting ? "Creating…" : "Create Login"}
-              </Button>
-            </div>
-          </form>
-        </div>
-      </div>
-    </div>
+        {error && <p className="text-[13px] font-medium text-[var(--danger)]">{error}</p>}
+      </form>
+    </Modal>
   );
 }
 
 /* ─── Clients Panel ─── */
-function ClientsPanel() {
+function ClientsPanel({ canCreate }: { canCreate: boolean }) {
   const clients = useQuery(api.clientUsers.listAllClientUsers);
   const deleteClient = useMutation(api.clientUsers.deleteClientUser);
   const resetPassword = useAction(api.clientUsers.adminResetClientPassword);
@@ -557,7 +511,9 @@ function ClientsPanel() {
       <div className="rounded-lg border border-[var(--border)] bg-white overflow-hidden">
         {clients.length === 0 ? (
           <PanelEmpty>
-            No client logins yet. Create one to give a client access to their brand portal.
+            {canCreate
+              ? "No client logins yet. Create one to give a client access to their brand portal."
+              : "Client logins are made by a brand's own managers and super admins. You do not manage a brand."}
           </PanelEmpty>
         ) : (
           <Table>
@@ -731,6 +687,9 @@ export default function UsersPage() {
   const deleteUser = useMutation(api.users.deleteUser);
 
   const isSuperAdmin = currentUser?.isSuperAdmin === true;
+  // Client logins are made by a brand's own managers and super admins: HR and the accountant manage no brand.
+  const myBrandIds = useQuery(api.brands.getMyManagedBrandIds);
+  const canCreateClient = isSuperAdmin || (myBrandIds ?? []).length > 0;
 
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showCreateClientModal, setShowCreateClientModal] = useState(false);
@@ -742,10 +701,12 @@ export default function UsersPage() {
   const tabParam = searchParams.get("tab");
   const tab: "users" | "teams" | "clients" =
     tabParam === "teams" ? "teams" : tabParam === "clients" ? "clients" : "users";
+  // ?open=<user id>: that person's row, scrolled to and marked.
+  useOpenParam(!!users && tab === "users");
 
   if (users === null) {
     return (
-      <div className="p-8">
+      <div className="p-4 sm:p-6 lg:p-8">
         <p className="text-[15px] text-[var(--text-secondary)]">
           Access denied. Admin only.
         </p>
@@ -755,7 +716,7 @@ export default function UsersPage() {
 
   if (users === undefined) {
     return (
-      <div className="p-8">
+      <div className="p-4 sm:p-6 lg:p-8">
         <SkeletonPageHeader />
         <SkeletonTable rows={8} cols={6} what="users" />
       </div>
@@ -797,7 +758,7 @@ export default function UsersPage() {
   }
 
   return (
-    <div className="p-8">
+    <div className="p-4 sm:p-6 lg:p-8">
       {/* Header row */}
       <PageHeader
         title="Users & Teams"
@@ -808,7 +769,7 @@ export default function UsersPage() {
               <UserPlus size={15} />
               Create User
             </Button>
-          ) : tab === "clients" ? (
+          ) : tab === "clients" && canCreateClient ? (
             <Button onClick={() => setShowCreateClientModal(true)}>
               <UserPlus size={15} />
               Create Client Login
@@ -830,7 +791,7 @@ export default function UsersPage() {
       />
 
       {tab === "teams" && <TeamsPanel />}
-      {tab === "clients" && <ClientsPanel />}
+      {tab === "clients" && <ClientsPanel canCreate={canCreateClient} />}
 
       {/* Table */}
       {tab === "users" && (
@@ -848,7 +809,7 @@ export default function UsersPage() {
           </TableHeader>
           <TableBody>
             {users.map((user) => (
-              <TableRow key={user._id}>
+              <TableRow key={user._id} openId={user._id}>
                 <TableCell>{user.name ?? user.email ?? "-"}</TableCell>
                 <TableCell>{user.email ?? "-"}</TableCell>
                 <TableCell>
@@ -863,6 +824,11 @@ export default function UsersPage() {
                 <TableCell>
                   {(user as any).isSuperAdmin ? (
                     <Badge variant="admin">Super Admin</Badge>
+                  ) : user._id === currentUser?._id || (!isSuperAdmin && user.role === "admin") ? (
+                    // Nobody changes their own role, and only a super admin changes a Brand Manager's, HR's or Accountant's.
+                    <span className="px-2 text-[12px] font-medium text-[var(--text-primary)]">
+                      {getDisplayRole(user)}
+                    </span>
                   ) : (
                     <select
                       value={
@@ -887,9 +853,13 @@ export default function UsersPage() {
                       }
                       className="bg-transparent rounded-md border border-transparent hover:border-[var(--border)] hover:bg-[var(--bg-input)] text-[var(--text-primary)] px-2 py-1 text-[12px] font-medium cursor-pointer focus:outline-none focus:ring-2 focus:ring-[var(--accent-admin)] transition-colors duration-150"
                     >
-                      <option value="admin">Brand Manager</option>
-                      <option value="hr">HR</option>
-                      <option value="accountant">Accountant</option>
+                      {isSuperAdmin && (
+                        <>
+                          <option value="admin">Brand Manager</option>
+                          <option value="hr">HR</option>
+                          <option value="accountant">Accountant</option>
+                        </>
+                      )}
                       <option value="employee">Employee</option>
                       <option value="freelancer">Freelancer</option>
                     </select>
@@ -923,16 +893,20 @@ export default function UsersPage() {
                         <KeyRound size={15} />
                       </button>
                     )}
-                    <button
-                      onClick={() =>
-                        setDeletingUser({ id: user._id, name: user.name ?? user.email ?? "User" })
-                      }
-                      className="inline-flex items-center justify-center h-control w-control rounded-control text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--danger-dim)] transition-colors"
-                      title="Delete user"
-                      aria-label="Delete user"
-                    >
-                      <Trash2 size={15} />
-                    </button>
+                    {/* Nobody deletes themselves, and only a super admin deletes a Brand Manager, HR or Accountant. */}
+                    {user._id !== currentUser?._id &&
+                      (isSuperAdmin || !(user.role === "admin" || user.isHR || user.isAccountant || user.isSuperAdmin)) && (
+                      <button
+                        onClick={() =>
+                          setDeletingUser({ id: user._id, name: user.name ?? user.email ?? "User" })
+                        }
+                        className="inline-flex items-center justify-center h-control w-control rounded-control text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--danger-dim)] transition-colors"
+                        title="Delete user"
+                        aria-label="Delete user"
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    )}
                   </div>
                 </TableCell>
               </TableRow>
@@ -946,7 +920,7 @@ export default function UsersPage() {
 
       {/* Create User Modal */}
       {showCreateModal && (
-        <CreateUserModal onClose={() => setShowCreateModal(false)} />
+        <CreateUserModal onClose={() => setShowCreateModal(false)} canInviteManager={isSuperAdmin} />
       )}
 
       {/* Create Client Login Modal */}

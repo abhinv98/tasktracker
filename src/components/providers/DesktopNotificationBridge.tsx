@@ -15,7 +15,8 @@ declare global {
 }
 
 export function DesktopNotificationBridge() {
-  const data = useQuery(api.notifications.getNotifications, { limit: 5 });
+  // Only the desktop app shows these. In a browser tab it would be one more live query for nothing.
+  const data = useQuery(api.notifications.getNotifications, typeof window !== "undefined" && window.electronAPI ? { limit: 5 } : "skip");
   const shownIds = useRef<Set<string>>(new Set());
 
   useEffect(() => {

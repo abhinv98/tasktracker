@@ -48,6 +48,12 @@ export const addAttachment = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
     if (!(await canViewThread(ctx, userId, args.parentType, args.parentId))) throw new Error("Not authorized");
+    // Only a file uploaded just now (as suggestions.create): an older storage id is someone else's file, which
+    // whoever adds this row could then delete with it (deleteAttachment).
+    const meta = await ctx.db.system.get(args.fileId);
+    if (!meta || Date.now() - meta._creationTime > 10 * 60 * 1000) {
+      throw new Error("The file was not uploaded. Please try again.");
+    }
 
     return await ctx.db.insert("attachments", {
       ...args,

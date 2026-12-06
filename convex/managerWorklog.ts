@@ -4,6 +4,8 @@ import { mutation, query, internalMutation } from "./_generated/server";
 import { v } from "convex/values";
 import { Id } from "./_generated/dataModel";
 import { tagForOversight } from "./lib/tagForOversight";
+import { stopTaskTimers } from "./lib/stopTaskTimers";
+import { istDate } from "./lib/slots";
 
 // ── Manager Worklog ────────────────────────────────────────────
 // A brand/account manager logs, per brand per day, what they did.
@@ -51,14 +53,10 @@ function dayBounds(date: string) {
   };
 }
 
-// YYYY-MM-DD for a timestamp. Used for timezone-tolerant day matching:
-// MoM meetingDate is stored from the browser's local midnight, so a raw
-// UTC epoch window on the server can miss "same day" MoMs for non-UTC
-// users. Matching on the calendar-date string of meetingDate/createdAt
-// (the day it was actually logged) is robust.
-function ymd(ts: number): string {
-  return new Date(ts).toISOString().slice(0, 10);
-}
+// YYYY-MM-DD for a timestamp, in India time: a MoM's meetingDate is stored at
+// the browser's local midnight (18:30 UTC the day before), which a UTC date
+// would put on the previous day.
+const ymd = istDate;
 
 const WORKLOG_BRIEF_TITLE = "Manager Worklog Tasks";
 
@@ -287,6 +285,7 @@ export const toggleDone = mutation({
           status: nextDone ? ("done" as const) : ("pending" as const),
           completedAt: nextDone ? now : undefined,
         });
+        if (nextDone) await stopTaskTimers(ctx, entry.linkedTaskId);
       }
     }
   },
@@ -320,6 +319,7 @@ export const setEntryStatus = mutation({
           status,
           completedAt: isDone ? now : undefined,
         });
+        if (isDone) await stopTaskTimers(ctx, entry.linkedTaskId);
       }
     }
   },
@@ -766,7 +766,7 @@ export const getManagerWorklogReport = query({
         _id: t._id,
         title: t.title,
         status: t.status,
-        date: when ? new Date(when).toISOString().split("T")[0] : null,
+        date: when ? ymd(when) : null,
       });
     }
 

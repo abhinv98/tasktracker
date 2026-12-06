@@ -1,5 +1,7 @@
 import { getAuthUserId } from "./lib/internalAuth";
-import { mutation, query, internalMutation } from "./_generated/server";
+import { mutation, query, internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { internal } from "./_generated/api";
+import type { Doc, Id } from "./_generated/dataModel";
 import { v } from "convex/values";
 import { cascadeDeleteTask } from "./lib/cascadeDeleteTask";
 import { syncBriefStatusFromTasks, reopenBriefForNewTask } from "./lib/syncBriefStatus";
@@ -26,13 +28,15 @@ function roleFromTeamNames(names: ReadonlyArray<string>): "copy" | "design" | nu
 }
 function classifyCalendarEntry(
   parent: { _id: any; title?: string; assigneeId?: any; assignedBy?: any },
-  children: Array<{ _id: any; title?: string; assigneeId?: any }>,
+  children: Array<{ _id: any; title?: string; assigneeId?: any; isHelper?: boolean }>,
   roleByUser?: Map<any, "copy" | "design" | null>
 ): {
   schema: "legacy" | "modern";
   copyTaskId: any | null;
   designTaskId: any | null;
 } {
+  // A helper lends a hand on someone's task: it is never the post's Copy or Design task.
+  children = children.filter((c) => !c.isHelper);
   // 1. Team-membership detection (most reliable).
   if (roleByUser) {
     const parentRole = parent.assigneeId
@@ -228,7 +232,7 @@ export const getCalendarBriefForBrand = query({
  * employees only see brands where they have ever been assigned a task in
  * that brand's content-calendar brief. Returns true to allow.
  */
-async function canViewBrandCalendar(
+export async function canViewBrandCalendar(
   ctx: any,
   userId: any,
   brandId: any
@@ -1806,5 +1810,148 @@ export const listLinkedTasksForEntry = query({
             ? ("design" as const)
             : ("other" as const),
     }));
+  },
+});
+
+// ─── COPY LOG ──────────────────────────────────
+
+/** The task whose Creative copy and Caption are a calendar post's copy: the post's Copy task (the post itself
+ *  when it is the Copy task), else the first team in line, as the calendar panel shows it. Null when no team
+ *  works the post. `roleByUser` is passed in when called for many posts at once. */
+export async function postCopyTaskId(
+  ctx: QueryCtx,
+  task: Doc<"tasks">,
+  roleByUser?: Map<Id<"users">, "copy" | "design" | null>
+): Promise<Id<"tasks"> | null> {
+  if (task.isHelper) return null;
+  const post = task.parentTaskId ? await ctx.db.get(task.parentTaskId) : task;
+  if (!post || post.parentTaskId) return null;
+  const children = await ctx.db
+    .query("tasks")
+    .withIndex("by_parent", (q) => q.eq("parentTaskId", post._id))
+    .collect();
+  const { copyTaskId } = classifyCalendarEntry(post, children, roleByUser ?? (await buildRoleByUserMap(ctx)));
+  if (copyTaskId) return copyTaskId;
+  return post.assigneeId !== post.assignedBy ? post._id : children.find((c) => !c.isHelper)?._id ?? null;
+}
+
+function copyLogRow(
+  brief: Doc<"briefs">,
+  post: Doc<"tasks">,
+  copyTask: Doc<"tasks">,
+  submittedBy: Id<"users">,
+  submittedAt: number,
+  deliverableId: Id<"deliverables"> | undefined
+) {
+  return {
+    brandId: brief.brandId,
+    briefId: post.briefId,
+    postTaskId: post._id,
+    copyTaskId: copyTask._id,
+    postDate: post.postDate,
+    platform: post.platform,
+    contentType: post.contentType,
+    postTitle: post.title,
+    creativeCopy: copyTask.creativeCopy,
+    caption: copyTask.caption,
+    submittedBy,
+    submittedAt,
+    deliverableId,
+  };
+}
+
+/** A deliverable handed in on a calendar post's copy task. The Creative copy and Caption sent with it go onto
+ *  the task, where the calendar panel reads them (left blank, what is saved stays), and the copy as it now
+ *  stands is added to copyLog. Every submit route in approvals.ts calls this; on any other task it does nothing. */
+export async function saveSubmittedCopy(
+  ctx: MutationCtx,
+  task: Doc<"tasks">,
+  brief: Doc<"briefs"> | null,
+  userId: Id<"users">,
+  deliverableId: Id<"deliverables">,
+  sent: { creativeCopy?: string; caption?: string },
+  now: number
+) {
+  if (brief?.briefType !== "content_calendar") return;
+  if ((await postCopyTaskId(ctx, task)) !== task._id) return;
+  const creativeCopy = sent.creativeCopy?.trim() ? sent.creativeCopy : task.creativeCopy;
+  const caption = sent.caption?.trim() ? sent.caption : task.caption;
+  if (creativeCopy !== task.creativeCopy || caption !== task.caption) {
+    await ctx.db.patch(task._id, { creativeCopy, caption });
+  }
+  if (!creativeCopy?.trim() && !caption?.trim()) return;
+  const post = task.parentTaskId ? await ctx.db.get(task.parentTaskId) : task;
+  if (!post) return;
+  await ctx.db.insert("copyLog", copyLogRow(brief, post, { ...task, creativeCopy, caption }, userId, now, deliverableId));
+}
+
+/** The copy log of one brand, posts dated from..to (YYYY-MM-DD, both included). Command line only:
+ *  npx convex run contentCalendar:listCopyLog '{"brandId":"…","from":"2026-12-01","to":"2026-12-31"}' */
+export const listCopyLog = internalQuery({
+  args: { brandId: v.id("brands"), from: v.string(), to: v.string() },
+  handler: async (ctx, { brandId, from, to }) => {
+    const rows = await ctx.db
+      .query("copyLog")
+      .withIndex("by_brand_date", (q) => q.eq("brandId", brandId).gte("postDate", from).lte("postDate", to))
+      .collect();
+    return Promise.all(
+      rows.map(async (r) => ({ ...r, submittedByName: (await ctx.db.get(r.submittedBy))?.name ?? null }))
+    );
+  },
+});
+
+/** Fills copyLog once with the copy already saved on calendar posts' copy tasks before the log existed: by
+ *  the task's latest deliverable (who and when) where there is one, else its assignee. Reads the tasks table a
+ *  page at a time and schedules itself for the next page. Run again, it adds nothing: a copy task whose
+ *  current copy is already in the log is passed over. */
+export const backfillCopyLog = internalMutation({
+  args: { cursor: v.optional(v.union(v.string(), v.null())) },
+  handler: async (ctx, { cursor }) => {
+    const page = await ctx.db.query("tasks").paginate({ cursor: cursor ?? null, numItems: 200 });
+    const roleByUser = await buildRoleByUserMap(ctx);
+    const briefs = new Map<Id<"briefs">, Doc<"briefs"> | null>();
+    let logged = 0;
+    let alreadyLogged = 0;
+    for (const post of page.page) {
+      if (post.parentTaskId) continue;
+      if (!briefs.has(post.briefId)) briefs.set(post.briefId, await ctx.db.get(post.briefId));
+      const brief = briefs.get(post.briefId);
+      if (brief?.briefType !== "content_calendar") continue;
+      const copyId = await postCopyTaskId(ctx, post, roleByUser);
+      const copyTask = !copyId ? null : copyId === post._id ? post : await ctx.db.get(copyId);
+      if (!copyTask || (!copyTask.creativeCopy?.trim() && !copyTask.caption?.trim())) continue;
+      const rows = await ctx.db
+        .query("copyLog")
+        .withIndex("by_post", (q) => q.eq("postTaskId", post._id))
+        .collect();
+      if (rows.some((r) => r.copyTaskId === copyTask._id && r.creativeCopy === copyTask.creativeCopy && r.caption === copyTask.caption)) {
+        alreadyLogged++;
+        continue;
+      }
+      const last = (
+        await ctx.db
+          .query("deliverables")
+          .withIndex("by_task", (q) => q.eq("taskId", copyTask._id))
+          .collect()
+      ).sort((a, b) => b.submittedAt - a.submittedAt)[0];
+      await ctx.db.insert("copyLog", {
+        ...copyLogRow(
+          brief,
+          post,
+          copyTask,
+          last?.submittedBy ?? copyTask.assigneeId,
+          last?.submittedAt ?? copyTask.submittedForReviewAt ?? copyTask._creationTime,
+          last?._id
+        ),
+        backfilled: true,
+      });
+      logged++;
+    }
+    if (!page.isDone) {
+      await ctx.scheduler.runAfter(0, internal.contentCalendar.backfillCopyLog, { cursor: page.continueCursor });
+    }
+    const result = { tasksRead: page.page.length, logged, alreadyLogged, nextPageScheduled: !page.isDone };
+    console.log("backfillCopyLog", JSON.stringify(result));
+    return result;
   },
 });

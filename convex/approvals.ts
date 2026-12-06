@@ -14,7 +14,9 @@ import {
   myReworkTaskIds,
   requesterName,
 } from "./lib/autoApproveDeliverables";
-import { resolveCalendarTaskTeam } from "./contentCalendar";
+import { resolveCalendarTaskTeam, saveSubmittedCopy } from "./contentCalendar";
+import { canViewTask } from "./lib/guards";
+import { tagForOversight } from "./lib/tagForOversight";
 import type { Doc, Id } from "./_generated/dataModel";
 
 // One click is one review. A deliverable already sent back waits for its
@@ -28,13 +30,22 @@ function assertNote(note: string) {
   if (!note.trim()) throw new Error("Write what needs to change before sending it back");
 }
 
+// Client feedback the brand manager still has to send back: not on a done task,
+// and a request for changes not yet answered by a newer submission (that one
+// goes through review instead).
+function openClientFeedback(d: Doc<"deliverables">, task: Doc<"tasks"> | null, taskDeliverables: Doc<"deliverables">[]) {
+  if (d.status === "rejected" || !task || task.status === "done") return false;
+  if (d.clientStatus === "client_denied") return true;
+  return d.clientStatus === "client_changes_requested" && !isDeliverableSettled(d, task, taskDeliverables);
+}
+
 /**
  * After a task's deliverables are all approved and the task is marked done,
  * propagate its deliverable resources to all downstream connected tasks.
  * This ensures the master brief route passes each task's deliverables
  * sequentially as resources to the next task in line.
  */
-async function propagateResourcesToDownstreamTasks(
+export async function propagateResourcesToDownstreamTasks(
   ctx: any,
   taskId: Id<"tasks">,
   briefId: Id<"briefs">
@@ -72,15 +83,10 @@ async function finalizeApprovedDeliverable(
     .query("deliverables")
     .withIndex("by_task", (q: any) => q.eq("taskId", taskId))
     .collect();
-  // Rejected / sent-back rows stay on the task after a resubmission; they
-  // must not block completion forever. A task with creative slots closes
-  // only once every slot has an approved deliverable.
-  const live = allTaskDeliverables.filter(
-    (d: any) =>
-      d.status !== "rejected" &&
-      d.teamLeadStatus !== "changes_requested" &&
-      d.mainAssigneeStatus !== "changes_requested"
-  );
+  // Rows sent back at any gate, the client's included, stay on the task after a
+  // resubmission; they must not block completion forever. A task with creative
+  // slots closes only once every slot has an approved deliverable.
+  const live = allTaskDeliverables.filter((d: Doc<"deliverables">) => !changeRequestOf(d));
   const task = await ctx.db.get(taskId);
   const brief = task ? await ctx.db.get(task.briefId) : null;
   const slotTarget = task && !task.handoffSourceTaskId ? creativeSlotTarget(task, brief) : 1;
@@ -233,7 +239,7 @@ async function routeHelperDeliverableToTeamLead(
 // ─── Helper: content-calendar auto-handoff after a BM-level approval ──
 // Shared by every path that lands a deliverable in "approved" so a normal
 // BM approval of a calendar Copy task hands off to the next team too.
-async function autoHandoffIfNeeded(
+export async function autoHandoffIfNeeded(
   ctx: any,
   task: any,
   brief: any,
@@ -369,6 +375,13 @@ async function autoHandoffIfNeeded(
             ...(task.deadline ? { deadline: task.deadline } : {}),
             ...(referenceLinks.length > 0 ? { referenceLinks } : {}),
           });
+          await tagForOversight(ctx, {
+            taskId: handoffTaskId,
+            briefId: task.briefId,
+            assigneeId: targetAssigneeId,
+            assignedBy: userId,
+            source: "content_calendar",
+          });
           await reopenBriefForNewTask(ctx, task.briefId);
           notifyUserId = targetAssigneeId;
         }
@@ -448,6 +461,162 @@ async function isAssignorReviewer(ctx: any, userId: any, deliverable: any, task:
   return user?.role === "admin";
 }
 
+// ─── Helpers: who a deliverable waits on (the Deliverables tabs list these, the badges count them) ──
+// A team lead: to review it, or, approved, to pass it on to the brand manager.
+function awaitsTeamLead(d: Doc<"deliverables">) {
+  return d.teamLeadStatus === "pending" || (d.teamLeadStatus === "approved" && !d.passedToManagerAt);
+}
+
+// A brand manager: passed by a team lead, not sent back, its task still open, and on one of their
+// brands or sent straight to them as the task's assignor.
+function forManager(
+  d: Doc<"deliverables">,
+  task: Doc<"tasks"> | null | undefined,
+  brief: Doc<"briefs"> | null | undefined,
+  userId: Id<"users">,
+  myBrandIds: ReadonlySet<string>
+) {
+  if (d.submittedBy === userId || d.teamLeadStatus !== "approved" || d.status === "rejected") return false;
+  if (!task || task.status === "done") return false;
+  const sentToMe = d.teamLeadReviewNote === ASSIGNOR_ROUTE_NOTE && task.assignedBy === userId;
+  return !!(brief?.brandId && myBrandIds.has(brief.brandId)) || sentToMe;
+}
+
+// Team-lead-approved work no manager has decided yet (status pending or never set), read by index.
+// With the team-lead-pending rows these are every row on either queue, bar approved ones.
+async function approvedUndecided(ctx: QueryCtx) {
+  return [
+    ...(await ctx.db
+      .query("deliverables")
+      .withIndex("by_teamLeadStatus_status", (q) => q.eq("teamLeadStatus", "approved").eq("status", "pending"))
+      .collect()),
+    ...(await ctx.db
+      .query("deliverables")
+      .withIndex("by_teamLeadStatus_status", (q) => q.eq("teamLeadStatus", "approved").eq("status", undefined))
+      .collect()),
+  ];
+}
+
+// ─── The Deliverables page's review tabs, read by index ──
+// Each tab lists its rows from these, and the sidebar badge, the dashboard and My Tasks count them, so a
+// number never says something its list does not show.
+
+// Team Approvals: their team members' work waiting on them to review or pass on, its task still open.
+async function teamLeadTabRows(ctx: QueryCtx, userId: Id<"users">) {
+  const teams = await ctx.db.query("teams").withIndex("by_lead", (q) => q.eq("leadId", userId)).collect();
+  if (teams.length === 0) return [];
+  const memberIds = new Set<string>();
+  for (const t of teams) {
+    for (const ut of await ctx.db.query("userTeams").withIndex("by_team", (q) => q.eq("teamId", t._id)).collect()) {
+      memberIds.add(ut.userId);
+    }
+  }
+  const waiting = [
+    ...(await ctx.db
+      .query("deliverables")
+      .withIndex("by_teamLeadStatus_status", (q) => q.eq("teamLeadStatus", "pending"))
+      .collect()),
+    ...(await approvedUndecided(ctx)),
+  ];
+  const rows: Doc<"deliverables">[] = [];
+  for (const d of waiting) {
+    if (!awaitsTeamLead(d) || !memberIds.has(d.submittedBy) || d.submittedBy === userId) continue;
+    if ((await ctx.db.get(d.taskId))?.status !== "done") rows.push(d);
+  }
+  return rows;
+}
+
+// Brand Deliverables: work a team lead passed on that no manager has decided, or approved and still to hand
+// off (forManager); and on their brands, approved client work not yet sent to the client and client feedback
+// still to send back to the team. `undecidedOnly`: just the work waiting on a manager's decision.
+async function brandTabRows(ctx: QueryCtx, userId: Id<"users">, undecidedOnly = false) {
+  const myBrandIds = new Set<string>(
+    (await ctx.db.query("brandManagers").withIndex("by_manager", (q) => q.eq("managerId", userId)).collect()).map(
+      (bm) => bm.brandId
+    )
+  );
+  // Only the tasks and briefs behind these rows: reading whole tables here re-ran every admin's sidebar
+  // badge on any task write anywhere.
+  const tasks = new Map<string, Doc<"tasks"> | null>();
+  const briefs = new Map<string, Doc<"briefs"> | null>();
+  const place = async (d: Doc<"deliverables">) => {
+    if (!tasks.has(d.taskId)) tasks.set(d.taskId, await ctx.db.get(d.taskId));
+    const task = tasks.get(d.taskId) ?? null;
+    if (task && !briefs.has(task.briefId)) briefs.set(task.briefId, await ctx.db.get(task.briefId));
+    return { task, brief: task ? (briefs.get(task.briefId) ?? null) : null };
+  };
+  // With no brand of your own only work sent straight to you can be yours: the rest's tasks go unread.
+  const maybeMine = (d: Doc<"deliverables">) => myBrandIds.size > 0 || d.teamLeadReviewNote === ASSIGNOR_ROUTE_NOTE;
+  const onMyBrand = (brief: Doc<"briefs"> | null) => !!brief?.brandId && myBrandIds.has(brief.brandId);
+
+  const passed: Doc<"deliverables">[] = [];
+  const readyToSend: Doc<"deliverables">[] = [];
+  const clientFeedback: Doc<"deliverables">[] = [];
+  for (const d of await approvedUndecided(ctx)) {
+    if (!maybeMine(d)) continue;
+    const { task, brief } = await place(d);
+    if (forManager(d, task, brief, userId, myBrandIds)) passed.push(d);
+  }
+  if (undecidedOnly) return { passed, readyToSend, clientFeedback };
+
+  // ponytail: the newest 500 approved deliverables only; one approved before them and still waiting to go to
+  // the client or to be handed off drops off the tab and the badge alike. Index (status, task open) if it matters.
+  const approved = await ctx.db
+    .query("deliverables")
+    .withIndex("by_status", (q) => q.eq("status", "approved"))
+    .order("desc")
+    .take(500);
+  for (const d of approved.reverse()) {
+    if (!maybeMine(d)) continue;
+    const { task, brief } = await place(d);
+    if (!task) continue;
+    // Client work goes to the client first; it is listed once, to be sent.
+    if (task.clientFacing && (!d.clientStatus || d.clientStatus === "client_changes_requested") && onMyBrand(brief)) {
+      readyToSend.push(d);
+    } else if (forManager(d, task, brief, userId, myBrandIds)) {
+      // Approved and still to hand off: its task has a handoff target, or handed some of its work off already.
+      const handedOff = await ctx.db
+        .query("deliverableHandoffs")
+        .withIndex("by_source_deliverable", (q) => q.eq("sourceDeliverableId", d._id))
+        .first();
+      const taskHandedOff =
+        !!task.handoffTargetTeamId ||
+        !!(await ctx.db
+          .query("deliverableHandoffs")
+          .withIndex("by_source_task", (q) => q.eq("sourceTaskId", task._id))
+          .first());
+      if (!handedOff && taskHandedOff) passed.push(d);
+    }
+  }
+
+  if (myBrandIds.size > 0) {
+    for (const status of ["client_changes_requested", "client_denied"] as const) {
+      for (const d of await ctx.db.query("deliverables").withIndex("by_clientStatus", (q) => q.eq("clientStatus", status)).collect()) {
+        const { task, brief } = await place(d);
+        if (!task || !onMyBrand(brief)) continue;
+        const siblings =
+          status === "client_changes_requested" && task.status !== "done"
+            ? await ctx.db.query("deliverables").withIndex("by_task", (q) => q.eq("taskId", task._id)).collect()
+            : [];
+        if (openClientFeedback(d, task, siblings)) clientFeedback.push(d);
+      }
+    }
+    clientFeedback.sort((a, b) => a._creationTime - b._creationTime);
+  }
+  return { passed, readyToSend, clientFeedback };
+}
+
+/** The tasks with work waiting on `userId`'s decision: their Helper Reviews, Team Approvals, and the Brand
+ *  Deliverables no manager has decided yet. My Tasks' "Awaiting my review" and the dashboard count these. */
+export async function tasksAwaitingMyReview(ctx: QueryCtx, userId: Id<"users">): Promise<Set<Id<"tasks">>> {
+  const rows = [
+    ...(await mainAssigneeTabRows(ctx, userId)),
+    ...(await teamLeadTabRows(ctx, userId)),
+    ...(await brandTabRows(ctx, userId, true)).passed,
+  ];
+  return new Set(rows.map((d) => d.taskId));
+}
+
 // ─── Helper: check if user is brand manager ────────
 // Super Admins are treated as managers of every brand so they can approve
 // or reject deliverables across the org without being explicitly listed in
@@ -483,6 +652,9 @@ export const listDeliverables = query({
 
     let deliverables;
     if (taskId) {
+      // One task's deliverables: only for whoever may open that task (its panel's own rule, tasks.getTaskDetail).
+      const [me, task] = await Promise.all([ctx.db.get(userId), ctx.db.get(taskId)]);
+      if (!me || !task || !(await canViewTask(ctx, me, task))) return [];
       deliverables = await ctx.db
         .query("deliverables")
         .withIndex("by_task", (q) => q.eq("taskId", taskId))
@@ -621,35 +793,11 @@ export const listTeamLeadPendingApprovals = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
 
-    const teams = await ctx.db
-      .query("teams")
-      .withIndex("by_lead", (q) => q.eq("leadId", userId))
-      .collect();
-    if (teams.length === 0) return [];
-
-    const teamIds = teams.map((t) => t._id);
-    const allUserTeams = await ctx.db.query("userTeams").collect();
-    const teamMemberIds = new Set(
-      allUserTeams
-        .filter((ut) => teamIds.includes(ut.teamId))
-        .map((ut) => ut.userId)
-    );
-
+    // A closed (done) task is authoritative: teamLeadTabRows drops its deliverables too.
+    const pending = await teamLeadTabRows(ctx, userId);
+    if (pending.length === 0) return [];
     const allDeliverables = await ctx.db.query("deliverables").collect();
     const tasks = await ctx.db.query("tasks").collect();
-    const doneTaskIds = new Set(
-      tasks.filter((t) => t.status === "done").map((t) => t._id as string)
-    );
-    const pending = allDeliverables.filter(
-      (d) =>
-        (d.teamLeadStatus === "pending" ||
-          (d.teamLeadStatus === "approved" && !d.passedToManagerAt)) &&
-        teamMemberIds.has(d.submittedBy) &&
-        d.submittedBy !== userId &&
-        // A closed (done) task is authoritative — drop its deliverables
-        // from the Team Lead review queue too.
-        !doneTaskIds.has(d.taskId as string)
-    );
 
     const users = await ctx.db.query("users").collect();
     const briefs = await ctx.db.query("briefs").collect();
@@ -732,11 +880,10 @@ export const listManagerDeliverables = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
 
-    const myBrandAssignments = await ctx.db
-      .query("brandManagers")
-      .withIndex("by_manager", (q) => q.eq("managerId", userId))
-      .collect();
-    const myBrandIds = new Set(myBrandAssignments.map((bm) => bm.brandId));
+    // The tab's rows (the sidebar badge counts the same): TL-approved work on your brands or sent straight
+    // to you, waiting to be received, decided or handed off; client work to send; client feedback.
+    const { passed, readyToSend, clientFeedback } = await brandTabRows(ctx, userId);
+    if (passed.length + readyToSend.length + clientFeedback.length === 0) return [];
 
     const allDeliverables = await ctx.db.query("deliverables").collect();
     const tasks = await ctx.db.query("tasks").collect();
@@ -745,40 +892,9 @@ export const listManagerDeliverables = query({
     const brands = await ctx.db.query("brands").collect();
     const allTeams = await ctx.db.query("teams").collect();
 
-    // Pre-fetch all handoff records for checking handed-off status in filters
+    // Pre-fetch all handoff records for checking handed-off status
     const allHandoffs = await ctx.db.query("deliverableHandoffs").collect();
     const handedOffDeliverableIds = new Set(allHandoffs.map((h: any) => h.sourceDeliverableId as string));
-
-    // TL-approved deliverables for this brand:
-    // - "awaiting pass to manager" (not yet approved)
-    // - "with manager" (pending or approved)
-    // - Approved but not yet handed off (when task has handoffTargetTeamId) — Bug 8 fix
-    const passed = allDeliverables.filter((d) => {
-      if (d.submittedBy === userId) return false;
-      if (d.teamLeadStatus !== "approved") return false;
-      if (d.status === "rejected") return false;
-      // A closed (done) task is authoritative — never re-surface its
-      // deliverables in the Brand Manager review queue, even if a team
-      // lead approves them late.
-      const dTask = tasks.find((t) => t._id === d.taskId);
-      if (dTask?.status === "done") return false;
-      // Keep approved deliverables visible if they still need handoff
-      if (d.status === "approved") {
-        if (handedOffDeliverableIds.has(d._id as string)) return false; // already handed off
-        const task = tasks.find((t) => t._id === d.taskId);
-        // Keep visible if task has a handoff target OR has other un-handed-off siblings
-        if (!task?.handoffTargetTeamId) {
-          // Also keep if any sibling deliverable on same task is not yet handed off and task has handoffs
-          const taskHandoffs = allHandoffs.filter((h: any) => h.sourceTaskId === d.taskId);
-          if (taskHandoffs.length === 0) return false; // no handoff target, no active handoffs — hide
-        }
-      }
-      const task = tasks.find((t) => t._id === d.taskId);
-      const brief = task ? briefs.find((b) => b._id === task.briefId) : null;
-      // Your brands, plus anything sent straight to you as the assignor.
-      const sentToMe = d.teamLeadReviewNote === ASSIGNOR_ROUTE_NOTE && task?.assignedBy === userId;
-      return !!(brief?.brandId && myBrandIds.has(brief.brandId)) || sentToMe;
-    });
 
     const results = await Promise.all(
       passed.map(async (d) => {
@@ -877,14 +993,6 @@ export const listManagerDeliverables = query({
     const briefTeams = await ctx.db.query("briefTeams").collect();
     const allUserTeams = await ctx.db.query("userTeams").collect();
 
-    const clientFeedback = allDeliverables.filter((d) => {
-      if (d.clientStatus !== "client_changes_requested" && d.clientStatus !== "client_denied") return false;
-      if (d.status === "rejected") return false;
-      const task = tasks.find((t) => t._id === d.taskId);
-      const brief = task ? briefs.find((b) => b._id === task.briefId) : null;
-      return brief?.brandId && myBrandIds.has(brief.brandId);
-    });
-
     const clientFeedbackResults = await Promise.all(
       clientFeedback.map(async (d) => {
         const task = tasks.find((t) => t._id === d.taskId);
@@ -923,15 +1031,6 @@ export const listManagerDeliverables = query({
       })
     );
 
-    const readyToSend = allDeliverables.filter((d) => {
-      if (d.status !== "approved") return false;
-      const task = tasks.find((t) => t._id === d.taskId);
-      if (!task?.clientFacing) return false;
-      if (d.clientStatus && d.clientStatus !== "client_changes_requested") return false;
-      const brief = task ? briefs.find((b) => b._id === task.briefId) : null;
-      return brief?.brandId && myBrandIds.has(brief.brandId);
-    });
-
     const sendToClientResults = await Promise.all(
       readyToSend.map(async (d) => {
         const submitter = users.find((u) => u._id === d.submittedBy);
@@ -967,31 +1066,7 @@ export const getTeamLeadPendingCount = query({
   handler: async (ctx) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return 0;
-
-    const teams = await ctx.db
-      .query("teams")
-      .withIndex("by_lead", (q) => q.eq("leadId", userId))
-      .collect();
-    if (teams.length === 0) return 0;
-
-    const teamIds = teams.map((t) => t._id);
-    const allUserTeams = await ctx.db.query("userTeams").collect();
-    const teamMemberIds = new Set(
-      allUserTeams.filter((ut) => teamIds.includes(ut.teamId)).map((ut) => ut.userId)
-    );
-
-    // Only deliverables waiting on a team lead, and only their tasks.
-    const waiting = await ctx.db
-      .query("deliverables")
-      .withIndex("by_teamLeadStatus_status", (q) => q.eq("teamLeadStatus", "pending"))
-      .collect();
-    let count = 0;
-    for (const d of waiting) {
-      if (!teamMemberIds.has(d.submittedBy) || d.submittedBy === userId) continue;
-      const task = await ctx.db.get(d.taskId);
-      if (task?.status !== "done") count++;
-    }
-    return count;
+    return (await teamLeadTabRows(ctx, userId)).length;
   },
 });
 
@@ -1191,8 +1266,11 @@ export const submitDeliverable = mutation({
     fileNames: v.optional(v.array(v.string())),
     r2FileKeys: v.optional(v.array(v.string())),
     r2FileNames: v.optional(v.array(v.string())),
+    /** A calendar post's copy task hands its copy in with the deliverable (contentCalendar.saveSubmittedCopy). */
+    creativeCopy: v.optional(v.string()),
+    caption: v.optional(v.string()),
   },
-  handler: async (ctx, { taskId, message, link, fileIds, fileNames, r2FileKeys, r2FileNames }) => {
+  handler: async (ctx, { taskId, message, link, fileIds, fileNames, r2FileKeys, r2FileNames, creativeCopy, caption }) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
 
@@ -1284,6 +1362,7 @@ export const submitDeliverable = mutation({
     }
 
     const deliverableId = await ctx.db.insert("deliverables", insert as any);
+    await saveSubmittedCopy(ctx, task, brief, userId, deliverableId, { creativeCopy, caption }, now);
 
     if (task.status !== "done" && task.status !== "review") {
       await ctx.db.patch(taskId, {
@@ -1297,7 +1376,8 @@ export const submitDeliverable = mutation({
     // Run the shared post-approval cascade if we just landed in approved state.
     if (fullAutoApprove) {
       await finalizeApprovedDeliverable(ctx, taskId, task.briefId, userId, now);
-      await autoHandoffIfNeeded(ctx, task, brief, await ctx.db.get(deliverableId), userId, now);
+      // The task as it is now: the copy just handed in goes on to the next team.
+      await autoHandoffIfNeeded(ctx, await ctx.db.get(taskId), brief, await ctx.db.get(deliverableId), userId, now);
     } else {
       await resyncBriefStatus(ctx, task.briefId);
     }
@@ -1699,8 +1779,11 @@ export const submitDeliverableDirectToManager = mutation({
     fileNames: v.optional(v.array(v.string())),
     r2FileKeys: v.optional(v.array(v.string())),
     r2FileNames: v.optional(v.array(v.string())),
+    /** A calendar post's copy task hands its copy in with the deliverable (contentCalendar.saveSubmittedCopy). */
+    creativeCopy: v.optional(v.string()),
+    caption: v.optional(v.string()),
   },
-  handler: async (ctx, { taskId, message, link, fileIds, fileNames, r2FileKeys, r2FileNames }) => {
+  handler: async (ctx, { taskId, message, link, fileIds, fileNames, r2FileKeys, r2FileNames, creativeCopy, caption }) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
 
@@ -1730,6 +1813,7 @@ export const submitDeliverableDirectToManager = mutation({
       ...(r2FileKeys && r2FileKeys.length > 0 ? { r2FileKeys } : {}),
       ...(r2FileNames && r2FileNames.length > 0 ? { r2FileNames } : {}),
     });
+    await saveSubmittedCopy(ctx, task, brief, userId, deliverableId, { creativeCopy, caption }, Date.now());
 
     // Move task to review
     if (task.status !== "done" && task.status !== "review") {
@@ -1750,7 +1834,7 @@ export const submitDeliverableDirectToManager = mutation({
         reviewedAt: now,
       });
       await finalizeApprovedDeliverable(ctx, taskId, task.briefId, userId, now);
-      await autoHandoffIfNeeded(ctx, task, brief, await ctx.db.get(deliverableId), userId, now);
+      await autoHandoffIfNeeded(ctx, await ctx.db.get(taskId), brief, await ctx.db.get(deliverableId), userId, now);
       return deliverableId;
     }
     await resyncBriefStatus(ctx, task.briefId);
@@ -1798,8 +1882,11 @@ export const submitDeliverableDirectToAssignor = mutation({
     fileNames: v.optional(v.array(v.string())),
     r2FileKeys: v.optional(v.array(v.string())),
     r2FileNames: v.optional(v.array(v.string())),
+    /** A calendar post's copy task hands its copy in with the deliverable (contentCalendar.saveSubmittedCopy). */
+    creativeCopy: v.optional(v.string()),
+    caption: v.optional(v.string()),
   },
-  handler: async (ctx, { taskId, message, link, fileIds, fileNames, r2FileKeys, r2FileNames }) => {
+  handler: async (ctx, { taskId, message, link, fileIds, fileNames, r2FileKeys, r2FileNames, creativeCopy, caption }) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
 
@@ -1838,6 +1925,7 @@ export const submitDeliverableDirectToAssignor = mutation({
       ...(r2FileKeys && r2FileKeys.length > 0 ? { r2FileKeys } : {}),
       ...(r2FileNames && r2FileNames.length > 0 ? { r2FileNames } : {}),
     });
+    await saveSubmittedCopy(ctx, task, brief, userId, deliverableId, { creativeCopy, caption }, Date.now());
 
     if (task.status !== "done" && task.status !== "review") {
       await ctx.db.patch(taskId, {
@@ -2113,18 +2201,14 @@ export const getMainAssigneePendingCount = query({
   handler: async (ctx) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return 0;
-    return await mainAssigneePendingCount(ctx, userId);
+    return (await mainAssigneeTabRows(ctx, userId)).length;
   },
 });
 
-/** Helper deliverables waiting on `userId` as the main task's assignee. */
-async function mainAssigneePendingCount(ctx: QueryCtx, userId: Id<"users">) {
-  const myTasks = await ctx.db
-    .query("tasks")
-    .withIndex("by_assignee", (q) => q.eq("assigneeId", userId))
-    .collect();
-  const myTaskIds = new Set(myTasks.map((t) => t._id));
-
+/** Helper deliverables waiting on `userId` as the main task's assignee (the Helper Reviews tab). Each one's
+ *  main task is read on its own, not every task `userId` ever had: those are rewritten all day, and every
+ *  write re-ran this. */
+async function mainAssigneeTabRows(ctx: QueryCtx, userId: Id<"users">) {
   // Awaiting the main assignee, or approved by them but never routed on.
   const candidates = [
     ...(await ctx.db
@@ -2138,14 +2222,15 @@ async function mainAssigneePendingCount(ctx: QueryCtx, userId: Id<"users">) {
       )
       .collect()),
   ];
-  let count = 0;
+  const rows: Doc<"deliverables">[] = [];
   for (const d of candidates) {
     // Sent back later in the chain, it waits for the helper, not for you.
     if (d.submittedBy === userId || changeRequestOf(d)) continue;
     const subTask = await ctx.db.get(d.taskId);
-    if (subTask?.isHelper && subTask.status !== "done" && subTask.parentTaskId && myTaskIds.has(subTask.parentTaskId)) count++;
+    if (!subTask?.isHelper || subTask.status === "done" || !subTask.parentTaskId) continue;
+    if ((await ctx.db.get(subTask.parentTaskId))?.assigneeId === userId) rows.push(d);
   }
-  return count;
+  return rows;
 }
 
 export const mainAssigneeApprove = mutation({
@@ -2459,15 +2544,16 @@ export const reassignAfterClientFeedback = mutation({
 
     const task = await ctx.db.get(taskId);
     if (!task) throw new Error("Task not found");
+    if (task.status === "done") throw new Error("This task is already done");
 
     // The deliverable the client sent back. None left means it was already
-    // sent back to the team: refuse, so one click is one send-back.
+    // sent back to the team, or reworked since: refuse, so one click is one send-back.
     const deliverables = await ctx.db
       .query("deliverables")
       .withIndex("by_task", (q) => q.eq("taskId", taskId))
       .collect();
     const latestDeliverable = deliverables
-      .filter((d) => d.clientStatus === "client_changes_requested" || d.clientStatus === "client_denied")
+      .filter((d) => openClientFeedback(d, task, deliverables))
       .sort((a, b) => b.submittedAt - a.submittedAt)[0];
     if (!latestDeliverable) throw new Error("This task was already sent back to the team");
 
@@ -2477,6 +2563,8 @@ export const reassignAfterClientFeedback = mutation({
       status: "in-progress",
       assignedAt: Date.now(),
     });
+    // Whoever loses the task stops logging time on it.
+    if (oldAssigneeId !== newAssigneeId) await stopTaskTimers(ctx, taskId);
     await resyncBriefStatus(ctx, task.briefId);
 
     // Reset the latest deliverable so it goes through the flow again
@@ -2571,6 +2659,10 @@ export const forwardToTeamMember = mutation({
       status: "in-progress",
       assignedAt: Date.now(),
     });
+    // Whoever loses the task stops logging time on it.
+    if (oldAssigneeId !== targetUserId) await stopTaskTimers(ctx, task._id);
+    // The brief leaves Review with its task.
+    await resyncBriefStatus(ctx, task.briefId);
 
     const user = await ctx.db.get(userId);
     const targetUser = await ctx.db.get(targetUserId);
@@ -2639,6 +2731,26 @@ export const deleteDeliverable = mutation({
     }
 
     await ctx.db.delete(deliverableId);
+
+    // A task in review must still have something in a queue. All that is left
+    // approved closes it as approving would; nothing left goes back to its assignee.
+    const task = await ctx.db.get(deliverable.taskId);
+    if (task?.status !== "review") return;
+    const left = (
+      await ctx.db
+        .query("deliverables")
+        .withIndex("by_task", (q) => q.eq("taskId", task._id))
+        .collect()
+    ).filter((d) => !changeRequestOf(d));
+    if (left.some((d) => d.status !== "approved")) return;
+    const need = task.handoffSourceTaskId ? 1 : creativeSlotTarget(task, await ctx.db.get(task.briefId));
+    if (left.length >= need) {
+      await finalizeApprovedDeliverable(ctx, task._id, task.briefId, userId, Date.now());
+    } else {
+      // Nothing left, or approved ones that do not yet fill the task's slots: back to its assignee.
+      await ctx.db.patch(task._id, { status: "in-progress" });
+      await resyncBriefStatus(ctx, task.briefId);
+    }
   },
 });
 
@@ -2657,9 +2769,17 @@ export const deleteDeliverable = mutation({
 export const listHandoffContextsForTasks = query({
   args: { taskIds: v.array(v.id("tasks")) },
   handler: async (ctx, { taskIds }) => {
-    if (taskIds.length === 0 || !(await getAuthUserId(ctx))) return {};
+    const userId = await getAuthUserId(ctx);
+    const me = userId ? await ctx.db.get(userId) : null;
+    if (taskIds.length === 0 || !me) return {};
 
-    const tasks = await Promise.all(taskIds.map((id) => ctx.db.get(id)));
+    // A task the caller may not open is left out, as one that does not exist.
+    const tasks = await Promise.all(
+      taskIds.map(async (id) => {
+        const t = await ctx.db.get(id);
+        return t && (await canViewTask(ctx, me, t)) ? t : null;
+      })
+    );
     const briefIds = Array.from(
       new Set(tasks.filter((t) => !!t).map((t) => t!.briefId as string))
     );
@@ -3068,6 +3188,13 @@ export const handoffDeliverable = mutation({
         sourceDeliverableId: deliverableId,
         handoffSourceTaskId: sourceTask._id,
       });
+      await tagForOversight(ctx, {
+        taskId: targetTaskId,
+        briefId: targetBriefId,
+        assigneeId: targetAssigneeId,
+        assignedBy: userId,
+        source: "individual_task",
+      });
       await reopenBriefForNewTask(ctx, targetBriefId);
     }
 
@@ -3145,6 +3272,11 @@ export const getHandoffHistory = query({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
+    // Only for whoever may open the task asked about (or the deliverable's task).
+    const me = await ctx.db.get(userId);
+    const keyTaskId = args.taskId ?? (args.deliverableId ? (await ctx.db.get(args.deliverableId))?.taskId : undefined);
+    const keyTask = keyTaskId ? await ctx.db.get(keyTaskId) : null;
+    if (!me || !keyTask || !(await canViewTask(ctx, me, keyTask))) return [];
 
     let handoffs: any[] = [];
     if (args.taskId) {
@@ -3191,14 +3323,9 @@ export const getHandoffHistory = query({
 });
 
 /**
- * Counts what on the Deliverables page needs the current user: their own work
- * sent back for changes, helper work waiting on them as main assignee, and the
- * review queues below.
- *
- * - Super admins: all deliverables awaiting manager review (TL approved, not yet manager-acted).
- * - Brand managers (admins): same, scoped to their managed brands.
- * - Team leads (employees who lead a team): deliverables with teamLeadStatus === "pending"
- *   submitted by their team members.
+ * Counts what on the Deliverables page needs the current user: their own work sent back for changes (one per
+ * task, as My Deliverables marks it), and every row of the review tabs they see: Helper Reviews, Team
+ * Approvals and, for brand managers, Brand Deliverables. The tabs list from the same helpers.
  */
 export const getPendingDeliverableCount = query({
   handler: async (ctx) => {
@@ -3207,94 +3334,14 @@ export const getPendingDeliverableCount = query({
     const user = await ctx.db.get(userId);
     if (!user) return 0;
 
-    const isAdmin = user.role === "admin";
-
-    // Check if user leads any teams
-    const ledTeams = await ctx.db
-      .query("teams")
-      .withIndex("by_lead", (q) => q.eq("leadId", userId))
-      .collect();
-    const isTeamLead = ledTeams.length > 0;
-
-    // Your own rework counts as My Deliverables shows it: one per task.
-    const own = (await myReworkTaskIds(ctx, userId)).size + (await mainAssigneePendingCount(ctx, userId));
-    if (!isAdmin && !isTeamLead) return own;
-
-    // Only the open queues: waiting on a team lead, or passed by one and not
-    // yet decided by the manager (status pending or never set).
-    const tlPending = await ctx.db
-      .query("deliverables")
-      .withIndex("by_teamLeadStatus_status", (q) => q.eq("teamLeadStatus", "pending"))
-      .collect();
-    const tlApprovedOpen = [
-      ...(await ctx.db
-        .query("deliverables")
-        .withIndex("by_teamLeadStatus_status", (q) => q.eq("teamLeadStatus", "approved").eq("status", "pending"))
-        .collect()),
-      ...(await ctx.db
-        .query("deliverables")
-        .withIndex("by_teamLeadStatus_status", (q) => q.eq("teamLeadStatus", "approved").eq("status", undefined))
-        .collect()),
+    const own = (await myReworkTaskIds(ctx, userId)).size;
+    const brand = user.role === "admin" ? await brandTabRows(ctx, userId) : null;
+    const rows = [
+      ...(await mainAssigneeTabRows(ctx, userId)),
+      ...(await teamLeadTabRows(ctx, userId)),
+      ...(brand ? [...brand.passed, ...brand.readyToSend, ...brand.clientFeedback] : []),
     ];
-    // This badge sits in every admin's sidebar. Reading only the tasks and
-    // briefs behind pending deliverables (not whole tables) keeps it cheap and
-    // stops every unrelated task write from re-running it for every admin —
-    // that fan-out is what made status changes take seconds.
-    const taskCache = new Map<string, any>();
-    const getTask = async (id: string) => {
-      if (!taskCache.has(id)) taskCache.set(id, await ctx.db.get(id as Id<"tasks">));
-      return taskCache.get(id);
-    };
-    const briefCache = new Map<string, any>();
-    const getBrief = async (id: string) => {
-      if (!briefCache.has(id)) briefCache.set(id, await ctx.db.get(id as Id<"briefs">));
-      return briefCache.get(id);
-    };
-    let count = own;
-
-    // ── Team lead count: deliverables pending TL review from their team members ──
-    if (isTeamLead) {
-      const allUserTeams = await ctx.db.query("userTeams").collect();
-      const ledTeamIds = new Set(ledTeams.map((t) => t._id));
-      const teamMemberIds = new Set(
-        allUserTeams.filter((ut) => ledTeamIds.has(ut.teamId)).map((ut) => ut.userId)
-      );
-      for (const d of tlPending) {
-        if (d.teamLeadStatus !== "pending") continue;
-        if (!teamMemberIds.has(d.submittedBy) || d.submittedBy === userId) continue;
-        const task = await getTask(d.taskId);
-        if (task?.status === "done") continue;
-        count++;
-      }
-    }
-
-    // ── Brand manager count: deliverables pending manager review ──
-    // Explicit brandManagers rows only, matching listManagerDeliverables, so
-    // a super admin's badge never counts rows their queue doesn't show.
-    if (isAdmin) {
-      const bms = await ctx.db
-        .query("brandManagers")
-        .withIndex("by_manager", (q) => q.eq("managerId", userId))
-        .collect();
-      const managedBrandIds = new Set<string>(bms.map((bm) => bm.brandId));
-
-      if (managedBrandIds.size > 0) {
-        for (const d of tlApprovedOpen) {
-          if (d.submittedBy === userId) continue;
-          if (d.teamLeadStatus !== "approved") continue;
-          if (d.status === "approved" || d.status === "rejected") continue;
-
-          const task = await getTask(d.taskId);
-          if (!task) continue;
-          if (task.status === "done") continue;
-          const brief = await getBrief(task.briefId);
-          if (!brief?.brandId || !managedBrandIds.has(brief.brandId)) continue;
-
-          count++;
-        }
-      }
-    }
-
-    return count;
+    // A row on two of your tabs counts once.
+    return own + new Set(rows.map((d) => d._id)).size;
   },
 });

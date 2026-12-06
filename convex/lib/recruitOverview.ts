@@ -35,8 +35,56 @@ export async function newest<T extends Applied>(desc: AsyncIterable<T> | Iterabl
 
 /** One thing to count: the position it is under and its dates. It counts if any date is in the range. */
 export type Dated = { at: number | null; when: (number | string | null | undefined)[] };
+
+type Tracked = { fields: Record<string, unknown>; createdAt?: number };
+const field = (r: Tracked, key: string) => String(r.fields[key] ?? "");
+/**
+ * The Overview numbers counted from the trackers: whose rows, and on which dates (none: not counted). The number
+ * (convex/recruitOverview.ts) and the list it opens (TrackerView, ?counted=) both go by this, so they agree.
+ */
+export const COUNTED = {
+  shortlisted: { tracker: "pipeline", label: "Shortlisted", when: (r: Tracked) => [field(r, "firstContact")] },
+  // Stamped by hrOps.save on every step forward from 30 Nov 2026 on.
+  moved: { tracker: "pipeline", label: "Moved to next round", when: (r: Tracked) => field(r, "movedOn").split(" ").filter(Boolean) },
+  interviewsDone: { tracker: "interviews", label: "Interviews done", when: (r: Tracked) => (r.fields.status === "Completed" ? [field(r, "date")] : []) },
+  assignmentsGiven: { tracker: "assignments", label: "Assignments given", when: (r: Tracked) => (r.fields.sentDate ? [field(r, "sentDate")] : []) },
+  assignmentsReceived: { tracker: "assignments", label: "Assignments received", when: (r: Tracked) => (r.fields.receivedDate ? [field(r, "receivedDate")] : []) },
+  // Sent, else the day the offer row was added.
+  offers: { tracker: "offers", label: "Offers", when: (r: Tracked): Dated["when"] => [field(r, "offerSent") || r.createdAt] },
+} as const;
+export type Counted = keyof typeof COUNTED;
 export const tally = (rows: Dated[], range: Range, job: number | undefined) =>
   rows.filter((r) => (job === undefined || r.at === job) && r.when.some((w) => inRange(w, range))).length;
+
+/**
+ * How the things counted are spread over the range, for a tile's sparkline: the range cut into at most 12
+ * equal stretches of whole days, oldest first, each with how many of the dates fall in it. A range with no
+ * start is drawn over the 12 weeks up to its end (`to`, else `today`). Undated things, and dates outside
+ * the stretch drawn, are left out. Each thing counts once, at its latest date drawn, as the tile counts it
+ * once: someone moved on twice in the range is one, in the stretch of their later move.
+ */
+export function spread(rows: Dated[], { from, to }: Range, job: number | undefined, today: string): number[] {
+  const DAY = 86_400_000;
+  const end = dayStart(to || today);
+  if (end === null) return [];
+  const start = dayStart(from) ?? end - 83 * DAY;
+  if (start > end) return [];
+  const days = Math.round((end - start) / DAY) + 1;
+  const size = Math.ceil(days / 12);
+  const out: number[] = Array(Math.ceil(days / size)).fill(0);
+  for (const r of rows) {
+    if (job !== undefined && r.at !== job) continue;
+    let latest: number | null = null;
+    for (const w of r.when) {
+      if (w == null || w === "") continue;
+      const at = dayStart(typeof w === "number" ? ist(w) : w.slice(0, 10));
+      if (at === null || at < start || at > end) continue;
+      latest = Math.max(latest ?? at, at);
+    }
+    if (latest !== null) out[Math.floor(Math.round((latest - start) / DAY) / size)]++;
+  }
+  return out;
+}
 
 /** The days someone moved a step on, with this move added when it is one. Only between two steps of one pipeline. */
 export function withMove(steps: readonly Step[], before: string, after: string, had: unknown, day: string): string | undefined {

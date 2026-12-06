@@ -12,6 +12,8 @@ export {
   SkeletonCards,
   SkeletonTable,
   SkeletonList,
+  SkeletonTiles,
+  SkeletonRows,
 } from "./Skeleton";
 export { CelebrateProvider, useCelebrate } from "./Celebrate";
 export { Modal } from "./Modal";
@@ -26,8 +28,10 @@ export {
   TableHeader,
   TableRow,
 } from "./Table";
-export { TaskDetailModal } from "./TaskDetailModal";
+export { TaskDetailFromLink, TaskDetailModal } from "./TaskDetailModal";
 export { Textarea } from "./Textarea";
+export { TimePicker } from "./TimePicker";
 export { ToastProvider, useToast } from "./Toast";
 export { EmptyState } from "./EmptyState";
 export { Panel, PanelEmpty, StatStrip, StatTile, SectionHeader } from "./StatTile";
+export { Sparkline } from "./MiniChart";

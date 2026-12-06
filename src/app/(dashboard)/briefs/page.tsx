@@ -7,7 +7,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
-import { Badge, Button, ConfirmModal, DatePicker, EmptyState, Input, Modal, PageHeader, SegmentedTabs, StatusBadge, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Textarea, useToast } from "@/components/ui";
+import { Badge, Button, ConfirmModal, DatePicker, EmptyState, Input, Modal, PageHeader, SegmentedTabs, StatusBadge, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Textarea, SkeletonRows, useToast } from "@/components/ui";
 
 // The date filters store YYYY-MM-DD (they always have; the filtering below
 // parses that). DatePicker speaks timestamps. Convert at the boundary rather
@@ -34,6 +34,7 @@ import { taskStatusMeta } from "@/lib/status";
 import { BRIEF_TYPE_LABELS, briefTypeLabel } from "@/lib/briefTypes";
 import { fieldClass } from "@/components/ui/classes";
 import { FilterTray, SearchField, StatChips, Tray } from "@/components/ui/Tray";
+import { MoveAllSuggested, MoveToBrandControls, useMoveToBrand } from "@/components/MoveBriefToBrand";
 
 /** Designing / copywriting only. */
 function showCreativesRequiredField(
@@ -56,6 +57,8 @@ const FIELD_LABEL_CLASS = "block mb-1.5 font-medium text-[13px] text-[var(--text
 // Icon-only buttons inside table rows; the negative margin keeps the row height.
 const ICON_BUTTON_CLASS =
   "inline-flex items-center justify-center h-control w-control -my-1 rounded-control text-[var(--text-muted)] transition-colors";
+// On a folder's table: no divider between a brief's row and the Move line under it (moveRow), so the two read as one.
+const MOVE_ROW_JOIN = "[&_tr:has(+tr[data-move-row])]:border-b-0";
 
 const STORAGE_BRIEF_DRAFT = "tasktracker_briefDraft";
 const STORAGE_BRIEFS_UI = "tasktracker_briefsUi";
@@ -179,6 +182,43 @@ export default function BriefsPage() {
   const [viewMode, setViewMode] = useState<"folders" | "all">("folders");
   const [expandedBrands, setExpandedBrands] = useState<Set<string>>(() => new Set());
   const [expandedBriefs, setExpandedBriefs] = useState<Set<string>>(() => new Set());
+  // Giving the No Brand folder's briefs a brand: asked for only while that folder is open. The server says which
+  // briefs this person may move, into which brands, and the brand each one most likely belongs to.
+  const noBrandOpen = viewMode === "all" || expandedBrands.has("__no_brand__");
+  const brandMoves = useQuery(api.briefs.brandSuggestions, isAdmin && noBrandOpen ? {} : "skip");
+  const movable = useMemo(
+    () => new Map((brandMoves?.briefs ?? []).map((b) => [b.briefId as string, b.suggestion])),
+    [brandMoves]
+  );
+  const mover = useMoveToBrand();
+  // A line of its own under the brief's row, as the Review tab's tasks are: inside the title cell the controls
+  // widened the table past a phone's screen. The divider goes under this line, not between it and its brief
+  // (MOVE_ROW_JOIN), so it cannot be read as the next brief's.
+  function moveRow(brief: { _id: Id<"briefs">; title: string }, colSpan: number) {
+    if (!brandMoves || !movable.has(brief._id)) return null;
+    return (
+      <tr data-move-row className="border-b border-[var(--border-subtle)]">
+        <td colSpan={colSpan} className="px-3 pt-0 pb-2.5">
+          <MoveToBrandControls
+            className="pl-8"
+            briefId={brief._id}
+            title={brief.title}
+            suggestion={movable.get(brief._id) ?? null}
+            brands={brandMoves.brands}
+            mover={mover}
+          />
+        </td>
+      </tr>
+    );
+  }
+  function moveAllBar(folder: { brandId: string; briefs: { _id: Id<"briefs">; title: string }[] }) {
+    if (folder.brandId !== "__no_brand__") return null;
+    const items = folder.briefs.flatMap((b) => {
+      const suggestion = movable.get(b._id);
+      return suggestion ? [{ briefId: b._id, title: b.title, suggestion }] : [];
+    });
+    return <MoveAllSuggested items={items} mover={mover} />;
+  }
   const [briefsTab, setBriefsTab] = useState<"active" | "completed" | "review">("active");
   // Completed briefs are most of the table, so they load only once the tab
   // has been opened (and stay loaded after that).
@@ -353,11 +393,13 @@ export default function BriefsPage() {
 
     for (const [key, folderBriefs] of grouped) {
       if (key === "__no_brand__" || key === "__hr__") continue;
+      // The brief carries its brand's name too: an employee's list of brands is empty.
       const brand = (brands ?? []).find((b: any) => b._id === key);
+      const first = folderBriefs[0] as { brandName?: string | null; brandColor?: string | null };
       folders.push({
         brandId: key,
-        brandName: brand?.name ?? "Unknown Brand",
-        brandColor: (brand as any)?.color ?? "#6b7280",
+        brandName: brand?.name ?? first.brandName ?? "Unknown Brand",
+        brandColor: (brand as any)?.color ?? first.brandColor ?? "#6b7280",
         briefs: folderBriefs,
       });
     }
@@ -411,7 +453,7 @@ export default function BriefsPage() {
       list = list.filter(
         (b) =>
           b.title.toLowerCase().includes(q) ||
-          (brandName.get((b as any).brandId) ?? "").includes(q)
+          (brandName.get((b as any).brandId) ?? (b as { brandName?: string | null }).brandName?.toLowerCase() ?? "").includes(q)
       );
     }
     return list;
@@ -688,7 +730,7 @@ export default function BriefsPage() {
     <div className="p-4 sm:p-6 lg:p-8">
       <PageHeader
         title="Briefs"
-        subtitle={briefsDigest}
+        subtitle={briefs === undefined ? "Pulling up briefs…" : briefsDigest}
         actions={
           isAdmin && (
             <Button variant="primary" onClick={() => openCreateModalForBrand()}>
@@ -706,8 +748,8 @@ export default function BriefsPage() {
         value={briefsTab}
         onChange={setBriefsTab}
         options={[
-          { value: "active", label: "Active", count: activeBriefs.length, dot: BRIEF_STATUS_COLORS.active },
-          { value: "review", label: "Review", count: reviewBriefs.length, dot: BRIEF_STATUS_COLORS.review },
+          { value: "active", label: "Active", count: briefs && activeBriefs.length, dot: BRIEF_STATUS_COLORS.active },
+          { value: "review", label: "Review", count: briefs && reviewBriefs.length, dot: BRIEF_STATUS_COLORS.review },
           { value: "completed", label: "Completed", count: completedList ? completedBriefs.length : undefined, dot: BRIEF_STATUS_COLORS.completed },
         ]}
       />
@@ -754,7 +796,7 @@ export default function BriefsPage() {
         >
           {/* The app's own DatePicker speaks timestamps; the filters store
               YYYY-MM-DD, so convert here and leave the filtering untouched. */}
-          <div className="grid grid-cols-2 gap-2 px-2 pb-2">
+          <div className="grid grid-cols-2 gap-2 px-3 pb-3">
             <div className="flex flex-col gap-1.5">
               <label className="font-medium text-[13px] text-[var(--text-secondary)]">From</label>
               <DatePicker
@@ -790,11 +832,20 @@ export default function BriefsPage() {
           ]}
         />
         <span className="text-[12px] text-[var(--text-muted)] tabular-nums">
-          {completedLoading
+          {briefs === undefined
+            ? "Loading briefs…"
+            : completedLoading
             ? "Loading completed briefs…"
             : `${displayedBriefs.length} brief${displayedBriefs.length !== 1 ? "s" : ""}`}
         </span>
       </div>
+
+      {/* Until the briefs come: rows shaped like the folder list. */}
+      {briefs === undefined && (
+        <div className="rounded-lg border border-[var(--border)] bg-white overflow-hidden">
+          <SkeletonRows rows={7} what="briefs" />
+        </div>
+      )}
 
       {/* Brand Folders View — one bordered container of divided rows rather
           than a stack of Cards with 16px gutters. Each brand was taking ~108px
@@ -868,7 +919,8 @@ export default function BriefsPage() {
                 </div>
                 {/* Folder Body - Briefs Table */}
                 {isExpanded && (
-                  <div className="border-t border-[var(--border-subtle)] overflow-x-auto [&_tbody>tr:last-child]:border-b-0">
+                  <div className={`border-t border-[var(--border-subtle)] overflow-x-auto [&_tbody>tr:last-child]:border-b-0 ${MOVE_ROW_JOIN}`}>
+                    {moveAllBar(folder)}
                     <Table>
                       <TableHeader>
                         <TableHead>S.No</TableHead>
@@ -988,6 +1040,7 @@ export default function BriefsPage() {
                                 </TableCell>
                               )}
                             </TableRow>
+                            {moveRow(brief, isAdmin ? 9 : 8)}
                             {briefsTab === "review" && (
                               <ReviewTaskRows
                                 tasks={(brief as { reviewTasks?: ReviewTask[] }).reviewTasks}
@@ -1054,7 +1107,8 @@ export default function BriefsPage() {
                     {folder.briefs.length} brief{folder.briefs.length !== 1 ? "s" : ""}
                   </span>
                 </div>
-                <div className="overflow-x-auto [&_tbody>tr:last-child]:border-b-0">
+                {moveAllBar(folder)}
+                <div className={`overflow-x-auto [&_tbody>tr:last-child]:border-b-0 ${MOVE_ROW_JOIN}`}>
                   <Table>
                     <TableHeader>
                       <TableHead className="w-8"></TableHead>
@@ -1192,6 +1246,7 @@ export default function BriefsPage() {
                               </TableCell>
                             )}
                           </TableRow>
+                          {moveRow(brief, isAdmin ? 10 : 9)}
                           {isExpanded && (
                             <tr>
                               <td colSpan={isAdmin ? 10 : 9} className="p-0">
@@ -1793,22 +1848,21 @@ function IndividualTaskFields({
                 <label className={FIELD_LABEL_CLASS}>
                   Month
                 </label>
-                <input
-                  type="month"
+                <DatePicker
+                  month
                   value={itCalMonth}
-                  onChange={(e) => setItCalMonth(e.target.value)}
-                  className={FIELD_CLASS}
+                  onChange={setItCalMonth}
+                  className="w-full"
                 />
               </div>
               <div>
                 <label className={FIELD_LABEL_CLASS}>
                   Go-live date
                 </label>
-                <input
-                  type="date"
+                <DatePicker
                   value={itCalGoLiveDate}
-                  onChange={(e) => setItCalGoLiveDate(e.target.value)}
-                  className={FIELD_CLASS}
+                  onChange={setItCalGoLiveDate}
+                  className="w-full"
                 />
               </div>
             </div>

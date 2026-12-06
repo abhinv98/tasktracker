@@ -4,7 +4,7 @@ import type { Doc } from "./_generated/dataModel";
 import { mayRecruitFor, recruitAccess } from "./lib/guards";
 import { livePositions, loadPipelines } from "./lib/pipelines";
 import { scopeOf } from "./lib/recruitScope";
-import { dayStart, tally, type Dated } from "./lib/recruitOverview";
+import { COUNTED, dayStart, spread, tally, type Dated } from "./lib/recruitOverview";
 import { byApplied } from "./recruitment";
 
 // The Overview's numbers for a date range and a position. Each one is counted
@@ -42,20 +42,16 @@ export const stats = query({
     const applicants = start === null ? (await ctx.db.query("recruitCandidates").collect()).filter(mine) : null;
     const created = applicants ?? (await byApplied(ctx, from).collect()).filter(mine);
     // A stage change in the range leaves the applicant's last one (stageUpdatedAt) in it or later, so with
-    // a start date only those applicants' logs are read. With none, the log is not read: see the top.
+    // a start date only those applicants' moves are counted. With none, the log is not read: see the top.
     const since = from ? Date.parse(`${from}T00:00:00+05:30`) : 0;
     const changed = from
       ? (applicants ?? (await ctx.db.query("recruitCandidates").withIndex("by_stage_updated", (q) => q.gte("stageUpdatedAt", since)).collect()).filter(mine)).filter(
           (c) => c.stageUpdatedAt != null && c.stageUpdatedAt >= since
         )
       : [];
-    const log = from
-      ? (
-          await Promise.all(
-            changed.map((c) => ctx.db.query("recruitActivity").withIndex("by_candidate", (q) => q.eq("candidateId", c._id).gte("createdAt", since)).collect())
-          )
-        ).flat()
-      : [];
+    // Their history from the start day on, in one read of everyone's (by_created) rather than one read per applicant;
+    // whoever is not one of them is passed over below. Either way it is each of their moves from that day on.
+    const log = from && changed.length ? await ctx.db.query("recruitActivity").withIndex("by_created", (q) => q.gte("createdAt", since)).collect() : [];
     const byId = new Map(changed.map((c) => [String(c._id), c]));
     const rejections = new Map<string, Dated>();
     for (const a of log) {
@@ -83,40 +79,42 @@ export const stats = query({
       const c = people.get(text(fields, "candidateId"));
       return c ? book.jobOf(c) : null;
     };
-    const interviews = of("interviews");
+    /** One of the numbers counted from the trackers, by the rule the list it opens filters by. */
+    const tracked = (key: keyof typeof COUNTED) =>
+      of(COUNTED[key].tracker).map((r) => ({ at: r.tracker === "pipeline" ? book.jobOf(r) : atCandidate(r.fields), when: COUNTED[key].when(r) }));
+
+    // Everything counted over the range, each with its dates: counted for the tiles' numbers, and spread over
+    // the range for their sparklines.
+    const dated = {
+      newPositions: live.map((j) => ({ at: j.sourceId, when: [j.createdAt] })),
+      newApplicants: created.map((c) => ({ at: roleOf(c), when: [c.createdAt] })),
+      shortlisted: tracked("shortlisted"),
+      rejected,
+      assignmentsGiven: tracked("assignmentsGiven"),
+      assignmentsReceived: tracked("assignmentsReceived"),
+      offers: tracked("offers"),
+      interviewsDone: tracked("interviewsDone"),
+      moved: tracked("moved"),
+    } satisfies Record<string, Dated[]>;
+    type Counted = keyof typeof dated;
+    const each = <T,>(make: (rows: Dated[]) => T) => Object.fromEntries(Object.entries(dated).map(([key, rows]) => [key, make(rows)])) as Record<Counted, T>;
 
     return {
-      newPositions: tally(live.map((j) => ({ at: j.sourceId, when: [j.createdAt] })), range, job),
-      newApplicants: tally(created.map((c) => ({ at: roleOf(c), when: [c.createdAt] })), range, job),
-      shortlisted: tally(of("pipeline").map((r) => ({ at: book.jobOf(r), when: [text(r.fields, "firstContact")] })), range, job),
-      rejected: tally(rejected, range, job),
-      assignmentsGiven: tally(
-        of("assignments").filter((r) => r.fields.sentDate).map((r) => ({ at: atCandidate(r.fields), when: [text(r.fields, "sentDate")] })),
-        range,
-        job
-      ),
-      assignmentsReceived: tally(
-        of("assignments").filter((r) => r.fields.receivedDate).map((r) => ({ at: atCandidate(r.fields), when: [text(r.fields, "receivedDate")] })),
-        range,
-        job
-      ),
-      offers: tally(of("offers").map((r) => ({ at: atCandidate(r.fields), when: [text(r.fields, "offerSent") || r.createdAt] })), range, job),
-      interviewsDone: tally(
-        interviews.filter((r) => r.fields.status === "Completed").map((r) => ({ at: atCandidate(r.fields), when: [text(r.fields, "date")] })),
-        range,
-        job
-      ),
+      ...each((rows) => tally(rows, range, job)),
+      // Under "Interviews done": done ones only, as the tile counts.
       interviewsToday: tally(
-        interviews.filter((r) => ["Planned", "Completed"].includes(text(r.fields, "status"))).map((r) => ({ at: atCandidate(r.fields), when: [text(r.fields, "date")] })),
+        dated.interviewsDone,
         { from: today, to: today },
         job
       ),
+      // Every round not closed, as the Hiring rounds panel and the Candidates rail count them (On Hold, To Confirm too).
       roundsOpen: tally(
-        of("rounds").filter((r) => r.fields.hiringStatus === "Open").map((r) => ({ at: Number(r.fields.job) || null, when: [null] })),
+        of("rounds").filter((r) => !text(r.fields, "hiringStatus").startsWith("Closed")).map((r) => ({ at: Number(r.fields.job) || null, when: [null] })),
         { from: "", to: "" },
         job
       ),
-      moved: tally(of("pipeline").map((r) => ({ at: book.jobOf(r), when: text(r.fields, "movedOn").split(" ").filter(Boolean) })), range, job),
+      /** Each of the range's counts spread over it, oldest first (lib/recruitOverview spread). */
+      series: each((rows) => spread(rows, range, job, today)),
     };
   },
 });

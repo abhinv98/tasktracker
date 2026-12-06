@@ -4,7 +4,8 @@ import { useState, useRef } from "react";
 import { useMutation, useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
-import { Badge, Button, ConfirmModal, EmptyState, useToast } from "@/components/ui";
+import { Badge, Button, ConfirmModal, DatePicker, EmptyState, SkeletonList, TimePicker, useToast } from "@/components/ui";
+import { useOpenParam } from "@/lib/useOpenParam";
 import {
   Plus,
   FileText,
@@ -32,12 +33,19 @@ interface MomTabProps {
   isBrandManager: boolean;
 }
 
+// A meeting's day is India's: saved as India midnight and read back in India time, as the server reads it
+// (istDate in convex/managerWorklog.ts). A UTC read (toISOString) gave the day before, so each save moved it back.
+const IST = "Asia/Kolkata";
+const indiaDay = (ts: number) => new Date(ts).toLocaleDateString("en-CA", { timeZone: IST });
+const indiaMidnight = (day: string) => Date.parse(`${day}T00:00:00+05:30`);
+
 function formatDate(ts: number): string {
   return new Date(ts).toLocaleDateString("en-US", {
     weekday: "short",
     month: "short",
     day: "numeric",
     year: "numeric",
+    timeZone: IST,
   });
 }
 
@@ -53,10 +61,7 @@ export default function MomTab({ brandId, isAdmin, isBrandManager }: MomTabProps
 
   const [showAdd, setShowAdd] = useState(false);
   const [title, setTitle] = useState("");
-  const [meetingDate, setMeetingDate] = useState(() => {
-    const d = new Date();
-    return d.toISOString().split("T")[0];
-  });
+  const [meetingDate, setMeetingDate] = useState(() => indiaDay(Date.now()));
   const [content, setContent] = useState("");
   const [startTime, setStartTime] = useState("");
   const [endTime, setEndTime] = useState("");
@@ -76,6 +81,8 @@ export default function MomTab({ brandId, isAdmin, isBrandManager }: MomTabProps
   const [editStartTime, setEditStartTime] = useState("");
   const [editEndTime, setEditEndTime] = useState("");
   const [saving, setSaving] = useState(false);
+  // ?tab=mom&open=<minutes id>: those minutes, opened and marked.
+  useOpenParam(moms !== undefined, (id) => setExpandedId(id));
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
@@ -106,7 +113,7 @@ export default function MomTab({ brandId, isAdmin, isBrandManager }: MomTabProps
       await createMom({
         brandId,
         title: title.trim(),
-        meetingDate: new Date(meetingDate + "T00:00:00").getTime(),
+        meetingDate: indiaMidnight(meetingDate),
         startTime: startTime || undefined,
         endTime: endTime || undefined,
         content: content.trim(),
@@ -135,7 +142,7 @@ export default function MomTab({ brandId, isAdmin, isBrandManager }: MomTabProps
     setEditTitle(mom.title);
     setEditContent(mom.content);
     setEditAttendees((mom.attendees ?? []).join(", "));
-    setEditDate(new Date(mom.meetingDate).toISOString().split("T")[0]);
+    setEditDate(indiaDay(mom.meetingDate));
     setEditStartTime(mom.startTime ?? "");
     setEditEndTime(mom.endTime ?? "");
   }
@@ -154,7 +161,7 @@ export default function MomTab({ brandId, isAdmin, isBrandManager }: MomTabProps
         title: editTitle.trim() || undefined,
         content: editContent.trim() || undefined,
         attendees: attendees.length > 0 ? attendees : undefined,
-        meetingDate: editDate ? new Date(editDate + "T00:00:00").getTime() : undefined,
+        meetingDate: editDate ? indiaMidnight(editDate) : undefined,
         startTime: editStartTime || undefined,
         endTime: editEndTime || undefined,
       });
@@ -167,7 +174,7 @@ export default function MomTab({ brandId, isAdmin, isBrandManager }: MomTabProps
   }
 
   if (moms === undefined) {
-    return <p className="text-[13px] text-[var(--text-secondary)] py-8">Loading...</p>;
+    return <SkeletonList rows={3} what="meeting minutes" />;
   }
 
   return (
@@ -203,32 +210,29 @@ export default function MomTab({ brandId, isAdmin, isBrandManager }: MomTabProps
             </div>
             <div>
               <label className={LABEL}>Meeting Date</label>
-              <input
-                type="date"
+              <DatePicker
                 value={meetingDate}
-                onChange={(e) => setMeetingDate(e.target.value)}
+                onChange={setMeetingDate}
                 required
-                className={FIELD}
+                className="w-full"
               />
             </div>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-4">
             <div>
               <label className={LABEL}>Start Time</label>
-              <input
-                type="time"
+              <TimePicker
                 value={startTime}
-                onChange={(e) => setStartTime(e.target.value)}
-                className={FIELD}
+                onChange={setStartTime}
+                className="w-full"
               />
             </div>
             <div>
               <label className={LABEL}>End Time</label>
-              <input
-                type="time"
+              <TimePicker
                 value={endTime}
-                onChange={(e) => setEndTime(e.target.value)}
-                className={FIELD}
+                onChange={setEndTime}
+                className="w-full"
               />
             </div>
           </div>
@@ -310,7 +314,7 @@ export default function MomTab({ brandId, isAdmin, isBrandManager }: MomTabProps
           const isEditing = editingId === mom._id;
 
           return (
-            <div key={mom._id} className="rounded-lg border border-[var(--border)] bg-white overflow-hidden">
+            <div key={mom._id} data-open-id={mom._id} className="rounded-lg border border-[var(--border)] bg-white overflow-hidden">
               <button
                 onClick={() => setExpandedId(isExpanded ? null : mom._id)}
                 aria-expanded={isExpanded}
@@ -362,29 +366,26 @@ export default function MomTab({ brandId, isAdmin, isBrandManager }: MomTabProps
                         onChange={(e) => setEditTitle(e.target.value)}
                         className={FIELD}
                       />
-                      <input
-                        type="date"
+                      <DatePicker
                         value={editDate}
-                        onChange={(e) => setEditDate(e.target.value)}
-                        className={FIELD}
+                        onChange={setEditDate}
+                        className="w-full"
                       />
                       <div className="grid grid-cols-2 gap-3">
                         <div>
                           <label className={LABEL}>Start Time</label>
-                          <input
-                            type="time"
+                          <TimePicker
                             value={editStartTime}
-                            onChange={(e) => setEditStartTime(e.target.value)}
-                            className={FIELD}
+                            onChange={setEditStartTime}
+                            className="w-full"
                           />
                         </div>
                         <div>
                           <label className={LABEL}>End Time</label>
-                          <input
-                            type="time"
+                          <TimePicker
                             value={editEndTime}
-                            onChange={(e) => setEditEndTime(e.target.value)}
-                            className={FIELD}
+                            onChange={setEditEndTime}
+                            className="w-full"
                           />
                         </div>
                       </div>

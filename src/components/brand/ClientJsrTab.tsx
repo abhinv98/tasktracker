@@ -595,12 +595,12 @@ export default function ClientJsrTab({ brandId, brand, canManageLinks }: ClientJ
               {hiddenBlocks.length > 0 ? `Add Block (${hiddenBlocks.length})` : "All Shown"}
             </Button>
             {showAddBlock && hiddenBlocks.length > 0 && (
-              <div className="absolute top-full right-0 mt-1 w-48 bg-white border border-[var(--border)] rounded-lg shadow-lg z-20 py-1">
+              <div className="absolute top-full right-0 mt-1 w-48 flex flex-col gap-0.5 bg-white border border-[var(--border)] rounded-xl shadow-lg z-20 p-1">
                 {hiddenBlocks.map((b) => (
                   <button
                     key={b.id}
                     onClick={() => addBlock(b.id)}
-                    className="w-full text-left px-3 py-2 text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+                    className="w-full text-left rounded-lg px-2 py-1.5 text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
                   >
                     {b.label}
                   </button>
@@ -631,9 +631,9 @@ export default function ClientJsrTab({ brandId, brand, canManageLinks }: ClientJ
       {/* Chat Sidebar */}
       {chatSidebarOpen && (
         <>
-          <div className="fixed inset-0 bg-black/20 z-40" onClick={() => setChatSidebarOpen(false)} />
-          <div className="fixed top-0 right-0 h-full w-[500px] max-w-[90vw] bg-white border-l border-[var(--border)] shadow-2xl z-50 flex flex-col">
-            <div className="flex items-center justify-between h-12 px-4 border-b border-[var(--border)]">
+          <div className="fixed inset-0 bg-black/40 z-40" onClick={() => setChatSidebarOpen(false)} />
+          <div className="fixed top-0 right-0 h-full w-full sm:w-[500px] bg-white border-l border-[var(--border)] shadow-2xl z-50 flex flex-col animate-slidePanelIn">
+            <div className="flex items-center justify-between h-14 px-5 border-b border-[var(--border)] shrink-0">
               <h3 className="font-semibold text-[15px] text-[var(--text-primary)]">Client Chat</h3>
               <button onClick={() => setChatSidebarOpen(false)} className={ICON_BTN} aria-label="Close chat">
                 <X className="h-4 w-4" />

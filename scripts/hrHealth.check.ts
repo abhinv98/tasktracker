@@ -40,6 +40,22 @@ assert.equal(h(row("rounds", { hiringStatus: "Closed - Filled" })), "Closed");
 assert.equal(h(cand), "On Track");
 assert.equal(h(book.pipeline[1]), "Verify first");
 assert.equal(h(row("pipeline", { verification: "Verified", status: "Rejected" })), "Closed");
+// With no next date of its own, an interview still to come or an assignment out and not yet due is the next step.
+{
+  const live = { verification: "Verified", status: "Active", lastUpdate: today };
+  const [soon, past, out, late, none] = ["S", "P", "O", "L", "N"].map((id) => row("pipeline", live, id));
+  const own = toBook([
+    soon, past, out, late, none,
+    row("interviews", { candidateId: "S", status: "Planned", date: today }),
+    row("interviews", { candidateId: "P", status: "Planned", date: "2026-11-20" }),
+    row("interviews", { candidateId: "N", status: "Cancelled", date: "2026-11-25" }),
+    row("assignments", { candidateId: "O", sentDate: "2026-11-20", submissionDue: "2026-11-23" }),
+    row("assignments", { candidateId: "L", sentDate: "2026-11-10", submissionDue: "2026-11-15" }),
+  ]);
+  const at = (r: Row) => health(r, own, today);
+  assert.deepEqual([soon, past, out, late, none].map(at), ["On Track", "Needs next date", "On Track", "Needs next date", "Needs next date"]);
+  assert.equal(radar(own, today).find((x) => x.key === "pipeline")!.attention, 3);
+}
 
 // Interviews, assignments, offers, onboarding.
 assert.equal(h(book.interviews[0]), "Feedback overdue");

@@ -3,8 +3,9 @@ import type { Id } from "../_generated/dataModel";
 
 /**
  * Recursively delete a task and EVERY artefact attached to it: child tasks
- * (via parentTaskId), deliverables, attachments, time entries, daily
- * summaries, comments, and read receipts, and unlinks client requests. Used
+ * (via parentTaskId), deliverables, handoffs in and out, client remarks,
+ * attachments, time entries, daily summaries, comments, the oversight tag,
+ * and read receipts, and unlinks client requests. Used
  * by deleteTask, deleteSheet, and any flow that needs to ensure no orphan
  * rows remain.
  *
@@ -57,6 +58,26 @@ export async function cascadeDeleteTask(
       .withIndex("by_source_task", (q) => q.eq("sourceTaskId", id))
       .collect();
     for (const h of taskHandoffs) await ctx.db.delete(h._id);
+    // Handoffs into this task: left behind, they read as "already handed off" and block a new handoff to that team.
+    const intoHandoffs = await ctx.db
+      .query("deliverableHandoffs")
+      .withIndex("by_target_task", (q) => q.eq("targetTaskId", id))
+      .collect();
+    for (const h of intoHandoffs) await ctx.db.delete(h._id);
+
+    // Client comments on the task itself (deliverable-level ones go above)
+    const taskRemarks = await ctx.db
+      .query("jsrRemarks")
+      .withIndex("by_task", (q) => q.eq("taskId", id))
+      .collect();
+    for (const r of taskRemarks) await ctx.db.delete(r._id);
+
+    // Oversight tag, or the daily digest counts a task that is gone
+    const oversight = await ctx.db
+      .query("taskOversight")
+      .withIndex("by_task", (q) => q.eq("taskId", id))
+      .collect();
+    for (const o of oversight) await ctx.db.delete(o._id);
 
     // Attachments on this task
     const atts = await ctx.db

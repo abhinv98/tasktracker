@@ -16,6 +16,8 @@ export type Row = {
   pipeline?: string;
   /** Candidates: whose they are. "" is not decided. */
   team?: string;
+  /** When the row was added (ms). */
+  createdAt?: number;
 };
 export type Book = Record<TrackerKey, Row[]>;
 
@@ -46,6 +48,16 @@ const SETUP = ["itAccess", "emailSetup", "induction", "buddy"];
 export const docsVerified = (row: Row) =>
   DOCS.filter((key) => ["Verified", "N/A"].includes(text(row, key))).length / DOCS.length;
 
+/** A candidate's next step already has a date of its own: an interview still to come, or an assignment out
+ *  and not yet due. An interview booked by the candidate, or added under Interviews, leaves their next date empty. */
+function booked(candidate: Row, book: Book, today: string): boolean {
+  const theirs = (rows: Row[]) => rows.filter((r) => text(r, "candidateId") === candidate._id);
+  return (
+    theirs(book.interviews).some((r) => text(r, "status") === "Planned" && text(r, "date") >= today) ||
+    theirs(book.assignments).some((r) => text(r, "sentDate") && !text(r, "receivedDate") && text(r, "submissionDue") >= today)
+  );
+}
+
 /** The alert for one row. "" for the daily log, which has none. */
 export function health(row: Row, book: Book, today: string): string {
   const t = (key: string) => text(row, key);
@@ -63,7 +75,7 @@ export function health(row: Row, book: Book, today: string): string {
       if (["Joined", "Rejected", "Withdrawn", "Archived"].includes(t("status"))) return "Closed";
       if (past(t("nextDue"), today)) return "Overdue";
       if (olderThan(t("lastUpdate"), today, 5)) return "Stale";
-      return t("nextDue") ? "On Track" : "Needs next date";
+      return t("nextDue") || booked(row, book, today) ? "On Track" : "Needs next date";
     case "interviews":
       if (t("status") === "Completed") {
         if (t("feedbackReceived")) return "Received";
@@ -202,6 +214,9 @@ export function vacancies(round: Row, book: Book, today: string): number {
   return typeof value === "number" ? value : 0;
 }
 
+/** HR tasks not done yet: counted under "Everything HR runs" and listed in the Overview's Tasks, the same ones. */
+export const openHrTasks = (book: Book) => book.projects.filter((r) => text(r, "stage") !== "Implemented");
+
 /** The founders' dashboard: one line per workstream, open against needs attention. */
 export function radar(book: Book, today: string) {
   const labels = (key: TrackerKey) => book[key].map((row) => health(row, book, today));
@@ -270,7 +285,7 @@ export function radar(book: Book, today: string) {
     {
       key: "projects" as TrackerKey,
       label: "HR tasks",
-      open: count("projects", (r) => text(r, "stage") !== "Implemented"),
+      open: openHrTasks(book).length,
       attention: attention("projects"),
       check: "Draft, feedback, founder approval, implementation",
     },

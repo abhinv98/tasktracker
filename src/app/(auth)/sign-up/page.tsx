@@ -6,16 +6,34 @@ import { useState, Suspense } from "react";
 import { useQuery } from "convex/react";
 import { Eye, EyeOff, Loader2 } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
-import { Button, Input } from "@/components/ui";
+import { Button, Input, Skeleton } from "@/components/ui";
 import { plainMessage } from "@/components/ui/Toast";
 
-function Brand() {
+// The card and its head, as on sign-in: border only, the logo only where the left-hand panel (which carries
+// it) is not shown, then a 22px heading and the line under it.
+const card = "rounded-xl border border-[var(--border)] bg-white p-8";
+
+function Head({ note }: { note?: React.ReactNode }) {
   return (
-    <div className="flex items-center gap-2.5 mb-6">
-      <div className="w-8 h-8 rounded-lg bg-[var(--accent-admin)] flex items-center justify-center">
-        <span className="text-white font-bold text-[13px]">O</span>
-      </div>
-      <span className="font-semibold text-[15px] text-[var(--text-primary)]">The Ecultify</span>
+    <>
+      {/* eslint-disable-next-line @next/next/no-img-element -- the same plain logo as sign-in */}
+      <img src="/ecultify.png" alt="Ecultify" className="mb-6 h-8 w-auto lg:hidden" />
+      <h2 className="text-[22px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
+        Create your account
+      </h2>
+      {note && <p className="mb-6 mt-1 text-[14px] text-[var(--text-secondary)]">{note}</p>}
+    </>
+  );
+}
+
+/** While the invite is checked: the head, then quiet bars where the line and the first field will be. */
+function Waiting() {
+  return (
+    <div className={card}>
+      <Head />
+      <span role="status" className="sr-only">Loading</span>
+      <Skeleton className="mb-6 mt-2 h-[14px] w-[60%]" />
+      <Skeleton className="h-control w-full rounded-control" />
     </div>
   );
 }
@@ -79,18 +97,13 @@ function SignUpForm() {
   // Accounts are by invite only (convex/auth.ts refuses the rest), so
   // without a working invite there is no form to fill in.
   if (inviteToken && invite === undefined) {
-    return (
-      <div className="bg-white rounded-xl border border-[var(--border)] shadow-sm p-8">
-        <Brand />
-        <p className="text-[15px] text-[var(--text-secondary)]">Loading...</p>
-      </div>
-    );
+    return <Waiting />;
   }
   if (!inviteToken || invite === null) {
     return (
-      <div className="bg-white rounded-xl border border-[var(--border)] shadow-sm p-8">
-        <Brand />
-        <p className="text-[15px] text-[var(--text-primary)] mb-2">
+      <div className={card}>
+        <Head />
+        <p className="mt-1 text-[14px] text-[var(--text-primary)] mb-2">
           {inviteToken ? "This invite link has been used or is no longer valid." : "Accounts are by invite only."}
         </p>
         <p className="text-[13px] text-[var(--text-secondary)] mb-6">Ask an admin to send you an invite link.</p>
@@ -105,8 +118,8 @@ function SignUpForm() {
   }
 
   return (
-    <div className="bg-white rounded-xl border border-[var(--border)] shadow-sm p-8">
-      <Brand />
+    <div className={card}>
+      <Head note={invite ? "Complete your account setup" : "Create your account"} />
 
       {invite && (
         <div className="mb-4 rounded-lg bg-[var(--accent-admin)]/8 border border-[var(--accent-admin)]/20 px-4 py-3">
@@ -117,11 +130,7 @@ function SignUpForm() {
         </div>
       )}
 
-      <p className="text-[15px] text-[var(--text-secondary)] mb-6">
-        {invite ? "Complete your account setup" : "Create your account"}
-      </p>
-
-      <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+      <form method="post" onSubmit={handleSubmit} className="flex flex-col gap-4">
         <Input
           label="Name"
           name="name"
@@ -164,10 +173,12 @@ function SignUpForm() {
             <button
               type="button"
               onClick={() => setShowPassword(!showPassword)}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors p-1.5 rounded flex items-center justify-center"
+              // A 24px square 4px inside the 32px field, so its corners are the field's 10px less 4px.
+              className="absolute right-[4px] top-1/2 -translate-y-1/2 inline-flex h-[24px] w-[24px] items-center justify-center rounded-sm text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
               title={showPassword ? "Hide password" : "Show password"}
+              aria-label={showPassword ? "Hide password" : "Show password"}
             >
-              {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
+              {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
             </button>
           </div>
         </div>
@@ -208,12 +219,7 @@ function SignUpForm() {
 
 export default function SignUpPage() {
   return (
-    <Suspense fallback={
-      <div className="bg-white rounded-xl border border-[var(--border)] shadow-sm p-8">
-        <Brand />
-        <p className="text-[15px] text-[var(--text-secondary)]">Loading...</p>
-      </div>
-    }>
+    <Suspense fallback={<Waiting />}>
       <SignUpForm />
     </Suspense>
   );

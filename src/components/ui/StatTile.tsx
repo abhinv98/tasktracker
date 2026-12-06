@@ -31,18 +31,22 @@ export function StatTile({
   hint,
   bad = false,
   href,
+  chart,
 }: {
   label: string;
-  value: number | string;
+  /** Not here yet (undefined): a placeholder the size of the figure, so the strip does not jump when it lands. */
+  value: number | string | undefined;
   hint?: string;
   bad?: boolean;
   href?: string;
+  /** A sparkline of what is behind the number (MiniChart.tsx), run along the tile's foot from edge to edge. */
+  chart?: React.ReactNode;
 }) {
-  const body = (
+  const text = (
     <>
       <span className="text-[12px] text-[var(--text-secondary)]">{label}</span>
       <span className="text-[24px] font-semibold leading-none tabular-nums text-[var(--text-primary)]">
-        {value}
+        {value === undefined ? <span aria-hidden className="block h-6 w-10 animate-shimmer rounded bg-[var(--bg-hover)]" /> : value}
       </span>
       {hint && (
         <span className={`text-[12px] ${bad ? "font-medium text-[var(--danger)]" : "text-[var(--text-muted)]"}`}>
@@ -50,6 +54,15 @@ export function StatTile({
         </span>
       )}
     </>
+  );
+  const body = chart ? (
+    <>
+      {text}
+      {/* Out to the tile's edges and down to its foot, past the padding. */}
+      <span className="-mx-4 -mb-3.5 mt-1 block">{chart}</span>
+    </>
+  ) : (
+    text
   );
   return href ? (
     <Link

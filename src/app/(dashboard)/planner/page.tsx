@@ -1,12 +1,13 @@
 "use client";
 
+import { isPanelEscape } from "@/components/ui/Modal";
 import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { useQuery, useMutation } from "convex/react";
 import { useUpdateTaskStatus } from "@/lib/useUpdateTaskStatus";
 import { useRouter } from "next/navigation";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
-import { Badge, Button, SegmentedTabs, useToast, useConfirm } from "@/components/ui";
+import { Badge, Button, DatePicker, Modal, SegmentedTabs, useToast, useConfirm } from "@/components/ui";
 import { taskStatusMeta } from "@/lib/status";
 import {
   ChevronLeft,
@@ -18,7 +19,6 @@ import {
   User,
   Copy,
   StickyNote,
-  X,
   Check,
   Trash2,
   ArrowUp,
@@ -288,7 +288,7 @@ export default function PlannerPage() {
       if (e.key === "w" || e.key === "W") { setViewMode("week"); }
       if (e.key === "d" || e.key === "D") { setViewMode("day"); }
       if (e.key === "n" || e.key === "N") { openQuickAdd(findNextFreeSlot()); }
-      if (e.key === "Escape") {
+      if (isPanelEscape(e)) {
         setShowQuickAdd(false);
         setShowBlockDetail(null);
         setShowCopyDay(false);
@@ -737,7 +737,7 @@ export default function PlannerPage() {
             <button onClick={() => setShowShortcuts(!showShortcuts)} className={`${ICON_BUTTON} relative`} title="Keyboard shortcuts" aria-label="Keyboard shortcuts" aria-expanded={showShortcuts}>
               <HelpCircle className="h-4 w-4" />
               {showShortcuts && (
-                <div className="absolute right-0 top-full mt-1 w-52 bg-white border border-[var(--border)] rounded-lg shadow-lg z-30 p-3 text-left font-normal">
+                <div className="absolute right-0 top-full mt-1 w-52 bg-white border border-[var(--border)] rounded-xl shadow-lg z-30 p-3 text-left font-normal">
                   <p className="text-[12px] font-medium text-[var(--text-primary)] mb-2">Shortcuts</p>
                   {[["←/→", "Prev/Next day"], ["T", "Today"], ["N", "New block"], ["D/W", "Day/Week view"], ["Esc", "Close panels"]].map(([k, v]) => (
                     <div key={k} className="flex justify-between text-[12px] py-0.5">
@@ -883,7 +883,7 @@ export default function PlannerPage() {
 
                     {/* Block detail popover */}
                     {showBlockDetail === block._id && (
-                      <div className="absolute top-full left-0 mt-1 w-64 bg-white border border-[var(--border)] rounded-lg shadow-lg p-3" style={{ zIndex: 30 }} onClick={(e) => e.stopPropagation()}>
+                      <div className="absolute top-full left-0 mt-1 w-64 bg-white border border-[var(--border)] rounded-xl shadow-lg p-3" style={{ zIndex: 30 }} onClick={(e) => e.stopPropagation()}>
                         <p className="text-[13px] font-semibold text-[var(--text-primary)] mb-1">{block.title}</p>
                         {block.briefTitle && <p className="text-[12px] text-[var(--text-muted)] mb-1">Brief: {block.briefTitle}</p>}
                         <p className="text-[12px] text-[var(--text-secondary)] tabular-nums mb-2">{formatMin(block.startTime)} - {formatMin(block.endTime)}</p>
@@ -980,12 +980,19 @@ export default function PlannerPage() {
 
       {/* Quick Add Popover (Overlay) */}
       {showQuickAdd && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/20" onClick={() => setShowQuickAdd(false)}>
-          <div className="bg-white rounded-xl border border-[var(--border)] shadow-xl w-[380px] p-4" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between mb-3">
-              <h3 className="font-semibold text-[15px] text-[var(--text-primary)]">Schedule Block</h3>
-              <button onClick={() => setShowQuickAdd(false)} className={`${ICON_BUTTON} -mr-1.5`} aria-label="Close"><X className="h-4 w-4" /></button>
-            </div>
+        <Modal
+          open
+          onClose={() => setShowQuickAdd(false)}
+          title="Schedule Block"
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => setShowQuickAdd(false)}>Cancel</Button>
+              <Button variant="primary" onClick={handleCreateBlock} disabled={quickAddTab === "brief_task" ? !quickAddTaskId : !quickAddTitle.trim()}>
+                Add to Schedule
+              </Button>
+            </>
+          }
+        >
             {/* Tabs */}
             <SegmentedTabs
               className="w-full mb-3 [&>button]:flex-1 [&>button]:justify-center"
@@ -1073,34 +1080,30 @@ export default function PlannerPage() {
                 </select>
               </div>
             </div>
-
-            <Button variant="primary" onClick={handleCreateBlock} disabled={quickAddTab === "brief_task" ? !quickAddTaskId : !quickAddTitle.trim()} className="mt-4 w-full">
-              Add to Schedule
-            </Button>
-          </div>
-        </div>
+        </Modal>
       )}
 
       {/* Copy Day Modal */}
       {showCopyDay && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/20" onClick={() => setShowCopyDay(false)}>
-          <div className="bg-white rounded-xl border border-[var(--border)] shadow-xl w-[320px] p-4" onClick={(e) => e.stopPropagation()}>
-            <h3 className="font-semibold text-[15px] text-[var(--text-primary)] mb-3">Copy from another day</h3>
-            <p className="text-[12px] text-[var(--text-secondary)] mb-2">Clone schedule blocks to <strong className="font-medium text-[var(--text-primary)]">{formatDateHeader(selectedDate)}</strong></p>
-            <input type="date" value={copySource} onChange={(e) => setCopySource(e.target.value)} className={`${FIELD} mb-4`} />
-            <div className="flex gap-2">
-              <Button variant="ghost" onClick={() => setShowCopyDay(false)} className="flex-1">Cancel</Button>
-              <Button variant="primary" onClick={handleCopyDay} disabled={!copySource} className="flex-1">Copy</Button>
-            </div>
-          </div>
-        </div>
+        <Modal
+          open
+          onClose={() => setShowCopyDay(false)}
+          title="Copy from another day"
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => setShowCopyDay(false)}>Cancel</Button>
+              <Button variant="primary" onClick={handleCopyDay} disabled={!copySource}>Copy</Button>
+            </>
+          }
+        >
+          <p className="text-[12px] text-[var(--text-secondary)] mb-2">Clone schedule blocks to <strong className="font-medium text-[var(--text-primary)]">{formatDateHeader(selectedDate)}</strong></p>
+          <DatePicker value={copySource} onChange={setCopySource} className="w-full" />
+        </Modal>
       )}
 
       {/* Priority Adjustment Modal */}
       {showPriority && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/20" onClick={() => { setShowPriority(null); setPriorityReason(""); }}>
-          <div className="bg-white rounded-xl border border-[var(--border)] shadow-xl w-[320px] p-4" onClick={(e) => e.stopPropagation()}>
-            <h3 className="font-semibold text-[15px] text-[var(--text-primary)] mb-3">Adjust Priority</h3>
+        <Modal open onClose={() => { setShowPriority(null); setPriorityReason(""); }} title="Adjust Priority">
             <p className="text-[12px] text-[var(--text-secondary)] mb-3">
               {(userTasks ?? []).find((t) => t._id === showPriority)?.title ?? "Task"}
             </p>
@@ -1119,19 +1122,27 @@ export default function PlannerPage() {
               placeholder="Reason (optional)"
               className={FIELD}
             />
-          </div>
-        </div>
+        </Modal>
       )}
 
       {/* Conflict Modal */}
       {conflictModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30" onClick={() => setConflictModal(null)}>
-          <div className="bg-white rounded-xl border border-[var(--border)] shadow-xl w-[420px] p-5" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center gap-2 mb-3">
-              <AlertTriangle className="h-4 w-4 text-[var(--warning)]" aria-hidden />
-              <h3 className="font-semibold text-[15px] text-[var(--text-primary)]">Schedule Conflict</h3>
-            </div>
-
+        <Modal
+          open
+          onClose={() => setConflictModal(null)}
+          title="Schedule Conflict"
+          icon={AlertTriangle}
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => setConflictModal(null)}>
+                Cancel
+              </Button>
+              <Button variant="primary" onClick={handleForceCreate}>
+                Add Anyway
+              </Button>
+            </>
+          }
+        >
             {/* Stays warning-tinted: the person has to decide what to do here. */}
             <div className="bg-[var(--warning-dim)] rounded-md px-3 py-2 mb-4">
               <p className="text-[12px] text-[var(--text-primary)] mb-1">
@@ -1151,7 +1162,7 @@ export default function PlannerPage() {
               ))}
             </div>
 
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-2 empty:hidden">
               {/* Message buttons for each unique conflict creator */}
               {(() => {
                 const creators = conflictModal.conflicts
@@ -1185,17 +1196,8 @@ export default function PlannerPage() {
                   Message Employee
                 </Button>
               )}
-
-              <Button variant="primary" onClick={handleForceCreate}>
-                Add Anyway
-              </Button>
-
-              <Button variant="ghost" onClick={() => setConflictModal(null)}>
-                Cancel
-              </Button>
             </div>
-          </div>
-        </div>
+        </Modal>
       )}
     </div>
   );

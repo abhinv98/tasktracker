@@ -1,14 +1,26 @@
 import { getAuthUserId } from "./lib/internalAuth";
 import { mutation, query } from "./_generated/server";
 import { v } from "convex/values";
-import type { MutationCtx } from "./_generated/server";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
+import { canViewTask } from "./lib/guards";
+
+/** A task's time is read only by someone who may open the task: an HR task's is HR's. */
+async function mayReadTask(ctx: QueryCtx, taskId: Id<"tasks">) {
+  const userId = await getAuthUserId(ctx);
+  const me = userId ? await ctx.db.get(userId) : null;
+  const task = await ctx.db.get(taskId);
+  return !!me && !!task && (await canViewTask(ctx, me, task));
+}
 
 /** Time is logged by the task's assignee (or an admin), on open tasks only. */
 async function assertCanLogTime(ctx: MutationCtx, userId: Id<"users">, taskId: Id<"tasks">) {
   const task = await ctx.db.get(taskId);
   if (!task) throw new Error("Task not found");
   if (task.status === "done") throw new Error("This task is already done");
+  // A brief on hold has its timers stopped and takes no submissions; it takes no new time either.
+  const brief = await ctx.db.get(task.briefId);
+  if (brief?.status === "on_hold" || brief?.status === "archived") throw new Error("This brief is on hold");
   if (task.assigneeId !== userId) {
     const user = await ctx.db.get(userId);
     if (user?.role !== "admin") throw new Error("Only the assignee can log time on this task");
@@ -18,8 +30,7 @@ async function assertCanLogTime(ctx: MutationCtx, userId: Id<"users">, taskId: I
 export const getTimeEntries = query({
   args: { taskId: v.id("tasks") },
   handler: async (ctx, { taskId }) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) return [];
+    if (!(await mayReadTask(ctx, taskId))) return [];
 
     const entries = await ctx.db
       .query("timeEntries")
@@ -133,7 +144,7 @@ export const addManualEntry = mutation({
 export const getTaskTimeTotal = query({
   args: { taskId: v.id("tasks") },
   handler: async (ctx, { taskId }) => {
-    if (!(await getAuthUserId(ctx))) return 0;
+    if (!(await mayReadTask(ctx, taskId))) return 0;
     const entries = await ctx.db
       .query("timeEntries")
       .withIndex("by_task", (q) => q.eq("taskId", taskId))

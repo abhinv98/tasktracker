@@ -1,6 +1,7 @@
 import { getAuthUserId as getAnyAuthUserId } from "@convex-dev/auth/server";
 import { getAuthUserId, getSelfUserId } from "./lib/internalAuth";
-import { requireInternalUser } from "./lib/guards";
+import { standing, today } from "./lib/candidates";
+import { managesBrand } from "./lib/guards";
 import { internalMutation, mutation, query } from "./_generated/server";
 import type { MutationCtx } from "./_generated/server";
 import { Id } from "./_generated/dataModel";
@@ -208,15 +209,15 @@ export const updateUserRole = mutation({
     if (targetUser?.isSuperAdmin && !currentUser.isSuperAdmin) {
       throw new Error("Only super admins can modify super admin roles");
     }
-
-    if (userId === currentUserId && newRole !== "admin") {
-      const admins = await ctx.db
-        .query("users")
-        .withIndex("by_role", (q) => q.eq("role", "admin"))
-        .collect();
-      if (admins.length <= 1) {
-        throw new Error("Cannot demote the last admin");
-      }
+    // Also keeps the last admin: anyone else changing them is an admin too.
+    if (userId === currentUserId) throw new Error("You cannot change your own role");
+    // A client login made staff would get into the workspace.
+    if (targetUser?.role === "client" && !currentUser.isSuperAdmin) {
+      throw new Error("Only super admins can change a client login's role");
+    }
+    // Otherwise any Brand Manager could make anyone their equal.
+    if ((newRole === "admin") !== (targetUser?.role === "admin") && !currentUser.isSuperAdmin) {
+      throw new Error("Only super admins can make someone a Brand Manager or take it away");
     }
     // HR rides on the admin role; demoting out of admin clears it. Same for
     // Accountant. An omitted flag keeps its current value.
@@ -262,31 +263,6 @@ export const adminGetUserEmail = query({
   },
 });
 
-export const getUserWorkload = query({
-  args: { userId: v.id("users") },
-  handler: async (ctx, { userId }) => {
-    await requireInternalUser(ctx);
-    const tasks = await ctx.db
-      .query("tasks")
-      .withIndex("by_assignee_sort", (q) => q.eq("assigneeId", userId))
-      .collect();
-    const briefs = await ctx.db.query("briefs").collect();
-    return tasks
-      .filter((t) => {
-        const brief = briefs.find((b) => b._id === t.briefId);
-        return brief && brief.status !== "archived";
-      })
-      .map((t) => {
-        const brief = briefs.find((b) => b._id === t.briefId);
-        return {
-          ...t,
-          briefName: brief?.title ?? "Unknown",
-        };
-      })
-      .sort((a, b) => a.sortOrder - b.sortOrder);
-  },
-});
-
 export const createInvite = mutation({
   args: {
     email: v.string(),
@@ -301,6 +277,7 @@ export const createInvite = mutation({
     if (!userId) throw new Error("Not authenticated");
     const user = await ctx.db.get(userId);
     if (!user || user.role !== "admin") throw new Error("Only admins can create invites");
+    if (args.role === "admin" && !user.isSuperAdmin) throw new Error("Only super admins can invite a Brand Manager");
 
     // Sign-up applies the first unused invite for an email, so replace any
     // older pending one instead of letting it win.
@@ -356,6 +333,16 @@ export const deleteUser = mutation({
     if (targetUser?.isSuperAdmin && !currentUser.isSuperAdmin) {
       throw new Error("Only super admins can delete super admin accounts");
     }
+    if ((targetUser?.role === "admin" || targetUser?.isHR || targetUser?.isAccountant) && !currentUser.isSuperAdmin) {
+      throw new Error("Only super admins can delete a Brand Manager, HR or Accountant");
+    }
+    // A client login is its brand's: the same rule as clientUsers.deleteClientUser.
+    if (
+      targetUser?.role === "client" &&
+      !(targetUser.clientBrandId && (await managesBrand(ctx, currentUser, targetUser.clientBrandId)))
+    ) {
+      throw new Error("Only this brand's managers can do this");
+    }
     if (targetUser?.role === "admin") {
       const admins = await ctx.db.query("users").withIndex("by_role", (q) => q.eq("role", "admin")).collect();
       if (admins.length <= 1) throw new Error("Cannot delete the last admin");
@@ -380,6 +367,51 @@ export const deleteUser = mutation({
     ).filter((t) => t.status !== "done");
     if (openTasks.length > 0) {
       throw new Error(`Reassign this user's ${openTasks.length} open task(s) before deleting them`);
+    }
+    // Deleting them also drops their Google connection: the Calendar would show a blank interviewer
+    // while the candidate is still reminded. A booked link's interview is a Planned row, counted here.
+    const day = today();
+    const comingInterviews = (
+      await ctx.db
+        .query("hrRecords")
+        .withIndex("by_tracker", (q) => q.eq("tracker", "interviews"))
+        .collect()
+    ).filter(
+      (r) =>
+        r.fields.interviewer === targetUserId &&
+        r.fields.status === "Planned" &&
+        typeof r.fields.date === "string" &&
+        r.fields.date >= day
+    );
+    if (comingInterviews.length > 0) {
+      throw new Error(`Give this user's ${comingInterviews.length} coming interview(s) to another interviewer before deleting them`);
+    }
+    // An unbooked link a candidate can still use, as booking.ts reads it: not expired, candidate still in the running.
+    let openLinks = 0;
+    for (const i of await ctx.db
+      .query("bookingInvites")
+      .withIndex("by_interviewer", (q) => q.eq("interviewerId", targetUserId))
+      .collect()) {
+      if (i.interviewId || i.expiresAt < Date.now()) continue;
+      const candidate = await ctx.db.get(i.candidateId);
+      if (candidate && standing(candidate.fields) === "Active") openLinks++;
+    }
+    if (openLinks > 0) {
+      throw new Error(
+        `This user has ${openLinks} interview booking link(s) not yet booked. Send the link again with another interviewer before deleting them`
+      );
+    }
+    // A brief's manager is who its new content calendar tasks name as assignor.
+    const managedBriefs = (
+      await ctx.db
+        .query("briefs")
+        .withIndex("by_manager", (q) => q.eq("assignedManagerId", targetUserId))
+        .collect()
+    ).filter((b) => !["archived", "completed"].includes(b.status));
+    if (managedBriefs.length > 0) {
+      const names = managedBriefs.slice(0, 3).map((b) => b.title).join(", ");
+      const more = managedBriefs.length > 3 ? ` and ${managedBriefs.length - 3} more` : "";
+      throw new Error(`Assign a new manager for ${names}${more} before deleting this user`);
     }
     await logUserChange(ctx, currentUser, targetUser, "user_deleted", roleLabel(targetUser));
     await removeUserAndCleanup(ctx, targetUserId);

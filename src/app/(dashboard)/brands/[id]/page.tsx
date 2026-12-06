@@ -5,7 +5,7 @@ import { useParams, usePathname, useRouter, useSearchParams } from "next/navigat
 import { useState, useRef, useCallback, useEffect } from "react";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
-import { Badge, Button, ConfirmModal, Input, Panel, PanelEmpty, StatStrip, StatTile, StatusBadge, useToast } from "@/components/ui";
+import { Badge, Button, ConfirmModal, Input, Panel, PanelEmpty, SkeletonPageHeader, SkeletonTiles, StatStrip, StatTile, StatusBadge, useToast } from "@/components/ui";
 import { ArrowLeft, UserPlus, Trash2, Briefcase, Upload, Eye, EyeOff, Plus, ChevronDown, ChevronRight, Link2, Copy, ExternalLink, ImagePlus, X, MessageCircle, Send, Users, FileEdit, Pencil, PauseCircle, PlayCircle } from "lucide-react";
 import ClientPortalTab from "@/components/brand/ClientPortalTab";
 import InternalJsrTab from "@/components/brand/InternalJsrTab";
@@ -62,7 +62,7 @@ export default function BrandDetailPage() {
   const goBack = useSmartBack(backHref);
 
   const tabParam = searchParams.get("tab");
-  const activeTab: BrandTab =
+  const requestedTab: BrandTab =
     tabParam === "client-jsr" || tabParam === "internal-jsr" || tabParam === "mom"
       ? tabParam
       : "overview";
@@ -129,7 +129,11 @@ export default function BrandDetailPage() {
   const [deletingDocId, setDeletingDocId] = useState<Id<"brandDocuments"> | null>(null);
 
   // Credentials
-  const credentials = useQuery(api.brandCredentials.listCredentials, { brandId });
+  // A brand's passwords are for its own managers and super admins only; nobody else asks for them.
+  const credentials = useQuery(
+    api.brandCredentials.listCredentials,
+    user && brand && (user.isSuperAdmin || brand.managers.some((m) => m?._id === user._id)) ? { brandId } : "skip"
+  );
   const addCredential = useMutation(api.brandCredentials.addCredential);
   const deleteCredential = useMutation(api.brandCredentials.deleteCredential);
   const [credsExpanded, setCredsExpanded] = useState(true);
@@ -243,15 +247,16 @@ export default function BrandDetailPage() {
 
   if (brand === undefined) {
     return (
-      <div className="p-8">
-        <p className="text-[13px] text-[var(--text-secondary)]">Loading...</p>
+      <div className="p-4 sm:p-6 lg:p-8">
+        <SkeletonPageHeader />
+        <SkeletonTiles count={4} className="grid grid-cols-1 gap-4 lg:grid-cols-2" what="the brand" />
       </div>
     );
   }
 
   if (brand === null) {
     return (
-      <div className="p-8">
+      <div className="p-4 sm:p-6 lg:p-8">
         <p className="text-[13px] text-[var(--text-secondary)]">Brand not found.</p>
       </div>
     );
@@ -262,6 +267,12 @@ export default function BrandDetailPage() {
   const availableManagers = (managers ?? []).filter((m) => !assignedManagerIds.includes(m._id));
   const isBrandManager = user ? assignedManagerIds.includes(user._id) : false;
   const canManageLinks = isAdmin || isBrandManager;
+  // The server lets only a super admin or one of this brand's own managers change its managers, read its passwords,
+  // run its client logins and portal, and see its client deck and client activity.
+  const managesThisBrand = !!user?.isSuperAdmin || isBrandManager;
+  const canChangeManagers = isAdmin && managesThisBrand;
+  // The client portal, JSR links, client chat and client tasks follow the same rule: anyone else lands on the overview.
+  const activeTab: BrandTab = requestedTab === "client-jsr" && !managesThisBrand ? "overview" : requestedTab;
 
   async function handleAssignManager() {
     if (!addManagerId) return;
@@ -437,7 +448,7 @@ export default function BrandDetailPage() {
   }
 
   return (
-    <div className="p-4 sm:p-8">
+    <div className="p-4 sm:p-6 lg:p-8">
       {/* Header */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-3 mb-6">
         <button
@@ -461,7 +472,7 @@ export default function BrandDetailPage() {
               <img
                 src={(brand as any).logoUrl}
                 alt={brand.name}
-                className="w-14 h-14 rounded-lg object-cover border border-[var(--border)]"
+                className="w-11 h-11 rounded-lg object-cover border border-[var(--border)]"
               />
               {isAdmin && (
                 <div className="absolute inset-0 rounded-lg bg-black/50 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex items-center justify-center gap-1">
@@ -490,7 +501,7 @@ export default function BrandDetailPage() {
                 if (isAdmin) logoInputRef.current?.click();
               }}
               disabled={uploadingLogo}
-              className="w-14 h-14 rounded-lg flex flex-col items-center justify-center border border-dashed transition-colors"
+              className="w-11 h-11 rounded-lg flex flex-col items-center justify-center border border-dashed transition-colors"
               style={{
                 borderColor: brand.color + "40",
                 backgroundColor: brand.color + "08",
@@ -523,11 +534,11 @@ export default function BrandDetailPage() {
                 if (e.key === "Escape") setEditingName(false);
               }}
               aria-label="Brand name"
-              className="font-semibold text-[20px] sm:text-[26px] text-[var(--text-primary)] tracking-[-0.02em] leading-tight bg-transparent border-b border-[var(--accent-admin)] focus:outline-none w-full max-w-md"
+              className="font-semibold text-[26px] text-[var(--text-primary)] tracking-[-0.02em] leading-tight bg-transparent border-b border-[var(--accent-admin)] focus:outline-none w-full max-w-md"
             />
           ) : (
             <div className="flex items-center gap-2 group">
-              <h1 className="font-semibold text-[20px] sm:text-[26px] text-[var(--text-primary)] tracking-[-0.02em] leading-tight truncate">
+              <h1 className="font-semibold text-[26px] text-[var(--text-primary)] tracking-[-0.02em] leading-tight truncate">
                 {brand.name}
               </h1>
               {brand.onHold && <Badge variant="neutral">On hold</Badge>}
@@ -558,13 +569,13 @@ export default function BrandDetailPage() {
         </div>
         {isAdmin && (
           <Button variant="secondary" onClick={() => setShowHoldBrand(true)} className="whitespace-nowrap">
-            {brand.onHold ? <PlayCircle className="h-4 w-4" /> : <PauseCircle className="h-4 w-4" />}
+            {brand.onHold ? <PlayCircle className="h-3.5 w-3.5" /> : <PauseCircle className="h-3.5 w-3.5" />}
             {brand.onHold ? "Resume" : "Put on hold"}
           </Button>
         )}
-        {isAdmin && (
+        {managesThisBrand && (
           <Button variant="ghost" onClick={() => setShowDeleteBrand(true)} className="whitespace-nowrap">
-            <Trash2 className="h-4 w-4" />
+            <Trash2 className="h-3.5 w-3.5" />
             Delete
           </Button>
         )}
@@ -572,10 +583,11 @@ export default function BrandDetailPage() {
 
       {/* ═══ TAB BAR ═══ */}
       {/* Scrolls sideways on phones instead of cutting tabs off. */}
-      <div className="flex items-center gap-1 mb-4 border-b border-[var(--border)] -mx-4 px-4 sm:-mx-8 sm:px-8 overflow-x-auto">
+      {/* The line is drawn inside the bar, under the tabs: a tab reaching past the bar made this sideways-scrolling bar scroll up and down too. */}
+      <div className="flex gap-1 mb-4 -mx-4 px-4 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8 overflow-x-auto shadow-[inset_0_-1px_0_var(--border)] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {([
           { id: "overview" as BrandTab, label: "Overview", icon: Briefcase },
-          { id: "client-jsr" as BrandTab, label: "Client Portal", icon: ExternalLink },
+          ...(managesThisBrand ? [{ id: "client-jsr" as BrandTab, label: "Client Portal", icon: ExternalLink }] : []),
           { id: "internal-jsr" as BrandTab, label: "Internal JSR", icon: Users },
           { id: "mom" as BrandTab, label: "MOM", icon: FileEdit },
         ]).map((tab) => (
@@ -583,10 +595,10 @@ export default function BrandDetailPage() {
             key={tab.id}
             type="button"
             onClick={() => navigateToTab(tab.id)}
-            className={`flex shrink-0 whitespace-nowrap items-center gap-2 px-3 sm:px-4 py-3 text-[13px] font-medium border-b-2 transition-colors -mb-px ${
+            className={`flex h-11 shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-3 text-[13px] font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent-admin)] ${
               activeTab === tab.id
                 ? "border-[var(--text-primary)] text-[var(--text-primary)]"
-                : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border)]"
+                : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             }`}
           >
             <tab.icon className="h-4 w-4" />
@@ -597,7 +609,7 @@ export default function BrandDetailPage() {
 
       {/* ═══ TAB: CLIENT PORTAL (merged Client JSR + Intake) ═══ */}
       {activeTab === "client-jsr" && (
-        <ClientPortalTab brandId={brandId} brand={brand} canManageLinks={canManageLinks} />
+        <ClientPortalTab brandId={brandId} brand={brand} canManageLinks={managesThisBrand} />
       )}
 
       {/* ═══ TAB: INTERNAL JSR ═══ */}
@@ -643,7 +655,7 @@ export default function BrandDetailPage() {
                       <p className="text-[12px] text-[var(--text-muted)] truncate">{manager.email}</p>
                     )}
                   </div>
-                  {isAdmin && (
+                  {canChangeManagers && (
                     <button
                       onClick={() => setRemovingManagerId(manager._id as Id<"users">)}
                       className={`${ICON_BTN_DANGER} shrink-0`}
@@ -655,7 +667,7 @@ export default function BrandDetailPage() {
                 </div>
               ))}
             </div>
-            {isAdmin && availableManagers.length > 0 && (
+            {canChangeManagers && availableManagers.length > 0 && (
               <div className="flex gap-2 px-4 py-3 border-t border-[var(--border-subtle)]">
                 <select
                   value={addManagerId}
@@ -796,7 +808,7 @@ export default function BrandDetailPage() {
                         {(isAdmin || doc.uploadedBy === user?._id) && (
                           <button
                             onClick={(e) => { e.preventDefault(); e.stopPropagation(); setDeletingDocId(doc._id); }}
-                            className="absolute top-1 right-1 inline-flex items-center justify-center h-7 w-7 rounded-md bg-white border border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--danger)] transition-colors opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                            className="absolute top-1 right-1 inline-flex items-center justify-center h-6 w-6 rounded-md bg-white border border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--danger)] transition-colors opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
                             aria-label="Delete file"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -890,8 +902,8 @@ export default function BrandDetailPage() {
             )}
           </div>
 
-          {/* Credentials (Admin Only) */}
-          {isAdmin && (
+          {/* Credentials (this brand's managers and super admins only) */}
+          {managesThisBrand && (
             <div className={BLOCK}>
               <button
                 onClick={() => setCredsExpanded(!credsExpanded)}
@@ -901,7 +913,7 @@ export default function BrandDetailPage() {
                 <span className="flex-1 min-w-0">
                   <BlockTitle title="Credentials" count={credentials?.length ?? 0} />
                 </span>
-                <Badge variant="admin">Admin Only</Badge>
+                <Badge variant="admin">Managers only</Badge>
                 {credsExpanded ? <ChevronDown className="h-4 w-4 text-[var(--text-muted)]" /> : <ChevronRight className="h-4 w-4 text-[var(--text-muted)]" />}
               </button>
               {credsExpanded && (
@@ -1060,7 +1072,7 @@ export default function BrandDetailPage() {
             </div>
           </Panel>
           {/* JSR Links (in right sidebar, under Briefs) */}
-          {canManageLinks && (
+          {managesThisBrand && (
             <div className={BLOCK}>
               <div className={BLOCK_HEAD}>
                 <BlockTitle title="JSR Links" count={(jsrLinks ?? []).filter((l) => l.isActive && l.linkType !== "intake").length} />
@@ -1106,7 +1118,7 @@ export default function BrandDetailPage() {
           )}
 
           {/* Manage Client Tasks (in right sidebar, under JSR links) */}
-          {canManageLinks && (
+          {managesThisBrand && (
             <Panel title="Manage Client Tasks">
               <div className="max-h-[400px] overflow-y-auto">
                 {(brandClientTasks ?? []).length === 0 && (
@@ -1227,9 +1239,9 @@ export default function BrandDetailPage() {
       {/* ═══ CHAT SIDEBAR ═══ */}
       {chatSidebarOpen && (
         <>
-          <div className="fixed inset-0 bg-black/20 z-40" onClick={() => setChatSidebarOpen(false)} />
-          <div className="fixed top-0 right-0 h-full w-[500px] max-w-[90vw] bg-white border-l border-[var(--border)] shadow-2xl z-50 flex flex-col">
-            <div className="flex items-center justify-between h-12 px-4 border-b border-[var(--border)]">
+          <div className="fixed inset-0 bg-black/40 z-40" onClick={() => setChatSidebarOpen(false)} />
+          <div className="fixed top-0 right-0 h-full w-full sm:w-[500px] bg-white border-l border-[var(--border)] shadow-2xl z-50 flex flex-col animate-slidePanelIn">
+            <div className="flex items-center justify-between h-14 px-5 border-b border-[var(--border)] shrink-0">
               <h3 className="font-semibold text-[15px] text-[var(--text-primary)]">Client Chat</h3>
               <button onClick={() => setChatSidebarOpen(false)} className={ICON_BTN} aria-label="Close chat">
                 <X className="h-4 w-4" />

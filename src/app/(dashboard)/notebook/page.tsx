@@ -4,7 +4,8 @@ import { useState } from "react";
 import { useQuery, useMutation } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
-import { Badge, Button, ConfirmModal, EmptyState, PageHeader, SegmentedTabs, useToast, SkeletonPageHeader, SkeletonList } from "@/components/ui";
+import { Badge, Button, ConfirmModal, DatePicker, EmptyState, Modal, PageHeader, SegmentedTabs, TimePicker, useToast, SkeletonPageHeader, SkeletonList, SkeletonTiles } from "@/components/ui";
+import { useOpenParam } from "@/lib/useOpenParam";
 import {
   Plus,
   NotebookPen,
@@ -29,6 +30,7 @@ import {
   UsersRound,
 } from "lucide-react";
 import ManagerWorklogPanel from "@/components/worklog/ManagerWorklogPanel";
+import { iconButtonClass, iconButtonDangerClass } from "@/components/ui/classes";
 import { GoogleMeetingForm, MeetingMadeModal, type Made } from "@/components/meet/GoogleMeeting";
 
 const NOTE_COLORS = [
@@ -91,7 +93,7 @@ export default function NotebookPage() {
 
   if (user === undefined) {
     return (
-      <div className="p-8">
+      <div className="p-4 sm:p-6 lg:p-8">
         <SkeletonPageHeader />
         <SkeletonList rows={5} what="your notes" />
       </div>
@@ -140,6 +142,12 @@ function NotesTab() {
   const [search, setSearch] = useState("");
   const [includeArchived, setIncludeArchived] = useState(false);
   const [scope, setScope] = useState<"day" | "all">("day");
+  // ?open=<note id>: every day's notes, nothing filtered out, and that note marked.
+  useOpenParam(true, () => {
+    setScope("all");
+    setBrandFilter("");
+    setSearch("");
+  });
 
   const brands = useQuery(api.brands.listBrands, {}) ?? [];
   const notes = useQuery(api.personalNotes.listMine, {
@@ -258,12 +266,7 @@ function NotesTab() {
             >
               <ChevronLeft className="h-4 w-4" />
             </button>
-            <input
-              type="date"
-              value={date}
-              onChange={(e) => setDate(e.target.value)}
-              className="bg-[var(--bg-input)] border border-[var(--border)] rounded-md text-[var(--text-primary)] px-3 py-1.5 text-[13px]"
-            />
+            <DatePicker required value={date} onChange={setDate} />
             <button
               onClick={() => setDate(shiftDate(date, 1))}
               aria-label="Next day"
@@ -419,7 +422,7 @@ function NotesTab() {
 
       {/* Notes list */}
       {notes === undefined ? (
-        <p className="text-[13px] text-[var(--text-muted)] py-8">Loading...</p>
+        <SkeletonTiles className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4" what="your notes" />
       ) : notes.length === 0 ? (
         <EmptyState icon={NotebookPen} title={'No notes here yet. Click "New Note" to start.'} />
       ) : (
@@ -427,6 +430,7 @@ function NotesTab() {
           {notes.map((n: any) => (
             <div
               key={n._id}
+              data-open-id={n._id}
               className="rounded-lg border border-[var(--border)] p-4 flex flex-col"
               style={{ background: n.color || "#ffffff" }}
             >
@@ -438,7 +442,7 @@ function NotesTab() {
                   onClick={() => togglePin({ noteId: n._id })}
                   title={n.pinned ? "Unpin" : "Pin"}
                   aria-label={n.pinned ? "Unpin note" : "Pin note"}
-                  className="inline-flex items-center justify-center h-7 w-7 -mt-1 -mr-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-black/5 transition-colors shrink-0"
+                  className={`${iconButtonClass} -mt-1.5 -mr-1.5`}
                 >
                   {n.pinned ? (
                     <Pin className="h-4 w-4 fill-[var(--text-primary)] text-[var(--text-primary)]" />
@@ -659,11 +663,13 @@ function EditNoteModal({
   const [brandId, setBrandId] = useState<string>(note.brandId ?? "");
   const [checklist, setChecklist] = useState(note.checklist ?? []);
   const [newItem, setNewItem] = useState("");
-  const [remindDate, setRemindDate] = useState(
-    note.remindAt
-      ? new Date(note.remindAt).toISOString().slice(0, 16)
-      : ""
-  );
+  // "YYYY-MM-DDTHH:MM" in local time, as it is read back on save (toISOString gave UTC, 5h30 early).
+  const [loadedRemind] = useState(() => {
+    if (!note.remindAt) return "";
+    const d = new Date(note.remindAt);
+    return `${d.toLocaleDateString("en-CA")}T${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  });
+  const [remindDate, setRemindDate] = useState(loadedRemind);
   const [saving, setSaving] = useState(false);
 
   async function save() {
@@ -680,9 +686,12 @@ function EditNoteModal({
         color: color || undefined,
         ...(brandId ? { brandId: brandId as Id<"brands"> } : {}),
         checklist,
-        ...(remindDate
-          ? { remindAt: new Date(remindDate).getTime() }
-          : { clearReminder: true }),
+        // Only a reminder the person changed is sent: a new time re-arms one that was already sent.
+        ...(remindDate === loadedRemind
+          ? {}
+          : remindDate
+            ? { remindAt: new Date(remindDate).getTime() }
+            : { clearReminder: true }),
       });
       toast("success", "Note updated");
       onClose();
@@ -693,7 +702,22 @@ function EditNoteModal({
   }
 
   return (
-    <Modal onClose={onClose} title="Edit Note">
+    <Modal
+      open
+      onClose={onClose}
+      title="Edit Note"
+      size="md"
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button onClick={save} disabled={saving}>
+            {saving ? "Saving..." : "Save Changes"}
+          </Button>
+        </>
+      }
+    >
       <div className="space-y-4">
         <div>
           <label className={labelCls}>Title</label>
@@ -794,7 +818,7 @@ function EditNoteModal({
                     setChecklist((cl) => cl.filter((_, idx) => idx !== i))
                   }
                   aria-label="Remove item"
-                  className="inline-flex items-center justify-center h-7 w-7 rounded-md text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--danger-dim)] transition-colors"
+                  className={iconButtonDangerClass}
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -822,20 +846,22 @@ function EditNoteModal({
         </div>
         <div>
           <label className={labelCls}>Revisit reminder (optional)</label>
-          <input
-            type="datetime-local"
-            value={remindDate}
-            onChange={(e) => setRemindDate(e.target.value)}
-            className={inputCls}
-          />
-        </div>
-        <div className="flex gap-2 pt-1">
-          <Button onClick={save} disabled={saving}>
-            {saving ? "Saving..." : "Save Changes"}
-          </Button>
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
+          {/* "YYYY-MM-DDTHH:MM"; a date picked before a time gets 9:00 AM, as the reminder needs both. */}
+          <div className="flex gap-1.5">
+            <DatePicker
+              value={remindDate.slice(0, 10)}
+              onChange={(d) => setRemindDate(d ? `${d}T${remindDate.slice(11) || "09:00"}` : "")}
+              aria-label="Reminder date"
+              className="min-w-0 flex-1"
+            />
+            <TimePicker
+              value={remindDate.slice(11)}
+              onChange={(t) => setRemindDate(`${remindDate.slice(0, 10)}T${t || "09:00"}`)}
+              disabled={!remindDate}
+              aria-label="Reminder time"
+              className="w-[112px]"
+            />
+          </div>
         </div>
       </div>
     </Modal>
@@ -944,30 +970,37 @@ function ConvertModal({
   }
 
   return (
-    <Modal onClose={onClose} title="Convert Note">
+    <Modal
+      open
+      onClose={onClose}
+      title="Convert Note"
+      size="md"
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="secondary" onClick={onMeeting} disabled={busy}>
+            Make it a meeting
+          </Button>
+          <Button onClick={submit} disabled={busy}>
+            {busy ? "Converting..." : "Convert"}
+          </Button>
+        </>
+      }
+    >
       <div className="space-y-4">
         <div>
           <label className={labelCls}>Convert into</label>
-          <div className="flex gap-0.5 p-0.5 rounded-lg border border-[var(--border)] bg-[var(--bg-hover)]">
-            {[
-              { k: "task" as const, l: "Individual Task" },
-              { k: "calendar" as const, l: "Content Calendar" },
-              { k: "brief" as const, l: "Master Brief" },
-            ].map(({ k, l }) => (
-              <button
-                key={k}
-                onClick={() => setKind(k)}
-                aria-pressed={kind === k}
-                className={`flex-1 px-3 py-1 rounded-md text-[12px] font-medium transition-colors ${
-                  kind === k
-                    ? "bg-white text-[var(--text-primary)] border border-[var(--border)]"
-                    : "text-[var(--text-muted)] border border-transparent hover:text-[var(--text-primary)]"
-                }`}
-              >
-                {l}
-              </button>
-            ))}
-          </div>
+          <SegmentedTabs
+            value={kind}
+            options={[
+              { value: "task", label: "Individual Task" },
+              { value: "calendar", label: "Content Calendar" },
+              { value: "brief", label: "Master Brief" },
+            ]}
+            onChange={setKind}
+          />
         </div>
 
         <div>
@@ -1031,12 +1064,7 @@ function ConvertModal({
           <div className="grid grid-cols-2 gap-4">
             <div>
               <label className={labelCls}>Post date</label>
-              <input
-                type="date"
-                value={postDate}
-                onChange={(e) => setPostDate(e.target.value)}
-                className={inputCls}
-              />
+              <DatePicker value={postDate} onChange={setPostDate} className="w-full" />
             </div>
             <div>
               <label className={labelCls}>Assignee (optional)</label>
@@ -1076,12 +1104,7 @@ function ConvertModal({
         {(kind === "task" || kind === "brief") && (
           <div>
             <label className={labelCls}>Deadline (optional)</label>
-            <input
-              type="date"
-              value={deadline}
-              onChange={(e) => setDeadline(e.target.value)}
-              className={inputCls}
-            />
+            <DatePicker value={deadline} onChange={setDeadline} className="w-full" />
           </div>
         )}
 
@@ -1090,18 +1113,6 @@ function ConvertModal({
             {note.title || "Untitled note"}
           </span>
           {note.content ? ` - ${note.content.slice(0, 120)}` : ""}
-        </div>
-
-        <div className="flex gap-2 pt-1">
-          <Button onClick={submit} disabled={busy}>
-            {busy ? "Converting..." : "Convert"}
-          </Button>
-          <Button variant="secondary" onClick={onMeeting} disabled={busy}>
-            Make it a meeting
-          </Button>
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
         </div>
       </div>
     </Modal>
@@ -1138,7 +1149,7 @@ function AddMomModal({
       const momId = await createMom({
         brandId: brandId as Id<"brands">,
         title: title.trim() || "Meeting",
-        meetingDate: new Date(meetingDate + "T00:00:00").getTime(),
+        meetingDate: Date.parse(`${meetingDate}T00:00:00+05:30`), // India midnight, as the MoM tab saves and reads it
         content: note.content || note.title,
         attendees: attendeesStr
           .split(",")
@@ -1159,7 +1170,22 @@ function AddMomModal({
   }
 
   return (
-    <Modal onClose={onClose} title="Add as Brand MoM">
+    <Modal
+      open
+      onClose={onClose}
+      title="Add as Brand MoM"
+      size="md"
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button onClick={submit} disabled={busy}>
+            {busy ? "Adding..." : "Add MoM"}
+          </Button>
+        </>
+      }
+    >
       <div className="space-y-4">
         <p className="text-[12px] text-[var(--text-secondary)]">
           This posts the note as Minutes of Meeting on the selected brand's MoM
@@ -1191,12 +1217,7 @@ function AddMomModal({
         <div className="grid grid-cols-2 gap-4">
           <div>
             <label className={labelCls}>Meeting date</label>
-            <input
-              type="date"
-              value={meetingDate}
-              onChange={(e) => setMeetingDate(e.target.value)}
-              className={inputCls}
-            />
+            <DatePicker value={meetingDate} onChange={setMeetingDate} className="w-full" />
           </div>
           <div>
             <label className={labelCls}>Attendees (comma-separated)</label>
@@ -1206,14 +1227,6 @@ function AddMomModal({
               className={inputCls}
             />
           </div>
-        </div>
-        <div className="flex gap-2 pt-1">
-          <Button onClick={submit} disabled={busy}>
-            {busy ? "Adding..." : "Add MoM"}
-          </Button>
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
         </div>
       </div>
     </Modal>
@@ -1301,12 +1314,7 @@ function WorklogTab() {
         >
           <ChevronLeft className="h-4 w-4" />
         </button>
-        <input
-          type="date"
-          value={date}
-          onChange={(e) => setDate(e.target.value)}
-          className="bg-[var(--bg-input)] border border-[var(--border)] rounded-md text-[var(--text-primary)] px-3 py-1.5 text-[13px]"
-        />
+        <DatePicker required value={date} onChange={setDate} />
         <button
           onClick={() => setDate(shiftDate(date, 1))}
           aria-label="Next day"
@@ -1370,7 +1378,7 @@ function WorklogTab() {
       </form>
 
       {entries === undefined ? (
-        <p className="text-[13px] text-[var(--text-muted)] py-8">Loading...</p>
+        <SkeletonList rows={3} what="the worklog" />
       ) : entries.length === 0 ? (
         <EmptyState icon={ClipboardList} title="No worklog entries for this day." />
       ) : (
@@ -1378,7 +1386,7 @@ function WorklogTab() {
           {entries.map((e: any) => {
             const isDone = e.isTask ? e.taskStatus === "done" : !!e.done;
             const deadlineVal = e.taskDeadline
-              ? new Date(e.taskDeadline).toISOString().slice(0, 10)
+              ? new Date(e.taskDeadline).toLocaleDateString("en-CA") // local day, as it is saved (UTC gave the day before for an early time)
               : "";
             return (
             <div
@@ -1479,12 +1487,11 @@ function WorklogTab() {
                   )}
                   {/* Deadline — only meaningful for task-backed items */}
                   {e.isTask && (
-                  <input
-                    type="date"
+                  <DatePicker
+                    size="sm"
                     value={deadlineVal}
                     title="Deadline"
-                    onChange={async (ev) => {
-                      const v = ev.target.value;
+                    onChange={async (v) => {
                       try {
                         await updateEntry(
                           v
@@ -1503,7 +1510,6 @@ function WorklogTab() {
                         );
                       }
                     }}
-                    className="bg-[var(--bg-input)] border border-[var(--border)] rounded-md text-[var(--text-primary)] px-2 py-1 text-[12px] focus:outline-none focus:ring-2 focus:ring-[var(--accent-admin)]"
                   />
                   )}
                   <button
@@ -1602,48 +1608,12 @@ function WorklogTab() {
       {entryMeetingMade && <MeetingMadeModal made={entryMeetingMade} onClose={() => setEntryMeetingMade(null)} />}
       {convertingEntry && (
         <Modal
+          open
           title="Convert to Self Task"
           onClose={() => setConvertingEntry(null)}
-        >
-          <div className="space-y-4">
-            <p className="text-[12px] text-[var(--text-muted)]">
-              Creates a self-assigned task under{" "}
-              <span className="font-medium text-[var(--text-primary)]">
-                {convertingEntry.brandName}
-              </span>{" "}
-              from this line item. It will appear in My Tasks and count like any
-              other task.
-            </p>
-            <div>
-              <label className={labelCls}>Task title</label>
-              <input
-                value={convTitle}
-                onChange={(e) => setConvTitle(e.target.value)}
-                className={inputCls}
-                placeholder="Task title"
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className={labelCls}>Deadline (optional)</label>
-                <input
-                  type="date"
-                  value={convDeadline}
-                  onChange={(e) => setConvDeadline(e.target.value)}
-                  className={inputCls}
-                />
-              </div>
-              <div>
-                <label className={labelCls}>Duration (optional)</label>
-                <input
-                  value={convDuration}
-                  onChange={(e) => setConvDuration(e.target.value)}
-                  className={inputCls}
-                  placeholder="e.g. 2h"
-                />
-              </div>
-            </div>
-            <div className="flex gap-2 justify-end">
+          size="md"
+          footer={
+            <>
               <Button
                 variant="ghost"
                 onClick={() => setConvertingEntry(null)}
@@ -1682,48 +1652,45 @@ function WorklogTab() {
               >
                 {converting ? "Converting..." : "Create Task"}
               </Button>
+            </>
+          }
+        >
+          <div className="space-y-4">
+            <p className="text-[12px] text-[var(--text-muted)]">
+              Creates a self-assigned task under{" "}
+              <span className="font-medium text-[var(--text-primary)]">
+                {convertingEntry.brandName}
+              </span>{" "}
+              from this line item. It will appear in My Tasks and count like any
+              other task.
+            </p>
+            <div>
+              <label className={labelCls}>Task title</label>
+              <input
+                value={convTitle}
+                onChange={(e) => setConvTitle(e.target.value)}
+                className={inputCls}
+                placeholder="Task title"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className={labelCls}>Deadline (optional)</label>
+                <DatePicker value={convDeadline} onChange={setConvDeadline} className="w-full" />
+              </div>
+              <div>
+                <label className={labelCls}>Duration (optional)</label>
+                <input
+                  value={convDuration}
+                  onChange={(e) => setConvDuration(e.target.value)}
+                  className={inputCls}
+                  placeholder="e.g. 2h"
+                />
+              </div>
             </div>
           </div>
         </Modal>
       )}
-    </div>
-  );
-}
-
-// ─── SHARED MODAL SHELL ─────────────────────────────────────────
-
-function Modal({
-  title,
-  onClose,
-  children,
-}: {
-  title: string;
-  onClose: () => void;
-  children: React.ReactNode;
-}) {
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 p-4 overflow-y-auto"
-      onClick={onClose}
-    >
-      <div
-        className="bg-white rounded-lg border border-[var(--border)] shadow-lg w-full max-w-xl my-8 p-6"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between mb-5">
-          <h3 className="font-semibold text-[15px] text-[var(--text-primary)]">
-            {title}
-          </h3>
-          <button
-            onClick={onClose}
-            aria-label="Close"
-            className="inline-flex items-center justify-center h-control w-control rounded-control text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-        {children}
-      </div>
     </div>
   );
 }

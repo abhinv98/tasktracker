@@ -1,7 +1,7 @@
 "use client";
 
 import { Check, ChevronDown, Search, X, type LucideIcon } from "lucide-react";
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 
 /**
  * The HRMS app's list furniture, in this app's colours:
@@ -50,13 +50,7 @@ export function Tray({
   useLayoutEffect(() => {
     const el = panel.current;
     if (!open || !ref.current || !el) return;
-    const button = ref.current.getBoundingClientRect();
-    const seen = visibleSpan(ref.current);
-    const width = el.offsetWidth;
-    const fits = (left: number) => left >= seen.left && left + width <= seen.right;
-    const [asked, other] = align === "end" ? [button.right - width, button.left] : [button.left, button.right - width];
-    const left = fits(asked) ? asked : fits(other) ? other : Math.max(seen.left, Math.min(asked, seen.right - width));
-    el.style.left = `${left - button.left}px`;
+    el.style.left = `${trayLeft(ref.current, el.offsetWidth, align) - ref.current.getBoundingClientRect().left}px`;
     el.style.right = "auto";
     // After every draw while it is open, not only when it opens: a pick that leaves the tray open can move the button
     // to the other end of its row (a position added on Recruitment Access wraps it).
@@ -69,14 +63,17 @@ export function Tray({
     const onDown = (e: MouseEvent) => {
       if (!ref.current?.contains(e.target as Node)) setOpen(false);
     };
+    // Heard first and marked handled, so Escape closes this and not the panel or window it sits in.
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      setOpen(false);
     };
     document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
+    document.addEventListener("keydown", onKey, true);
     return () => {
       document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("keydown", onKey, true);
     };
   }, [open]);
 
@@ -99,7 +96,7 @@ export function Tray({
       {open && (
         <div
           ref={panel}
-          className={`animate-scaleIn absolute top-full z-30 mt-1.5 flex max-h-[24rem] flex-col gap-0.5 overflow-y-auto rounded-lg border border-[var(--border)] bg-white p-1 shadow-lg min-w-[max(100%,11rem)] ${width} ${
+          className={`animate-scaleIn absolute top-full z-30 mt-1.5 flex max-h-[24rem] flex-col gap-0.5 overflow-y-auto rounded-xl border border-[var(--border)] bg-white p-1 shadow-lg min-w-[max(100%,11rem)] ${width} ${
             align === "end" ? "right-0" : "left-0"
           }`}
         >
@@ -111,6 +108,64 @@ export function Tray({
       )}
     </div>
   );
+}
+
+/** Where a tray `width` wide that hangs from `anchor` goes, as its left edge on the screen. */
+function trayLeft(anchor: HTMLElement, width: number, align: "start" | "end") {
+  const button = anchor.getBoundingClientRect();
+  const seen = visibleSpan(anchor);
+  const fits = (left: number) => left >= seen.left && left + width <= seen.right;
+  const [asked, other] = align === "end" ? [button.right - width, button.left] : [button.left, button.right - width];
+  return fits(asked) ? asked : fits(other) ? other : Math.max(seen.left, Math.min(asked, seen.right - width));
+}
+
+/**
+ * A tray that a modal or a scrolling panel must not cut off: the date and time pickers'. Give its element
+ * popover="manual" and it opens in the browser's top layer, above the modal too, lined up with `wrap` as a Tray is
+ * and under it, or over it where there is no room below. It follows `wrap` when anything scrolls, and a press
+ * outside `wrap` (which holds the field and the tray) closes it. `matchWidth`: never narrower than the field.
+ */
+export function useTopLayerTray(
+  open: boolean,
+  setOpen: (open: boolean) => void,
+  wrap: RefObject<HTMLElement | null>,
+  tray: RefObject<HTMLElement | null>,
+  matchWidth = false,
+) {
+  // After every draw while it is open: what it shows can change its size (a calendar turned to its months).
+  useLayoutEffect(() => {
+    if (open) placeInTopLayer(wrap.current, tray.current, matchWidth);
+  });
+
+  useEffect(() => {
+    if (!open) return;
+    const place = () => placeInTopLayer(wrap.current, tray.current, matchWidth);
+    const onDown = (e: MouseEvent) => {
+      if (!wrap.current?.contains(e.target as Node)) setOpen(false);
+    };
+    window.addEventListener("scroll", place, true);
+    window.addEventListener("resize", place);
+    document.addEventListener("mousedown", onDown);
+    return () => {
+      window.removeEventListener("scroll", place, true);
+      window.removeEventListener("resize", place);
+      document.removeEventListener("mousedown", onDown);
+    };
+  }, [open, setOpen, wrap, tray, matchWidth]);
+}
+
+function placeInTopLayer(anchor: HTMLElement | null, el: HTMLElement | null, matchWidth: boolean) {
+  if (!anchor || !el) return;
+  if ("showPopover" in el && !el.matches(":popover-open")) el.showPopover();
+  const field = anchor.getBoundingClientRect();
+  if (matchWidth) el.style.minWidth = `${field.width}px`;
+  const { offsetWidth: width, offsetHeight: height } = el;
+  const below = field.bottom + 6; // Tray's mt-1.5
+  const above = field.top - 6 - height;
+  const fitsBelow = below + height <= window.innerHeight - 8;
+  const top = fitsBelow || (above < 8 && window.innerHeight - field.bottom > field.top) ? below : above;
+  el.style.top = `${Math.max(8, Math.min(top, window.innerHeight - height - 8))}px`;
+  el.style.left = `${Math.max(8, Math.min(trayLeft(anchor, width, "start"), window.innerWidth - width - 8))}px`;
 }
 
 /** The left and right edges of where an element can be seen: those of its nearest ancestor that cuts off what
@@ -148,7 +203,7 @@ export function TrayItem({
         onSelect();
         if (closeOnSelect) close();
       }}
-      className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] transition-colors focus:outline-none ${
+      className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] transition-colors focus:outline-none ${
         destructive
           ? "text-[var(--danger)] hover:bg-[var(--danger-dim)] focus-visible:bg-[var(--danger-dim)]"
           : active

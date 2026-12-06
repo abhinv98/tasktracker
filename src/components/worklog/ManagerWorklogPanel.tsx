@@ -7,10 +7,12 @@ import { Id } from "@/convex/_generated/dataModel";
 import {
   Badge,
   Button,
+  DatePicker,
   EmptyState,
   Panel,
   PanelEmpty,
   SegmentedTabs,
+  SkeletonList,
   StatStrip,
   StatTile,
   StatusBadge,
@@ -130,12 +132,10 @@ export default function ManagerWorklogPanel() {
             >
               <ChevronLeft className="h-4 w-4" />
             </button>
-            <input
-              type="date"
+            <DatePicker
               value={date}
-              onChange={(e) => setDate(e.target.value)}
+              onChange={setDate}
               aria-label="Date"
-              className={FIELD}
             />
             <button
               onClick={() => setDate(shiftDate(date, 1))}
@@ -153,7 +153,7 @@ export default function ManagerWorklogPanel() {
           </div>
 
           {day === undefined ? (
-            <p className="text-[13px] text-[var(--text-muted)] py-8">Loading...</p>
+            <SkeletonList rows={4} what="worklog" />
           ) : day === null ? (
             <p className="text-[13px] text-[var(--text-secondary)] py-8">
               You don&apos;t have access to this manager&apos;s worklog.
@@ -163,7 +163,6 @@ export default function ManagerWorklogPanel() {
               <StatStrip>
                 <StatTile label="Supervising (open)" value={day.summary.supervisingOpen ?? 0} />
                 <StatTile label="Brands logged" value={day.summary.brandsLogged} />
-                <StatTile label="Hours" value={day.summary.totalHours} />
                 <StatTile label="Tasks handled" value={day.summary.tasksHandled} />
                 <StatTile label="MoMs" value={day.summary.momCount} />
               </StatStrip>
@@ -198,7 +197,6 @@ export default function ManagerWorklogPanel() {
                                 Due {new Date(e.taskDeadline).toLocaleDateString("en-US", { month: "short", day: "numeric" })}
                               </span>
                             )}
-                            {e.hoursSpent != null && <span>{e.hoursSpent}h</span>}
                           </div>
                         </div>
                         <p className="text-[13px] text-[var(--text-primary)] whitespace-pre-wrap">
@@ -345,30 +343,26 @@ export default function ManagerWorklogPanel() {
               <label className="text-[12px] font-medium text-[var(--text-muted)] block mb-1">
                 From
               </label>
-              <input
-                type="date"
+              <DatePicker
                 value={from}
-                onChange={(e) => setFrom(e.target.value)}
+                onChange={setFrom}
                 aria-label="From"
-                className={FIELD}
               />
             </div>
             <div>
               <label className="text-[12px] font-medium text-[var(--text-muted)] block mb-1">
                 To
               </label>
-              <input
-                type="date"
+              <DatePicker
                 value={to}
-                onChange={(e) => setTo(e.target.value)}
+                onChange={setTo}
                 aria-label="To"
-                className={FIELD}
               />
             </div>
           </div>
 
           {report === undefined ? (
-            <p className="text-[13px] text-[var(--text-muted)] py-8">Loading...</p>
+            <SkeletonList rows={4} what="report" />
           ) : report === null ? (
             <p className="text-[13px] text-[var(--text-secondary)] py-8">
               You don&apos;t have access to this manager&apos;s worklog.
@@ -378,7 +372,6 @@ export default function ManagerWorklogPanel() {
               <StatStrip className="mb-4">
                 <StatTile label="Brands" value={report.totals.brands} />
                 <StatTile label="Days logged" value={report.totals.daysLogged} />
-                <StatTile label="Total hours" value={report.totals.totalHours} />
                 <StatTile label="MoMs" value={report.totals.momCount} />
               </StatStrip>
 
@@ -401,7 +394,6 @@ export default function ManagerWorklogPanel() {
                         />
                         <div className="flex items-center gap-4 shrink-0 text-[12px] tabular-nums text-[var(--text-muted)]">
                           <span>{b.daysLogged} days</span>
-                          <span>{b.totalHours}h</span>
                           <span>{b.momCount} MoMs</span>
                           <span>{b.tasks.length} tasks</span>
                         </div>
@@ -421,12 +413,6 @@ export default function ManagerWorklogPanel() {
                                 <span className="text-[var(--text-primary)]">
                                   {e.content}
                                 </span>
-                                {e.hoursSpent != null && (
-                                  <span className="tabular-nums text-[var(--text-muted)]">
-                                    {" "}
-                                    ({e.hoursSpent}h)
-                                  </span>
-                                )}
                               </div>
                             ))}
                           </div>

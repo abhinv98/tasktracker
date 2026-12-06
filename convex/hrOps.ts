@@ -5,7 +5,7 @@ import { getAuthUserId } from "./lib/internalAuth";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { mayRecruitFor, myCandidate, recruitAccess, type RecruitAccess } from "./lib/guards";
-import { ARCHIVED, GONE, addToCandidates, atStep, followCandidate, nextCode, placeInRound, refit, rowsOf, settleTeams, standing, today, withTeam } from "./lib/candidates";
+import { ARCHIVED, GONE, addToCandidates, atStep, callOffInterviews, followCandidate, nextCode, placeInRound, refit, rowsOf, settleTeams, standing, today, withTeam } from "./lib/candidates";
 import { CLOSING, STANDARD, entryStep, fitStage } from "./lib/hirePipeline";
 import { livePositions, loadPipelines, type Pipelines } from "./lib/pipelines";
 import { inScope, scopeOf } from "./lib/recruitScope";
@@ -13,6 +13,7 @@ import { fromIst, icsAttachment, icsInvite } from "./lib/slots";
 import { calendarCall, canWriteCalendar } from "./lib/google";
 import { unseal } from "./lib/echoKey";
 import { withMove } from "./lib/recruitOverview";
+import { counted } from "./lib/applicantCounts";
 import {
   TRACKERS,
   TRACKER_KEYS,
@@ -137,7 +138,8 @@ export const all = query({
     }
     const rows = every
       .filter((r) => isTracker(r.tracker) && (seen ? seen.has(r._id) : true))
-      .map((r) => ({ _id: r._id, tracker: r.tracker as TrackerKey, code: r.code, fields: access.pay ? r.fields : withoutPay(r.tracker as TrackerKey, r.fields) }))
+      // createdAt: when an offer with no sent date is counted on the Overview, and listed (lib/recruitOverview COUNTED).
+      .map((r) => ({ _id: r._id, tracker: r.tracker as TrackerKey, code: r.code, createdAt: r.createdAt, fields: access.pay ? r.fields : withoutPay(r.tracker as TrackerKey, r.fields) }))
       .map((r) => (applied.has(r._id) ? { ...r, fields: { ...r.fields, ...applied.get(r._id)! } } : r))
       // Which pipeline a candidate, or a hiring round, is on, and whose they are.
       .map((r) =>
@@ -180,6 +182,9 @@ export const save = mutation({
     const access = await requireAccess(ctx);
     const { user, full } = access;
     const tracker = trackerFor(args.tracker, full);
+    // Hiring rounds, interviews, assignments and offers are HR's, as the screens that change them are. Someone given
+    // positions writes a candidate's row only, as echo.actionItemToTask does for their next action.
+    if (!full && tracker !== "pipeline") throw new Error("Only HR and super admins can do this");
     const existing = args.id ? await ctx.db.get(args.id) : null;
     if (args.id && (!existing || existing.tracker !== tracker)) throw new Error("Row not found");
     // Someone with positions works inside them: the row as it is, and as it
@@ -214,8 +219,10 @@ export const save = mutation({
     for (const field of TRACKERS[tracker].fields as readonly Field[]) {
       if (field.stamp) fields[field.key] = today();
     }
-    // Written feedback is expected the day after an interview unless HR says otherwise.
-    if (tracker === "interviews" && typeof fields.date === "string" && !fields.feedbackDue) {
+    // Written feedback is expected the day after an interview unless HR says otherwise. Moved to another day,
+    // it is due the day after that one, unless this save says when.
+    const redated = !!existing && fields.date !== existing.fields.date && !("feedbackDue" in args.fields);
+    if (tracker === "interviews" && typeof fields.date === "string" && (!fields.feedbackDue || redated)) {
       fields.feedbackDue = new Date(Date.parse(fields.date) + 86_400_000).toISOString().slice(0, 10);
     }
     // Approving a hiring round is for HR and the founders: from anyone else it stays as it was, or starts pending.
@@ -299,6 +306,7 @@ export const save = mutation({
         updatedAt: now,
       });
       if (tracker === "interviews") await tellInterviewer(ctx, id, {}, fields, user._id);
+      if (tracker === "assignments") await tellReviewer(ctx, id, {}, fields, user._id);
       if (book) await settleTeams(ctx);
       return id;
     }
@@ -314,7 +322,12 @@ export const save = mutation({
     const matters = ["team", "reqId", "job", "roleOriginal", "stage", "status", "hiringStatus"];
     if (book && matters.some((key) => (existing.fields[key] ?? "") !== (fields[key] ?? ""))) await settleTeams(ctx);
     if (tracker === "interviews") await tellInterviewer(ctx, existing._id, existing.fields, fields, user._id);
+    if (tracker === "assignments") await tellReviewer(ctx, existing._id, existing.fields, fields, user._id);
     if (tracker === "pipeline") await followCandidate(ctx, access, existing, { ...hidden, ...fields }, user);
+    // Rejected or withdrawn here by hand: their interviews still to come are off, as when it is done on Positions.
+    if (tracker === "pipeline" && ["Rejected", "Withdrawn"].includes(standing(fields)) && standing(fields) !== standing(existing.fields)) {
+      await callOffInterviews(ctx, new Set([existing._id]), user._id);
+    }
     return existing._id;
   },
 });
@@ -324,6 +337,8 @@ export const remove = mutation({
   handler: async (ctx, { id }): Promise<void> => {
     const access = await requireAccess(ctx);
     const { full } = access;
+    // Deleting is HR's, as the screens that offer it are.
+    if (!full) throw new Error("Only HR and super admins can do this");
     const row = await ctx.db.get(id);
     if (!row) return;
     trackerFor(row.tracker, full);
@@ -385,13 +400,16 @@ export const addApplicants = mutation({
   args: { candidateIds: v.array(v.id("recruitCandidates")), roundId: v.id("hrRecords") },
   handler: async (ctx, { candidateIds, roundId }) => {
     const access = await requireAccess(ctx);
+    // Who goes into a hiring round is HR's call, like the hiring rounds themselves.
+    if (!access.full) throw new Error("Only HR and super admins can do this");
     const { user } = access;
     const round = await ctx.db.get(roundId);
     if (!round || round.tracker !== "rounds" || (!access.full && !inScope(round, access, new Set()))) {
       throw new Error("Hiring round not found");
     }
     const applicants = [];
-    for (const id of candidateIds) {
+    // Once each: someone sent twice would be moved to Shortlisted, and counted, twice.
+    for (const id of new Set(candidateIds)) {
       const c = await ctx.db.get(id);
       if (!c) continue;
       if (!mayRecruitFor(access, c.jobSourceId)) throw new Error("You do not have access to this position");
@@ -405,6 +423,7 @@ export const addApplicants = mutation({
       const from = c.stage ?? "applied";
       if (!["applied", "on_hold", "rejected"].includes(from)) continue;
       await ctx.db.patch(c._id, { stage: "screened", stageUpdatedAt: now });
+      await counted(ctx, c, { ...c, stage: "screened" });
       await ctx.db.insert("recruitActivity", {
         candidateId: c._id,
         kind: "stage",
@@ -416,7 +435,7 @@ export const addApplicants = mutation({
         createdAt: now,
       });
     }
-    return { added, skipped: candidateIds.length - added };
+    return { added, skipped: new Set(candidateIds).size - added };
   },
 });
 
@@ -425,10 +444,9 @@ export const placeShortlisted = mutation({
   args: { roundId: v.id("hrRecords") },
   handler: async (ctx, { roundId }) => {
     const access = await requireAccess(ctx);
+    if (!access.full) throw new Error("Only HR and super admins can do this");
     const round = await ctx.db.get(roundId);
-    if (!round || round.tracker !== "rounds" || (!access.full && !inScope(round, access, new Set()))) {
-      throw new Error("Hiring round not found");
-    }
+    if (!round || round.tracker !== "rounds") throw new Error("Hiring round not found");
     const placed = await placeInRound(ctx, access, round);
     await settleTeams(ctx);
     return { placed };
@@ -484,6 +502,33 @@ async function offNote(ctx: MutationCtx, fields: Fields, by: Id<"users">, what: 
     type: "interview",
     title: `Interview off: ${candidate ? text(candidate.fields, "name") : "a candidate"}`,
     message: `Your interview on ${whenText(text(fields, "date"), text(fields, "time"))} ${what}.`,
+    // It is off: their Calendar shows what they have now.
+    link: "/calendar",
+    triggeredBy: by,
+    read: false,
+    createdAt: Date.now(),
+  });
+}
+
+/** An assignment's reviewer hears in the app when it is given to them, and when the candidate's work comes in, unless they did it themselves. */
+async function tellReviewer(ctx: MutationCtx, id: Id<"hrRecords">, before: Fields, after: Fields, by: Id<"users">) {
+  const reviewer = ctx.db.normalizeId("users", text(after, "reviewer"));
+  const arrived = !!text(after, "submission") && !text(before, "submission");
+  if (!reviewer || reviewer === by || !(arrived || text(after, "reviewer") !== text(before, "reviewer"))) return;
+  const candidateId = ctx.db.normalizeId("hrRecords", text(after, "candidateId"));
+  const candidate = candidateId ? await ctx.db.get(candidateId) : null;
+  const name = (candidate && text(candidate.fields, "name")) || "a candidate";
+  const task = `"${text(after, "task")}"`;
+  const day = (key: string) => (text(after, key) ? whenText(text(after, key), "") : "");
+  await ctx.db.insert("notifications", {
+    recipientId: reviewer,
+    type: "interview",
+    title: `${arrived ? "Assignment handed in" : "Assignment for you to review"}: ${name}`,
+    message: text(after, "submission")
+      ? `${task} is in.${day("reviewDue") ? ` Review it by ${day("reviewDue")}.` : ""} Their work: ${text(after, "submission")}`
+      : `${task} is with them${day("submissionDue") ? `, due back by ${day("submissionDue")}` : ""}. You will hear here when it comes in.`,
+    // Assignments open only for HR and super admins; anyone else has no page that shows one.
+    link: (await ctx.db.get(reviewer).then((u) => u?.isHR === true || u?.isSuperAdmin === true)) ? `/recruitment/t/assignments?open=${id}` : undefined,
     triggeredBy: by,
     read: false,
     createdAt: Date.now(),
@@ -529,8 +574,10 @@ export async function tellInterviewer(
   // Back on after being called off: it is planned afresh, as a new one is.
   const revived = ["Cancelled", "Rescheduled"].includes(text(before, "status")) && text(after, "date") >= today();
   if (!revived && ["interviewer", "date", "time"].every((key) => text(before, key) === text(after, key))) {
-    // Only how to join changed (a link typed in, in person now): the candidate is told that.
-    if (invite && ["meetLink", "mode"].some((key) => text(before, key) !== text(after, key))) await ctx.scheduler.runAfter(0, internal.booking.tellCandidate, { id, by });
+    // Only how to join changed (a link typed in, in person now): the candidate is told that. Another mode is planned
+    // afresh as well, so a Meet event made for it leaves the interviewer's calendar, or one is made (planInterview).
+    if (invite && text(before, "mode") !== text(after, "mode")) await ctx.scheduler.runAfter(0, internal.hrOps.planInterview, { id, by });
+    else if (invite && text(before, "meetLink") !== text(after, "meetLink")) await ctx.scheduler.runAfter(0, internal.booking.tellCandidate, { id, by });
     return;
   }
   const interviewer = ctx.db.normalizeId("users", text(after, "interviewer"));
@@ -540,6 +587,8 @@ export async function tellInterviewer(
       type: "interview",
       title: `Interview: ${candidate ? text(candidate.fields, "name") : "a candidate"}${text(after, "round") ? ` (${text(after, "round")})` : ""}`,
       message: `${whenText(text(after, "date"), text(after, "time"))}${text(after, "mode") ? `, ${text(after, "mode")}` : ""}. It is on your dashboard under Your interviews, where you also give your feedback afterwards.`,
+      // The interview's own page, as Your interviews opens it: its interviewer can open it whatever their role.
+      link: `/interview/${id}`,
       triggeredBy: by,
       read: false,
       createdAt: Date.now(),
@@ -631,7 +680,8 @@ export const planInterview = internalAction({
     if (it && !it.booked && it.status === "Planned" && secret) {
       const open = (sealed: string | null) => (sealed ? unseal(sealed, secret).catch(() => null) : null);
       // On someone else's calendar from before the interviewer changed: it comes off there, whatever this interview is now.
-      const old = await open(it.oldSealed);
+      // On the interviewer's own, it comes off when the interview is no longer online (in person or by phone now).
+      const old = (await open(it.oldSealed)) ?? (!online && it.sameOwner ? await open(it.sealed) : null);
       const dropped = !!old && !!it.eventId && (await calendarCall(old, `events/${encodeURIComponent(it.eventId)}?sendUpdates=none`, { method: "DELETE" })).status === "ok";
       let made = false;
       const refresh = it.interviewerId && it.date && /^\d\d:\d\d$/.test(it.time) && online ? await open(it.sealed) : null;
@@ -752,6 +802,10 @@ async function interviewDetail(ctx: QueryCtx, r: Doc<"hrRecords">, me: Id<"users
   return {
     ...(await interviewCard(ctx, r)),
     mine,
+    /** What was said on it: the verdict, "No show", or "Feedback given" where HR wrote it in with no verdict picked;
+     *  "" while it still waits for feedback. The Calendar and the interview's own page both read it, so neither asks
+     *  for feedback that was already given (giveFeedback would refuse it). */
+    said: saidOn(r.fields) || (r.fields.feedbackReceived ? "Feedback given" : ""),
     interviewer: interviewerId ? ((await ctx.db.get(interviewerId))?.name ?? "") : "",
     // For HR and super admins, whose Calendar can show one interviewer's interviews (calendarPeople).
     ...(access?.full ? { interviewerId } : {}),
@@ -766,7 +820,7 @@ async function interviewDetail(ctx: QueryCtx, r: Doc<"hrRecords">, me: Id<"users
 
 /**
  * The page an interviewer lands on after the call (/interview/<id>): the interview and its candidate, and
- * what was already said on it, so nobody is asked twice. `said` is the verdict or "No show"; "" while it waits.
+ * what was already said on it, so nobody is asked twice. `said` is as interviewDetail gives it; "" while it waits.
  */
 export const interviewAfter = query({
   args: { id: v.string() },
@@ -777,7 +831,7 @@ export const interviewAfter = query({
     const row = rowId ? await ctx.db.get(rowId) : null;
     if (!me || me.role === "client" || me.isReviewer === true || !row || row.tracker !== "interviews") return null;
     const detail = await interviewDetail(ctx, row, me._id, await recruitAccess(ctx));
-    return detail && { ...detail, said: saidOn(row.fields), feedback: text(row.fields, "feedback") };
+    return detail && { ...detail, feedback: text(row.fields, "feedback") };
   },
 });
 
@@ -904,6 +958,7 @@ async function feedbackGiven(ctx: MutationCtx, me: Doc<"users">, candidateId: un
       type: "interview",
       title: `${said}: ${text(candidate.fields, "name") || "a candidate"}`,
       message: `${by} gave feedback${round ? ` after ${round.slice(0, 60)}` : ""}. Open them under Candidates to decide what happens next.`,
+      link: `/recruitment/t/pipeline?open=${candidate._id}`,
       triggeredBy: me._id,
       read: false,
       createdAt: Date.now(),
@@ -914,11 +969,14 @@ async function feedbackGiven(ctx: MutationCtx, me: Doc<"users">, candidateId: un
 /** The applicant on Candidates, still in play and theirs to work on. */
 async function liveCandidates(ctx: MutationCtx, access: RecruitAccess, applicantId: Id<"recruitCandidates">) {
   const applicant = await ctx.db.get(applicantId);
-  if (!applicant || !mayRecruitFor(access, applicant.jobSourceId)) throw new Error("Applicant not found");
+  if (!applicant) throw new Error("Applicant not found");
+  // Their rows this person may work on decide (myCandidate goes by the hiring round's position): HR can put
+  // someone who applied for one position into another's round, and whoever hires for that one gives feedback.
   const live = [];
   for (const r of await rowsOf(ctx, "pipeline")) {
     if (r.fields.applicantId === applicantId && standing(r.fields) === "Active" && (access.full || (await myCandidate(ctx, r._id, access)))) live.push(r);
   }
+  if (live.length === 0 && !mayRecruitFor(access, applicant.jobSourceId)) throw new Error("Applicant not found");
   if (live.length === 0) throw new Error("Shortlist them first. Feedback goes on someone who is shortlisted.");
   return live;
 }

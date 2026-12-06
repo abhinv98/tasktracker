@@ -1,5 +1,5 @@
 import { getAuthUserId } from "./lib/internalAuth";
-import { mutation, query } from "./_generated/server";
+import { mutation, query, type MutationCtx } from "./_generated/server";
 import { v } from "convex/values";
 import {
   applyClientApproval,
@@ -13,6 +13,11 @@ import {
 import type { Id } from "./_generated/dataModel";
 import { cascadeDeleteTask } from "./lib/cascadeDeleteTask";
 import { reopenBriefForNewTask } from "./lib/syncBriefStatus";
+import { normalizeDeadlineToEndOfDay } from "./lib/endOfDay";
+import { managesBrand, requireAdmin, requireBrandManager } from "./lib/guards";
+import { recomputeBriefDeadline } from "./lib/recomputeBriefDeadline";
+import { tagForOversight } from "./lib/tagForOversight";
+import { stopTaskTimers } from "./lib/stopTaskTimers";
 
 /** Newest first; equal timestamps keep creation order (what a stable sort of
  *  the whole table gave). Mirrored in scripts/clientPortalScans.check.ts. */
@@ -23,6 +28,15 @@ function newestActivity<T extends { timestamp: number; _creationTime: number }>(
   return [...rows]
     .sort((a, b) => b.timestamp - a.timestamp || a._creationTime - b._creationTime)
     .slice(0, n);
+}
+
+/** What is put in front of a brand's client is for that brand's own managers and super admins.
+ *  A task in a brief with no brand stays open to any brand manager, as sendToClient. */
+async function requireTaskBrandManager(ctx: MutationCtx, taskId: Id<"tasks">) {
+  const task = await ctx.db.get(taskId);
+  if (!task) throw new Error("Task not found");
+  const brandId = (await ctx.db.get(task.briefId))?.brandId;
+  return brandId ? await requireBrandManager(ctx, brandId) : await requireAdmin(ctx);
 }
 
 function generateToken(): string {
@@ -40,11 +54,8 @@ export const generateJsrLink = mutation({
     label: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) throw new Error("Not authenticated");
-    const user = await ctx.db.get(userId);
-    if (!user || user.role !== "admin")
-      throw new Error("Only admins can generate JSR links");
+    // The link lets its holder approve work as the client, so it is for the brand's own managers.
+    const { _id: userId } = await requireBrandManager(ctx, args.brandId);
 
     const token = generateToken();
     return await ctx.db.insert("jsrLinks", {
@@ -64,7 +75,7 @@ export const listJsrLinks = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
     const user = await ctx.db.get(userId);
-    if (!user || user.role !== "admin") return [];
+    if (!user || user.role !== "admin" || !(await managesBrand(ctx, user, brandId))) return [];
 
     return await ctx.db
       .query("jsrLinks")
@@ -79,10 +90,7 @@ export const updateJsrHiddenSections = mutation({
     hiddenSections: v.array(v.string()),
   },
   handler: async (ctx, { brandId, hiddenSections }) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) throw new Error("Not authenticated");
-    const user = await ctx.db.get(userId);
-    if (!user || user.role !== "admin") throw new Error("Not authorized");
+    await requireBrandManager(ctx, brandId);
 
     const activeLinks = await ctx.db
       .query("jsrLinks")
@@ -102,10 +110,7 @@ export const updateJsrCalendarMonth = mutation({
     calendarMonth: v.string(),
   },
   handler: async (ctx, { brandId, calendarMonth }) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) throw new Error("Not authenticated");
-    const user = await ctx.db.get(userId);
-    if (!user || user.role !== "admin") throw new Error("Not authorized");
+    await requireBrandManager(ctx, brandId);
 
     const activeLinks = await ctx.db
       .query("jsrLinks")
@@ -125,15 +130,12 @@ export const deactivateJsrLink = mutation({
     deleteTasks: v.optional(v.boolean()),
   },
   handler: async (ctx, { jsrLinkId, deleteTasks }) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) throw new Error("Not authenticated");
-    const user = await ctx.db.get(userId);
-    if (!user || user.role !== "admin")
-      throw new Error("Not authorized");
+    const jsrLink = await ctx.db.get(jsrLinkId);
+    if (!jsrLink) throw new Error("This link no longer exists");
+    await requireBrandManager(ctx, jsrLink.brandId);
 
     await ctx.db.patch(jsrLinkId, { isActive: false });
 
-    const jsrLink = await ctx.db.get(jsrLinkId);
     // Portal Messages and remark threads share these tables with the brand's
     // client portal, which keeps its history while deactivated. Only purge
     // when the brand has no portal at all.
@@ -553,6 +555,7 @@ export const addClientTask = mutation({
         type: "jsr_task_added",
         title: "New client request",
         message: `Client${taskData.clientName ? ` (${taskData.clientName})` : ""} added a task "${taskData.title}" for ${brandName}`,
+        link: `/client-requests?open=${taskId}`,
         triggeredBy: jsrLink.createdBy,
         read: false,
         createdAt: Date.now(),
@@ -569,7 +572,7 @@ export const listClientTasks = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
     const user = await ctx.db.get(userId);
-    if (!user || user.role !== "admin") return [];
+    if (!user || user.role !== "admin" || !(await managesBrand(ctx, user, brandId))) return [];
 
     const tasks = await ctx.db
       .query("jsrClientTasks")
@@ -601,14 +604,9 @@ export const reassignClientTask = mutation({
     assigneeId: v.id("users"),
   },
   handler: async (ctx, { clientTaskId, assigneeId }) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) throw new Error("Not authenticated");
-    const user = await ctx.db.get(userId);
-    if (!user || user.role !== "admin")
-      throw new Error("Not authorized");
-
     const clientTask = await ctx.db.get(clientTaskId);
     if (!clientTask) throw new Error("Task not found");
+    const userId = (await requireBrandManager(ctx, clientTask.brandId))._id;
     if (!clientTask.linkedTaskId) throw new Error("Task has not been accepted yet");
 
     if (await ctx.db.get(clientTask.linkedTaskId)) {
@@ -640,18 +638,23 @@ export const updateClientTaskDeadline = mutation({
     finalDeadline: v.number(),
   },
   handler: async (ctx, { taskId, finalDeadline }) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) throw new Error("Not authenticated");
-    const user = await ctx.db.get(userId);
-    if (!user || user.role !== "admin")
-      throw new Error("Not authorized");
+    const clientTask = await ctx.db.get(taskId);
+    if (!clientTask) throw new Error("Task not found");
+    await requireBrandManager(ctx, clientTask.brandId);
 
     await ctx.db.patch(taskId, { finalDeadline });
 
-    // Sync deadline to linked real task
-    const clientTask = await ctx.db.get(taskId);
-    if (clientTask?.linkedTaskId && (await ctx.db.get(clientTask.linkedTaskId))) {
-      await ctx.db.patch(clientTask.linkedTaskId, { deadline: finalDeadline });
+    // Sync deadline to linked real task: due at the end of the client's day, like every other task.
+    const linked = clientTask.linkedTaskId ? await ctx.db.get(clientTask.linkedTaskId) : null;
+    if (linked) {
+      await ctx.db.patch(linked._id, {
+        deadline: normalizeDeadlineToEndOfDay(finalDeadline),
+        // A new deadline starts overdue tracking afresh, as tasks.updateTask does.
+        overdueAcknowledged: undefined,
+        overdueContacted: undefined,
+        overdueContactDenied: undefined,
+      });
+      await recomputeBriefDeadline(ctx, linked.briefId);
     }
   },
 });
@@ -718,13 +721,9 @@ export const acceptClientRequest = mutation({
     ),
   },
   handler: async (ctx, { requestId, tag, assigneeId, destination }) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) throw new Error("Not authenticated");
-    const user = await ctx.db.get(userId);
-    if (!user || user.role !== "admin") throw new Error("Not authorized");
-
     const request = await ctx.db.get(requestId);
     if (!request) throw new Error("Request not found");
+    const userId = (await requireBrandManager(ctx, request.brandId))._id;
     // A request whose task was deleted from its brief can be accepted again.
     if (request.linkedTaskId && (await ctx.db.get(request.linkedTaskId)))
       throw new Error("Already accepted");
@@ -743,6 +742,8 @@ export const acceptClientRequest = mutation({
       .filter((u): u is string => !!u);
 
     const assignee = assigneeId ?? userId;
+    const deadline =
+      request.finalDeadline !== undefined ? normalizeDeadlineToEndOfDay(request.finalDeadline) : undefined;
     let briefId: Id<"briefs">;
     let taskId: Id<"tasks">;
 
@@ -771,7 +772,7 @@ export const acceptClientRequest = mutation({
         sortOrder: maxOrder + 1000,
         duration: "1d",
         durationMinutes: 480,
-        deadline: request.finalDeadline,
+        deadline,
         platform: destination.platform ?? "TBD",
         contentType: destination.contentType ?? "Post",
         postDate: destination.postDate,
@@ -812,7 +813,7 @@ export const acceptClientRequest = mutation({
           createdBy: userId,
           assignedManagerId: userId,
           globalPriority: maxPriority + 1,
-          deadline: request.finalDeadline,
+          deadline,
           brandId: request.brandId,
         });
         await ctx.db.insert("activityLog", {
@@ -838,13 +839,21 @@ export const acceptClientRequest = mutation({
         sortOrder: existingTasks.length,
         duration: "2 Hours",
         durationMinutes: 120,
-        deadline: request.finalDeadline,
+        deadline,
         ...(assigneeId ? { assignedAt: Date.now() } : {}),
         ...(tag?.trim() ? { tag: tag.trim() } : {}),
         ...(referenceLinks.length > 0 ? { referenceLinks } : {}),
       });
     }
 
+    await tagForOversight(ctx, {
+      taskId,
+      briefId,
+      assigneeId: assignee,
+      assignedBy: userId,
+      source: destination.kind === "calendar" ? "content_calendar" : "individual_task",
+    });
+    await recomputeBriefDeadline(ctx, briefId);
     await reopenBriefForNewTask(ctx, briefId);
 
     await ctx.db.patch(requestId, {
@@ -887,13 +896,9 @@ export const acceptClientRequest = mutation({
 export const holdClientRequest = mutation({
   args: { requestId: v.id("jsrClientTasks") },
   handler: async (ctx, { requestId }) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) throw new Error("Not authenticated");
-    const user = await ctx.db.get(userId);
-    if (!user || user.role !== "admin") throw new Error("Not authorized");
-
     const request = await ctx.db.get(requestId);
     if (!request) throw new Error("Request not found");
+    const userId = (await requireBrandManager(ctx, request.brandId))._id;
     if (request.status !== "pending_review")
       throw new Error("Only pending requests can be held");
 
@@ -909,13 +914,9 @@ export const holdClientRequest = mutation({
 export const resumeClientRequest = mutation({
   args: { requestId: v.id("jsrClientTasks") },
   handler: async (ctx, { requestId }) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) throw new Error("Not authenticated");
-    const user = await ctx.db.get(userId);
-    if (!user || user.role !== "admin") throw new Error("Not authorized");
-
     const request = await ctx.db.get(requestId);
     if (!request) throw new Error("Request not found");
+    await requireBrandManager(ctx, request.brandId);
     if (request.status !== "on_hold") throw new Error("Request is not on hold");
 
     await ctx.db.patch(requestId, {
@@ -940,14 +941,9 @@ export const updateClientTaskStatus = mutation({
     tag: v.optional(v.string()),
   },
   handler: async (ctx, { taskId, status, tag }) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) throw new Error("Not authenticated");
-    const user = await ctx.db.get(userId);
-    if (!user || user.role !== "admin")
-      throw new Error("Not authorized");
-
     const clientTask = await ctx.db.get(taskId);
     if (!clientTask) throw new Error("Task not found");
+    const userId = (await requireBrandManager(ctx, clientTask.brandId))._id;
 
     await ctx.db.patch(taskId, { status });
 
@@ -966,6 +962,8 @@ export const updateClientTaskStatus = mutation({
         (b) => b.brandId === clientTask.brandId && b.title === briefTitle && b.status !== "archived"
       );
 
+      const deadline =
+        clientTask.finalDeadline !== undefined ? normalizeDeadlineToEndOfDay(clientTask.finalDeadline) : undefined;
       let briefId;
       if (brief) {
         briefId = brief._id;
@@ -981,7 +979,7 @@ export const updateClientTaskStatus = mutation({
           createdBy: userId,
           assignedManagerId: userId,
           globalPriority: maxPriority + 1,
-          deadline: clientTask.finalDeadline,
+          deadline,
           brandId: clientTask.brandId,
         });
       }
@@ -1009,12 +1007,20 @@ export const updateClientTaskStatus = mutation({
         sortOrder: existingTasks.length,
         duration: "2 Hours",
         durationMinutes: 120,
-        deadline: clientTask.finalDeadline,
+        deadline,
         ...(tag?.trim() ? { tag: tag.trim() } : {}),
         ...(referenceLinks.length > 0 ? { referenceLinks } : {}),
       });
 
       await ctx.db.patch(taskId, { linkedTaskId: realTaskId, linkedBriefId: briefId });
+      await tagForOversight(ctx, {
+        taskId: realTaskId,
+        briefId,
+        assigneeId: userId,
+        assignedBy: userId,
+        source: "individual_task",
+      });
+      await recomputeBriefDeadline(ctx, briefId);
       await reopenBriefForNewTask(ctx, briefId);
     }
 
@@ -1041,6 +1047,7 @@ export const updateClientTaskStatus = mutation({
           status: mappedStatus as "pending" | "in-progress" | "review" | "done",
           ...(status === "completed" ? { completedAt: Date.now() } : {}),
         });
+        if (status === "completed") await stopTaskTimers(ctx, clientTask.linkedTaskId);
         // An explicit request-level status change IS a publish: the admin is
         // deliberately setting what the client should see.
         await ctx.db.patch(taskId, { publishedTaskStatus: mappedStatus });
@@ -1056,13 +1063,9 @@ export const updateClientTaskStatus = mutation({
 export const publishClientTaskStatus = mutation({
   args: { clientTaskId: v.id("jsrClientTasks") },
   handler: async (ctx, { clientTaskId }) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) throw new Error("Not authenticated");
-    const user = await ctx.db.get(userId);
-    if (!user || user.role !== "admin") throw new Error("Not authorized");
-
     const clientTask = await ctx.db.get(clientTaskId);
     if (!clientTask) throw new Error("Client request not found");
+    await requireBrandManager(ctx, clientTask.brandId);
     if (!clientTask.linkedTaskId) throw new Error("Request has no linked task yet");
     const task = await ctx.db.get(clientTask.linkedTaskId);
     if (!task) throw new Error("Linked task no longer exists");
@@ -1086,14 +1089,9 @@ export const publishClientTaskStatus = mutation({
 export const deleteClientTask = mutation({
   args: { clientTaskId: v.id("jsrClientTasks") },
   handler: async (ctx, { clientTaskId }) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) throw new Error("Not authenticated");
-    const user = await ctx.db.get(userId);
-    if (!user || user.role !== "admin")
-      throw new Error("Not authorized");
-
     const clientTask = await ctx.db.get(clientTaskId);
     if (!clientTask) throw new Error("Client task not found");
+    await requireBrandManager(ctx, clientTask.brandId);
 
     if (clientTask.linkedTaskId) {
       const realTask = await ctx.db.get(clientTask.linkedTaskId);
@@ -1127,11 +1125,9 @@ export const setCumulativeDeadline = mutation({
     deadline: v.number(),
   },
   handler: async (ctx, { jsrLinkId, deadline }) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) throw new Error("Not authenticated");
-    const user = await ctx.db.get(userId);
-    if (!user || user.role !== "admin")
-      throw new Error("Not authorized");
+    const jsrLink = await ctx.db.get(jsrLinkId);
+    if (!jsrLink) throw new Error("This link no longer exists");
+    await requireBrandManager(ctx, jsrLink.brandId);
 
     const tasks = await ctx.db
       .query("jsrClientTasks")
@@ -1180,11 +1176,8 @@ export const sendManagerMessage = mutation({
     content: v.string(),
   },
   handler: async (ctx, { brandId, content }) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) throw new Error("Not authenticated");
-    const user = await ctx.db.get(userId);
-    if (!user || user.role !== "admin")
-      throw new Error("Not authorized");
+    const user = await requireBrandManager(ctx, brandId);
+    const userId = user._id;
 
     const jsrLinks = await ctx.db
       .query("jsrLinks")
@@ -1216,7 +1209,7 @@ export const listJsrMessages = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
     const user = await ctx.db.get(userId);
-    if (!user || user.role !== "admin") return [];
+    if (!user || user.role !== "admin" || !(await managesBrand(ctx, user, brandId))) return [];
 
     const messages = await ctx.db
       .query("jsrMessages")
@@ -1263,11 +1256,8 @@ export const addManagerRemark = mutation({
     content: v.string(),
   },
   handler: async (ctx, { deliverableId, brandId, content }) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) throw new Error("Not authenticated");
-    const user = await ctx.db.get(userId);
-    if (!user || user.role !== "admin")
-      throw new Error("Not authorized");
+    const user = await requireBrandManager(ctx, brandId);
+    const userId = user._id;
 
     await ctx.db.insert("jsrRemarks", {
       deliverableId,
@@ -1289,13 +1279,7 @@ export const markNeedsClientInput = mutation({
     message: v.string(),
   },
   handler: async (ctx, { taskId, message }) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) throw new Error("Not authenticated");
-    const user = await ctx.db.get(userId);
-    if (!user || user.role !== "admin") throw new Error("Not authorized");
-
-    const task = await ctx.db.get(taskId);
-    if (!task) throw new Error("Task not found");
+    await requireTaskBrandManager(ctx, taskId);
 
     await ctx.db.patch(taskId, {
       needsClientInput: true,
@@ -1307,10 +1291,7 @@ export const markNeedsClientInput = mutation({
 export const clearClientInputFlag = mutation({
   args: { taskId: v.id("tasks") },
   handler: async (ctx, { taskId }) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) throw new Error("Not authenticated");
-    const user = await ctx.db.get(userId);
-    if (!user || user.role !== "admin") throw new Error("Not authorized");
+    await requireTaskBrandManager(ctx, taskId);
 
     await ctx.db.patch(taskId, {
       needsClientInput: false,
@@ -1333,6 +1314,9 @@ export const sendToClient = mutation({
 
     const task = await ctx.db.get(deliverable.taskId);
     if (!task || !task.clientFacing) throw new Error("Task is not client-facing");
+    // Sending to the client is the brand's own managers' call, like its final approval.
+    const brandId = (await ctx.db.get(task.briefId))?.brandId;
+    if (brandId && !(await managesBrand(ctx, user, brandId))) throw new Error("Only this brand's managers can do this");
 
     await ctx.db.patch(deliverableId, {
       clientStatus: "pending_client",
@@ -1425,7 +1409,9 @@ export const listBrandTasksForClient = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
     const user = await ctx.db.get(userId);
-    if (!user || user.role !== "admin") return [];
+    // Carries what was asked of the client and how the client reviewed: the brand's own managers only.
+    // Other managers still see these tasks in the brand's briefs.
+    if (!user || user.role !== "admin" || !(await managesBrand(ctx, user, brandId))) return [];
 
     const brandBriefs = (
       await ctx.db
@@ -1527,7 +1513,7 @@ export const listJsrRemarks = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
     const user = await ctx.db.get(userId);
-    if (!user || user.role !== "admin") return [];
+    if (!user || user.role !== "admin" || !(await managesBrand(ctx, user, brandId))) return [];
 
     const remarks = await ctx.db
       .query("jsrRemarks")
@@ -1557,11 +1543,7 @@ export const listJsrRemarks = query({
 export const generateIntakeLink = mutation({
   args: { brandId: v.id("brands"), label: v.optional(v.string()) },
   handler: async (ctx, args) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) throw new Error("Not authenticated");
-    const user = await ctx.db.get(userId);
-    if (!user || user.role !== "admin")
-      throw new Error("Only admins can generate intake links");
+    const userId = (await requireBrandManager(ctx, args.brandId))._id;
 
     const token = generateToken();
     return await ctx.db.insert("jsrLinks", {
@@ -1627,7 +1609,7 @@ export const getIntakeByToken = query({
 });
 
 /** Brand ids the current admin may see client requests for. null = all (super admin). */
-async function visibleBrandIdsForRequests(
+export async function visibleBrandIdsForRequests(
   ctx: any,
   userId: string
 ): Promise<Set<string> | null> {

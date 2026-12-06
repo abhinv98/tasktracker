@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useState, useCallback, createContext, useContext } from "react";
+import { createPortal } from "react-dom";
 import { CheckCircle2, XCircle, Info, X } from "lucide-react";
+import { useTopDialog } from "./Modal";
 
 type ToastType = "success" | "error" | "info";
 
@@ -9,6 +11,9 @@ type ToastType = "success" | "error" | "info";
 interface ToastAction {
   label: string;
   onClick: () => void;
+  /** How long the offer stands, for an action that only makes sense for a moment (Undo). Without it the toast stays
+   *  until it is closed. */
+  seconds?: number;
 }
 
 interface ToastItem {
@@ -60,6 +65,17 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
+  // With a dialog open the stack is drawn inside it: outside, it would sit under the dialog's backdrop, and
+  // its buttons could not be clicked.
+  const dialog = useTopDialog();
+  const stack = (
+    <div className="fixed bottom-4 left-4 right-4 z-[80] flex flex-col items-center gap-2 pointer-events-none">
+      {toasts.map((t) => (
+        <ToastMessage key={t.id} item={t} onDismiss={() => dismiss(t.id)} />
+      ))}
+    </div>
+  );
+
   return (
     <ToastContext.Provider value={{ toast }}>
       {children}
@@ -82,12 +98,9 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
       {/* Not aria-hidden: it holds a real dismiss button, and hiding focusable
           content from AT is its own bug. It sits outside any live region, so
           it stays silent on insert and the regions above do the announcing. */}
-      {/* Top-right, under the top bar: bottom-right sat on top of side panels' sticky Save buttons. */}
-      <div className="fixed top-16 right-4 z-[80] flex flex-col gap-2 pointer-events-none">
-        {toasts.map((t) => (
-          <ToastMessage key={t.id} item={t} onDismiss={() => dismiss(t.id)} />
-        ))}
-      </div>
+      {/* At the foot of the screen, in the middle: clear of the bell and the account menu at the top right, and of a
+          side panel's Save button at the bottom right (which the bottom-right corner used to cover). */}
+      {dialog ? createPortal(stack, dialog) : stack}
     </ToastContext.Provider>
   );
 }
@@ -99,36 +112,31 @@ function ToastMessage({ item, onDismiss }: { item: ToastItem; onDismiss: () => v
   // the user is looking at the form is a support message later. So does a
   // toast with an action: it brings something to act on. Hovering holds the
   // others open so a long message can actually be read.
-  const stays = item.type === "error" || !!item.action;
+  const stays = item.type === "error" || (!!item.action && item.action.seconds === undefined);
+  const ms = (item.action?.seconds ?? 3.5) * 1000;
   useEffect(() => {
     if (stays || paused) return;
-    const timer = setTimeout(onDismiss, 3500);
+    const timer = setTimeout(onDismiss, ms);
     return () => clearTimeout(timer);
-  }, [onDismiss, stays, paused]);
+  }, [onDismiss, stays, paused, ms]);
 
+  // A dark card: it stands off any page behind it without a border or a stripe, and the kind is told by its
+  // icon alone, a tick, a cross or a note, in a colour bright enough to read on the dark.
   const ICONS = {
-    success: <CheckCircle2 className="h-4 w-4 text-[var(--accent-employee-text)]" />,
-    error: <XCircle className="h-4 w-4 text-[var(--danger)]" />,
-    info: <Info className="h-4 w-4 text-[var(--accent-admin-text)]" />,
-  };
-
-  // Tinted surface instead of the old 3px left stripe — same semantics, and it
-  // reads as a designed state rather than a tacked-on accent bar.
-  const SURFACE = {
-    success: "bg-[var(--accent-employee-dim)] border-[var(--accent-employee)]/30",
-    error: "bg-[var(--danger-dim)] border-[var(--danger)]/30",
-    info: "bg-white border-[var(--border)]",
+    success: <CheckCircle2 className="h-4 w-4 text-[var(--accent-employee)]" />,
+    error: <XCircle className="h-4 w-4 text-[#ff8a7a]" />,
+    info: <Info className="h-4 w-4 text-[var(--accent-admin)]" />,
   };
 
   return (
     <div
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
-      className={`pointer-events-auto flex items-start gap-2.5 px-4 py-3 rounded-lg shadow-lg border ${SURFACE[item.type]} animate-slideInRight min-w-[260px] max-w-[380px]`}
+      className="pointer-events-auto flex items-start gap-2.5 px-4 py-3 rounded-xl shadow-lg bg-[#1c1c1b] animate-scaleIn min-w-[260px] max-w-[380px]"
     >
       <div className="shrink-0 mt-0.5">{ICONS[item.type]}</div>
       <div className="flex-1 min-w-0">
-        <p className="text-[13px] text-[var(--text-primary)] leading-snug whitespace-pre-wrap break-words">
+        <p className="text-[13px] text-white leading-snug whitespace-pre-wrap break-words">
           {item.message}
         </p>
         {item.action && (
@@ -138,7 +146,7 @@ function ToastMessage({ item, onDismiss }: { item: ToastItem; onDismiss: () => v
               item.action!.onClick();
               onDismiss();
             }}
-            className="mt-1.5 text-[13px] font-medium text-[var(--accent-admin-text)] hover:underline underline-offset-2"
+            className="mt-1.5 text-[13px] font-medium text-white underline decoration-white/40 underline-offset-2 hover:decoration-white"
           >
             {item.action.label}
           </button>
@@ -147,7 +155,7 @@ function ToastMessage({ item, onDismiss }: { item: ToastItem; onDismiss: () => v
       <button
         onClick={onDismiss}
         aria-label="Dismiss notification"
-        className="shrink-0 text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
+        className="shrink-0 text-white/60 hover:text-white transition-colors"
       >
         <X className="h-3.5 w-3.5" />
       </button>

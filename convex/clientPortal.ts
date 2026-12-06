@@ -1,7 +1,7 @@
 import { mutation, query, MutationCtx, QueryCtx } from "./_generated/server";
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
-import { requireAdmin, requireClient, requireInternalUser, ClientUser } from "./lib/guards";
+import { canViewTask, managesBrand, requireAdmin, requireBrandManager, requireClient, requireInternalUser, ClientUser } from "./lib/guards";
 import {
   applyClientApproval,
   applyClientChangesRequested,
@@ -219,6 +219,7 @@ async function notifyBrandTeam(
     message: string;
     briefId?: Id<"briefs">;
     taskId?: Id<"tasks">;
+    link?: string;
     triggeredBy: Id<"users">;
   }
 ) {
@@ -241,6 +242,7 @@ async function notifyBrandTeam(
       message: payload.message,
       briefId: payload.briefId,
       taskId: payload.taskId,
+      link: payload.link,
       triggeredBy: payload.triggeredBy,
       read: false,
       createdAt: Date.now(),
@@ -260,7 +262,7 @@ async function notifyBrandTeam(
 export const generatePortalLink = mutation({
   args: { brandId: v.id("brands") },
   handler: async (ctx, { brandId }) => {
-    const user = await requireAdmin(ctx);
+    const user = await requireBrandManager(ctx, brandId);
     const brand = await ctx.db.get(brandId);
     if (!brand) throw new Error("Brand not found");
 
@@ -306,7 +308,7 @@ export const generatePortalLink = mutation({
 export const getActivePortal = query({
   args: { brandId: v.id("brands") },
   handler: async (ctx, { brandId }) => {
-    await requireAdmin(ctx);
+    if (!(await managesBrand(ctx, await requireAdmin(ctx), brandId))) return null;
     return await getActivePortalForBrand(ctx, brandId);
   },
 });
@@ -314,7 +316,9 @@ export const getActivePortal = query({
 export const deactivatePortal = mutation({
   args: { portalId: v.id("clientPortals") },
   handler: async (ctx, { portalId }) => {
-    await requireAdmin(ctx);
+    const portal = await ctx.db.get(portalId);
+    if (!portal) throw new Error("This portal no longer exists");
+    await requireBrandManager(ctx, portal.brandId);
     // No cascade deletes — remarks, requests and activity survive re-activation.
     await ctx.db.patch(portalId, { isActive: false, deactivatedAt: Date.now() });
   },
@@ -329,7 +333,7 @@ export const updatePortalConfig = mutation({
     visibleCalendarMonths: v.optional(v.union(v.array(v.string()), v.null())),
   },
   handler: async (ctx, { brandId, hiddenTabs, calendarMonth, visibleCalendarMonths }) => {
-    await requireAdmin(ctx);
+    await requireBrandManager(ctx, brandId);
     const portal = await getActivePortalForBrand(ctx, brandId);
     if (!portal) throw new Error("No active portal for this brand");
     await ctx.db.patch(portal._id, {
@@ -347,7 +351,7 @@ export const updatePortalConfig = mutation({
 export const listBrandCalendarMonths = query({
   args: { brandId: v.id("brands") },
   handler: async (ctx, { brandId }) => {
-    await requireAdmin(ctx);
+    if (!(await managesBrand(ctx, await requireAdmin(ctx), brandId))) return [];
     const { brandBriefs, brandTasks } = await brandBriefsAndTasks(ctx, brandId);
     const ccBriefIds = new Set(
       brandBriefs.filter((b) => b.briefType === "content_calendar").map((b) => b._id)
@@ -364,7 +368,7 @@ export const listBrandCalendarMonths = query({
 export const listClientActivity = query({
   args: { brandId: v.id("brands"), limit: v.optional(v.number()) },
   handler: async (ctx, { brandId, limit }) => {
-    await requireInternalUser(ctx);
+    if (!(await managesBrand(ctx, await requireInternalUser(ctx), brandId))) return [];
     const rows = await ctx.db
       .query("clientActivity")
       .withIndex("by_brand_time", (q) => q.eq("brandId", brandId))
@@ -397,7 +401,7 @@ export const addDeckItem = mutation({
     requiresApproval: v.boolean(),
   },
   handler: async (ctx, args) => {
-    const user = await requireAdmin(ctx);
+    const user = await requireBrandManager(ctx, args.brandId);
     const existing = await ctx.db
       .query("clientDeckItems")
       .withIndex("by_brand", (q) => q.eq("brandId", args.brandId))
@@ -425,9 +429,9 @@ export const updateDeckItem = mutation({
     isVisible: v.optional(v.boolean()),
   },
   handler: async (ctx, { deckItemId, ...patch }) => {
-    await requireAdmin(ctx);
     const item = await ctx.db.get(deckItemId);
     if (!item) throw new Error("Deck item not found");
+    await requireBrandManager(ctx, item.brandId);
 
     const updates: Record<string, unknown> = { updatedAt: Date.now() };
     for (const [k, val] of Object.entries(patch)) {
@@ -449,7 +453,9 @@ export const updateDeckItem = mutation({
 export const deleteDeckItem = mutation({
   args: { deckItemId: v.id("clientDeckItems") },
   handler: async (ctx, { deckItemId }) => {
-    await requireAdmin(ctx);
+    const item = await ctx.db.get(deckItemId);
+    if (!item) return;
+    await requireBrandManager(ctx, item.brandId);
     // Drop the item's comment thread too, or it lingers in the Feedback Log.
     const remarks = await ctx.db
       .query("jsrRemarks")
@@ -460,11 +466,11 @@ export const deleteDeckItem = mutation({
   },
 });
 
-/** Admin/manager view of all deck items for a brand (incl. hidden), with comment threads. */
+/** The brand's managers' and super admins' view of all deck items for a brand (incl. hidden), with comment threads. */
 export const listDeckItems = query({
   args: { brandId: v.id("brands") },
   handler: async (ctx, { brandId }) => {
-    await requireInternalUser(ctx);
+    if (!(await managesBrand(ctx, await requireInternalUser(ctx), brandId))) return [];
     const items = await ctx.db
       .query("clientDeckItems")
       .withIndex("by_brand", (q) => q.eq("brandId", brandId))
@@ -503,9 +509,11 @@ export const addManagerTaskRemark = mutation({
   handler: async (ctx, { taskId, content }) => {
     const user = await requireInternalUser(ctx);
     const task = await ctx.db.get(taskId);
-    if (!task) throw new Error("Task not found");
+    if (!task || !(await canViewTask(ctx, user, task))) throw new Error("Task not found");
     const brief = await ctx.db.get(task.briefId);
     if (!brief?.brandId) throw new Error("Task has no brand");
+    // The client reads it as from their manager.
+    if (!(await managesBrand(ctx, user, brief.brandId))) throw new Error("Only this brand's managers can reply here");
 
     await ctx.db.insert("jsrRemarks", {
       taskId,
@@ -943,6 +951,8 @@ export const addManagerDeckRemark = mutation({
     const user = await requireInternalUser(ctx);
     const item = await ctx.db.get(deckItemId);
     if (!item) throw new Error("Deck item not found");
+    // The client reads it as from their manager, as addManagerTaskRemark.
+    if (!(await managesBrand(ctx, user, item.brandId))) throw new Error("Only this brand's managers can reply here");
 
     await ctx.db.insert("jsrRemarks", {
       deckItemId,
@@ -1069,6 +1079,7 @@ export const submitTaskRequest = mutation({
       type: "jsr_task_added",
       title: "New client request",
       message: `Client (${clientName}) added a task "${args.title}" for ${brand?.name ?? "Unknown"}`,
+      link: `/client-requests?open=${requestId}`,
       triggeredBy: client._id,
     });
 

@@ -160,9 +160,10 @@ export const update = mutation({
     if (clearReminder) {
       updates.remindAt = undefined;
       updates.reminderSentAt = undefined;
-    } else if (fields.remindAt !== undefined) {
+    } else if (fields.remindAt !== undefined && fields.remindAt !== note.remindAt) {
+      // Re-arm only for a new time: the screen sends remindAt with every save, and a sent reminder stays sent.
       updates.remindAt = fields.remindAt;
-      updates.reminderSentAt = undefined; // re-arm reminder
+      updates.reminderSentAt = undefined;
     }
 
     await ctx.db.patch(noteId, updates);

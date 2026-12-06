@@ -7,7 +7,7 @@ import { useQuery } from "convex/react";
 import { Briefcase, ListTodo } from "lucide-react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
-import { Button, PageHeader, Panel, PanelEmpty, SkeletonCards, SkeletonPageHeader, StatStrip, StatTile, StatusBadge } from "@/components/ui";
+import { Button, PageHeader, Panel, PanelEmpty, SegmentedTabs, SkeletonPageHeader, SkeletonRows, SkeletonTiles, StatStrip, StatTile, StatusBadge, Sparkline } from "@/components/ui";
 import { fieldClass } from "@/components/ui/classes";
 import { AssignTaskModal } from "@/components/recruitment/AssignTask";
 import { Decide, placesOf, useLast, useMoveApplicants, type Applicant } from "@/components/recruitment/ApplicantsTable";
@@ -17,9 +17,10 @@ import { OpenRoundModal } from "@/components/recruitment/OpenRound";
 import { useQuickSave } from "@/components/recruitment/hrFields";
 import { HealthBadge, addDays, fmtDate, isMine, rowTitle, useHrData } from "@/components/recruitment/hrShared";
 import { TRACKERS, TRACKER_KEYS } from "@/convex/lib/hrTrackers";
-import { ATTENTION, health, radar, todayIST, tone, type Row } from "@/lib/hrHealth";
+import { ATTENTION, health, openHrTasks, radar, todayIST, tone, type Row } from "@/lib/hrHealth";
 import { formatLpa, formatYears, parseCtcLpa, parseYears } from "@/lib/recruitParse";
 import { positionStatus } from "@/lib/recruitStages";
+import { COUNTED, type Counted } from "@/convex/lib/recruitOverview";
 import { taskStatusMeta } from "@/lib/status";
 
 const ROW =
@@ -71,9 +72,15 @@ export default function RecruitmentOverview() {
 
   if (!data) {
     return (
-      <div className="p-4 sm:p-8">
+      <div className="p-4 sm:p-6 lg:p-8">
         <SkeletonPageHeader />
-        <SkeletonCards />
+        {/* The same numbers as below, still to come, then the panels. */}
+        <StatStrip className="mb-4 lg:grid-flow-row! lg:grid-cols-5!">
+          {["New positions", "New applicants", "Shortlisted", "Rejected", "Moved to next round", "Interviews done", "Assignments given", "Assignments received", "Offers", "Hiring rounds open"].map((label) => (
+            <StatTile key={label} label={label} value={undefined} />
+          ))}
+        </StatStrip>
+        <SkeletonTiles count={4} className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]" what="the overview" />
       </div>
     );
   }
@@ -98,7 +105,8 @@ export default function RecruitmentOverview() {
   const openRounds = book.rounds.filter(live).length;
   const rounds = book.rounds
     .filter((r) => live(r) || showClosed || justClosed.has(r._id))
-    .map((r) => ({ r, people: book.pipeline.filter((c) => c.fields.reqId === r._id && c.fields.status === "Active").length }))
+    // Everyone in it, as the Candidates rail counts them and the round's list shows them.
+    .map((r) => ({ r, people: book.pipeline.filter((c) => c.fields.reqId === r._id).length }))
     .sort(
       (a, b) =>
         Number(live(b.r)) - Number(live(a.r)) ||
@@ -111,11 +119,30 @@ export default function RecruitmentOverview() {
       setJustClosed((s) => new Set(s).add(r._id));
     }
   };
-  const lateTasks = (tasks ?? []).filter((t) => t.deadline !== null && t.deadline < Date.parse(`${today}T00:00:00+05:30`)).length;
-  const n = (key: keyof NonNullable<typeof counts>) => (counts ? counts[key].toLocaleString() : "–");
+  // HR's own tasks (HR Office, HR tasks) are tasks too: the same ones "Everything HR runs" counts, for whoever sees it.
+  const hrTasks = data.full ? openHrTasks(book) : [];
+  const lateTasks =
+    (tasks ?? []).filter((t) => t.deadline !== null && t.deadline < Date.parse(`${today}T00:00:00+05:30`)).length +
+    hrTasks.filter((r) => String(r.fields.nextDue ?? "") !== "" && String(r.fields.nextDue) < today).length;
+  const n = (key: Exclude<keyof NonNullable<typeof counts>, "series">) => (counts ? counts[key].toLocaleString() : "–");
+  // A tile's sparkline: its count spread over the dates picked, oldest first. Not drawn until the server sends it.
+  // With no start date the server draws the 12 weeks up to the end date, or up to today.
+  const drawn = range.from ? "over these dates" : range.to ? "over the 12 weeks up to the end date" : "over the last 12 weeks";
+  const line = (key: keyof NonNullable<NonNullable<typeof counts>["series"]>, color: string, what: string) => {
+    const values = counts?.series?.[key];
+    return values && values.length > 1 ? <Sparkline values={values} color={color} title={`${what} ${drawn}: ${values.join(", ")}`} /> : undefined;
+  };
+  // A number opens only a list that shows the same number. Positions and the list of who is rejected now have no
+  // dates to pick, so New positions and Rejected open them only for All time.
+  const allTime = !range.from && !range.to;
+  const dates = { ...(range.from ? { from: range.from } : {}), ...(range.to ? { to: range.to } : {}) };
+  const applicants = (status: string) => `/recruitment/candidates?${new URLSearchParams({ status, ...dates, ...(job ? { job } : {}) })}`;
+  /** A tracker list showing just what this number counted, over the same dates and position. */
+  const counted = (key: Counted, more: Record<string, string> = {}) =>
+    `/recruitment/t/${COUNTED[key].tracker}?${new URLSearchParams({ counted: key, ...dates, ...(job ? { position: job } : {}), ...more })}`;
 
   return (
-    <div className="p-4 sm:p-8">
+    <div className="p-4 sm:p-6 lg:p-8">
       <PageHeader
         title="Recruitment"
         subtitle="Who applied, who is moving and what is waiting on whom."
@@ -147,23 +174,23 @@ export default function RecruitmentOverview() {
 
       {/* Two rows of five on wide screens: ten in one row leaves no room for a label. */}
       <StatStrip className="mb-4 lg:grid-flow-row! lg:grid-cols-5!">
-        <StatTile label="New positions" value={n("newPositions")} hint="Opened" href="/recruitment/applicants" />
-        <StatTile label="New applicants" value={n("newApplicants")} hint="Applied" href="/recruitment/candidates?status=new" />
-        <StatTile label="Shortlisted" value={n("shortlisted")} hint="Onto Candidates" href="/recruitment/t/pipeline" />
-        <StatTile label="Rejected" value={n("rejected")} hint="Applicants turned down" href="/recruitment/candidates?status=rejected" />
-        <StatTile label="Moved to next round" value={n("moved")} hint="Moved a stage on" href="/recruitment/t/pipeline?view=board" />
-        <StatTile label="Interviews done" value={n("interviewsDone")} hint={counts ? `${counts.interviewsToday} today` : undefined} href="/recruitment/t/interviews" />
-        <StatTile label="Assignments given" value={n("assignmentsGiven")} hint="Sent" href="/recruitment/t/assignments" />
-        <StatTile label="Assignments received" value={n("assignmentsReceived")} hint="Handed in" href="/recruitment/t/assignments" />
-        <StatTile label="Offers" value={n("offers")} hint="Sent, or being agreed" href="/recruitment/t/offers" />
-        <StatTile label="Hiring rounds open" value={n("roundsOpen")} hint="Right now, any dates" href="/recruitment/t/pipeline" />
+        <StatTile label="New positions" value={n("newPositions")} hint="Opened" href={allTime && !job ? "/recruitment/applicants" : undefined} chart={line("newPositions", "var(--accent-admin)", "Positions opened")} />
+        <StatTile label="New applicants" value={n("newApplicants")} hint="Applied" href={applicants("all")} chart={line("newApplicants", "var(--accent-manager)", "Applicants")} />
+        <StatTile label="Shortlisted" value={n("shortlisted")} hint="Onto Candidates" href={counted("shortlisted")} chart={line("shortlisted", "var(--accent-employee)", "Shortlisted")} />
+        <StatTile label="Rejected" value={n("rejected")} hint="Applicants turned down" href={allTime ? applicants("rejected") : undefined} chart={line("rejected", "var(--text-muted)", "Turned down")} />
+        <StatTile label="Moved to next round" value={n("moved")} hint="Moved a stage on" href={counted("moved", { view: "board" })} chart={line("moved", "var(--accent-manager)", "Moved a stage on")} />
+        <StatTile label="Interviews done" value={n("interviewsDone")} hint={counts ? `${counts.interviewsToday} done today` : undefined} href={counted("interviewsDone")} chart={line("interviewsDone", "var(--accent-admin)", "Interviews done")} />
+        <StatTile label="Assignments given" value={n("assignmentsGiven")} hint="Sent" href={counted("assignmentsGiven")} chart={line("assignmentsGiven", "var(--accent-manager)", "Assignments given")} />
+        <StatTile label="Assignments received" value={n("assignmentsReceived")} hint="Handed in" href={counted("assignmentsReceived")} chart={line("assignmentsReceived", "var(--accent-employee)", "Assignments handed in")} />
+        <StatTile label="Offers" value={n("offers")} hint="Sent, or being agreed" href={counted("offers")} chart={line("offers", "var(--accent-employee)", "Offers")} />
+        <StatTile label="Hiring rounds open" value={n("roundsOpen")} hint="Not closed yet, any dates" href={job ? undefined : "/recruitment/t/pipeline"} />
       </StatStrip>
 
       <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <div className="flex min-w-0 flex-col gap-4">
           <Panel title="Recent applicants" action={{ label: "All applicants", href: "/recruitment/candidates" }}>
             {recent === undefined ? (
-              <PanelEmpty>Loading…</PanelEmpty>
+              <SkeletonRows rows={4} what="recent applicants" />
             ) : recent.length === 0 ? (
               <PanelEmpty>Nobody has applied yet.</PanelEmpty>
             ) : (
@@ -219,25 +246,15 @@ export default function RecruitmentOverview() {
                 Needs attention
                 <span className="font-normal tabular-nums text-[var(--text-muted)]">{shown.length}</span>
               </h2>
-              <div role="group" aria-label="Whose work" className="flex rounded-control border border-[var(--border)] bg-white p-0.5">
-                {(
-                  [
-                    [false, "Mine"],
-                    [true, "Everyone"],
-                  ] as const
-                ).map(([value, label]) => (
-                  <button
-                    key={label}
-                    type="button"
-                    aria-pressed={all === value}
-                    onClick={() => setEveryone(value)}
-                    className={`h-[24px] rounded-[7px] px-2.5 text-[12px] font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-admin)] ${
-                      all === value ? "bg-[var(--bg-hover)] text-[var(--text-primary)]" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
+              <div role="group" aria-label="Whose work">
+                <SegmentedTabs
+                  value={all ? "everyone" : "mine"}
+                  options={[
+                    { value: "mine", label: "Mine" },
+                    { value: "everyone", label: "Everyone" },
+                  ]}
+                  onChange={(v) => setEveryone(v === "everyone")}
+                />
               </div>
             </div>
             {shown.length === 0 ? (
@@ -318,15 +335,30 @@ export default function RecruitmentOverview() {
             <Panel
               title={lateTasks ? `Tasks, ${lateTasks} late` : "Tasks"}
               tone={lateTasks ? "danger" : "neutral"}
-              count={tasks?.length}
-              action={{ label: "HR tasks", href: "/briefs?type=recruitment" }}
+              count={tasks && tasks.length + hrTasks.length}
+              action={{ label: "Recruitment briefs", href: "/briefs?type=recruitment" }}
             >
               {tasks === undefined ? (
-                <PanelEmpty>Loading…</PanelEmpty>
-              ) : tasks.length === 0 ? (
+                <SkeletonRows rows={3} what="tasks" />
+              ) : tasks.length + hrTasks.length === 0 ? (
                 <PanelEmpty>None open. Assign one here or from a candidate; it goes into that person&apos;s own task list.</PanelEmpty>
               ) : (
                 <ul className="divide-y divide-[var(--border-subtle)]">
+                  {hrTasks.map((r) => (
+                    <li key={r._id}>
+                      <Link href={`/recruitment/t/projects?open=${r._id}`} className={ROW}>
+                        <span className="min-w-0 flex-1">
+                          <span className={MAIN}>{rowTitle(r, data) || r.code}</span>
+                          <span className={SUB}>
+                            {["HR task", data.personName(String(r.fields.owner ?? "")), r.fields.nextDue && `due ${fmtDate(String(r.fields.nextDue), today)}`]
+                              .filter(Boolean)
+                              .join("  ·  ")}
+                          </span>
+                        </span>
+                        <HealthBadge label={health(r, book, today)} />
+                      </Link>
+                    </li>
+                  ))}
                   {tasks.slice(0, 10).map((t) => (
                     <li key={t._id}>
                       <Link href={`/brief/${t.briefId}?task=${t._id}&returnTo=/recruitment/overview`} className={ROW}>

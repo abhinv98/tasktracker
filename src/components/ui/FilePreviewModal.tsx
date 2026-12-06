@@ -3,6 +3,7 @@
 import { useCallback, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { X, Download, FileText } from "lucide-react";
+import { iconButtonClass } from "./classes";
 
 interface FilePreviewModalProps {
   file: { name: string; url: string };
@@ -62,15 +63,12 @@ export function FilePreviewModal({ file, onClose }: FilePreviewModalProps) {
               <a
                 href={file.url}
                 download={file.name}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium text-white bg-[var(--accent-admin-strong)] hover:bg-[#a04525] transition-colors"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium text-white bg-[var(--accent-admin-strong)] hover:bg-[var(--accent-admin-text)] transition-colors"
               >
                 <Download className="h-3.5 w-3.5" />
                 Download
               </a>
-              <button
-                onClick={onClose}
-                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-              >
+              <button onClick={onClose} aria-label="Close preview" className={iconButtonClass}>
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -111,7 +109,7 @@ export function FilePreviewModal({ file, onClose }: FilePreviewModalProps) {
                 <a
                   href={file.url}
                   download={file.name}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-[13px] font-medium text-white bg-[var(--accent-admin-strong)] hover:bg-[#a04525] transition-colors mt-2"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-[13px] font-medium text-white bg-[var(--accent-admin-strong)] hover:bg-[var(--accent-admin-text)] transition-colors mt-2"
                 >
                   <Download className="h-4 w-4" />
                   Download File

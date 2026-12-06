@@ -1,11 +1,14 @@
 import { ConvexError } from "convex/values";
 import type { MutationCtx } from "../_generated/server";
 import type { Doc, Id } from "../_generated/dataModel";
+import { internal } from "../_generated/api";
 import type { RecruitAccess } from "./guards";
 import { openRound, takes } from "./rounds";
 import { barelyStarted, entryStep, fitStage, type Step } from "./hirePipeline";
 import { TRACKERS, standing, type Fields, type TrackerKey } from "./hrTrackers";
 import { loadPipelines, type Pipelines } from "./pipelines";
+import { counted, recountJobs } from "./applicantCounts";
+import { fromIst, whenIst } from "./slots";
 
 // Website applicants (recruitCandidates) becoming candidates (the `pipeline`
 // tracker). Shortlisting someone on a position, and adding them to an open
@@ -78,16 +81,19 @@ export async function addToCandidates(
   applicants: Doc<"recruitCandidates">[],
   round?: Doc<"hrRecords">,
   /** The team they were shortlisted for, where their position hires into several. */
-  wanted?: string
+  wanted?: string,
+  /** The pipelines, when the caller has them already: nothing it changes is in them. */
+  book?: Pipelines
 ) {
   const rows = await rowsOf(ctx, "pipeline");
-  const codes: { code: string }[] = [...rows, ...(await rowsOf(ctx, `${ARCHIVED}pipeline`))];
+  // IDs in use, cleared rows' too: read when the first new row needs one.
+  let codes: { code: string }[] | undefined;
   const byApplicant = new Map<string, { _id: Id<"hrRecords">; fields: Doc<"hrRecords">["fields"] }[]>();
   for (const row of rows) {
     const key = String(row.fields.applicantId ?? "");
     if (key) byApplicant.set(key, [...(byApplicant.get(key) ?? []), row]);
   }
-  const pipelines = await loadPipelines(ctx);
+  const pipelines = book ?? (await loadPipelines(ctx));
   const { jobs } = pipelines;
 
   let added = 0;
@@ -146,6 +152,7 @@ export async function addToCandidates(
     if (there.length > 0 && !round) continue;
 
     const now = Date.now();
+    codes ??= [...rows, ...(await rowsOf(ctx, `${ARCHIVED}pipeline`))];
     const code = codeAfter(codes, "pipeline");
     const hiredFor = target?.fields.job ? Number(target.fields.job) : (sub?.sourceId ?? c.jobSourceId);
     const step = startAt(pipelines.stepsFor(hiredFor, target?.fields), c.stage);
@@ -214,11 +221,16 @@ export async function followApplication(
   ctx: MutationCtx,
   mine: (row: Doc<"hrRecords">) => Promise<boolean>,
   applicantIds: readonly string[],
-  stage: string
+  stage: string,
+  /** The pipelines, when the caller has them already: nothing this changes is in them. */
+  book?: Pipelines,
+  /** Who did it: their interviews still to come are called off in their name (callOffInterviews). */
+  by?: Id<"users">
 ): Promise<Set<string>> {
   const ids = new Set(applicantIds);
-  const { stepsOf } = await loadPipelines(ctx);
+  const { stepsOf } = book ?? (await loadPipelines(ctx));
   const reopened = new Set<string>();
+  const rejected = new Set<string>();
   const people = new Map<string, Doc<"hrRecords">[]>();
   for (const row of ids.size ? await rowsOf(ctx, "pipeline") : []) {
     const id = String(row.fields.applicantId ?? "");
@@ -261,9 +273,49 @@ export async function followApplication(
         fields: { ...row.fields, status, closedFrom: "positions", lastUpdate: today() },
         updatedAt: Date.now(),
       });
+      if (status === "Rejected") rejected.add(row._id);
     }
   }
+  await callOffInterviews(ctx, rejected, by);
   return reopened;
+}
+
+/**
+ * Someone out of the running (rejected, withdrawn, or set aside with their removed position): their
+ * interviews still to come are off. Each is cancelled as HR cancels one by hand (hrOps.tellInterviewer):
+ * the interviewer hears in the app, and it leaves their calendar along with the candidate's reminders and
+ * booking link (booking.calledOff). Quietly: the candidate is not emailed that it is cancelled on top of
+ * whatever HR tells them. One already held today, still waiting for feedback, is left as it is.
+ */
+export async function callOffInterviews(ctx: MutationCtx, candidateIds: ReadonlySet<string>, by?: Id<"users">) {
+  if (candidateIds.size === 0) return;
+  const now = Date.now();
+  for (const row of await rowsOf(ctx, "interviews")) {
+    const date = String(row.fields.date ?? "");
+    const time = String(row.fields.time ?? "");
+    const timed = /^\d\d:\d\d$/.test(time);
+    const ahead = timed ? fromIst(date, time) > now : date > today();
+    if (!candidateIds.has(String(row.fields.candidateId ?? "")) || row.fields.status !== "Planned" || !ahead) continue;
+    await ctx.db.patch(row._id, { fields: { ...row.fields, status: "Cancelled", lastUpdate: today() }, updatedAt: now });
+    const interviewer = ctx.db.normalizeId("users", String(row.fields.interviewer ?? ""));
+    if (interviewer && interviewer !== by) {
+      const candidateId = ctx.db.normalizeId("hrRecords", String(row.fields.candidateId));
+      const candidate = candidateId ? await ctx.db.get(candidateId) : null;
+      await ctx.db.insert("notifications", {
+        recipientId: interviewer,
+        type: "interview",
+        title: `Interview off: ${String(candidate?.fields.name ?? "") || "a candidate"}`,
+        message: `Your interview on ${timed ? whenIst(fromIst(date, time)) : date} is cancelled: they are no longer in the running.`,
+        // It is off: their Calendar shows what they have now.
+        link: "/calendar",
+        // With nobody named as doing it, the schema still wants someone: the interviewer.
+        triggeredBy: by ?? interviewer,
+        read: false,
+        createdAt: now,
+      });
+    }
+    await ctx.scheduler.runAfter(0, internal.booking.calledOff, { id: row._id, ...(by ? { by } : {}), quiet: true });
+  }
 }
 
 /** What closing or reopening a candidate says about their application. */
@@ -298,6 +350,7 @@ export async function followCandidate(
   }
   const now = Date.now();
   await ctx.db.patch(applicantId, { stage, stageUpdatedAt: now });
+  await counted(ctx, applicant, { ...applicant, stage });
   await ctx.db.insert("recruitActivity", {
     candidateId: applicantId,
     kind: "stage",
@@ -378,8 +431,9 @@ export function withTeam(row: { fields: Fields }, team: string | undefined, book
  * left goes to the team that has had fewest. Returns how many were divided, by
  * position. This is the only place that gives anyone a team HR did not.
  */
-export async function settleTeams(ctx: MutationCtx): Promise<Map<number | null, number>> {
-  const book = await loadPipelines(ctx);
+export async function settleTeams(ctx: MutationCtx, given?: Pipelines): Promise<Map<number | null, number>> {
+  // Given by a caller that has them already; only Candidates rows change below.
+  const book = given ?? (await loadPipelines(ctx));
   const rows = await rowsOf(ctx, "pipeline");
   const now = Date.now();
   const put = async (row: Doc<"hrRecords">, fields: Fields) => {
@@ -448,6 +502,7 @@ export async function moveToPosition(
     });
     moved.set(a._id, a.jobSourceId);
   }
+  if (moved.size) await recountJobs(ctx, [filedUnder, ...moved.values()]);
   for (const row of moved.size ? await rowsOf(ctx, "pipeline") : []) {
     const was = moved.get(String(row.fields.applicantId ?? ""));
     if (was === undefined || !(await mine(row))) continue;

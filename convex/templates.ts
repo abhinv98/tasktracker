@@ -1,4 +1,5 @@
 import { getAuthUserId } from "./lib/internalAuth";
+import { canViewBrief, visibleTasks } from "./lib/guards";
 import { mutation, query } from "./_generated/server";
 import { v } from "convex/values";
 
@@ -23,12 +24,18 @@ export const saveAsTemplate = mutation({
     if (!user || user.role !== "admin") throw new Error("Only admins can create templates");
 
     const brief = await ctx.db.get(briefId);
-    if (!brief) throw new Error("Brief not found");
+    // Every signed-in person sees the templates, so only a brief this person may open, and only its tasks they see.
+    if (!brief || !(await canViewBrief(ctx, user, briefId))) throw new Error("Brief not found");
 
-    const tasks = await ctx.db
-      .query("tasks")
-      .withIndex("by_brief", (q) => q.eq("briefId", briefId))
-      .collect();
+    const tasks = await visibleTasks(
+      ctx,
+      user,
+      brief,
+      await ctx.db
+        .query("tasks")
+        .withIndex("by_brief", (q) => q.eq("briefId", briefId))
+        .collect()
+    );
 
     return await ctx.db.insert("briefTemplates", {
       name,

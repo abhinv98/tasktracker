@@ -1,5 +1,6 @@
 "use client";
 
+import { isPanelEscape } from "@/components/ui/Modal";
 import { useMutation, useQuery } from "convex/react";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
@@ -363,7 +364,7 @@ function ReviewPanel({
     closeRef.current?.focus();
     document.body.style.overflow = "hidden";
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (isPanelEscape(e)) onClose();
     };
     document.addEventListener("keydown", onKey);
     return () => {

@@ -4,6 +4,7 @@ import { useMutation, useQuery } from "convex/react";
 import { useState } from "react";
 import Link from "next/link";
 import { api } from "@/convex/_generated/api";
+import { useOpenParam } from "@/lib/useOpenParam";
 import { Id } from "@/convex/_generated/dataModel";
 import {
   PageHeader,
@@ -52,6 +53,12 @@ export default function RecruitmentTemplatesPage() {
     setEditing(next);
   }
 
+  // ?open=<template id>: that template, open to edit.
+  useOpenParam(templates !== undefined, (id) => {
+    const t = templates?.find((x) => x._id === id);
+    if (t) open({ ...t });
+  });
+
   async function handleSave() {
     if (!editing) return;
     setSaving(true);
@@ -74,7 +81,7 @@ export default function RecruitmentTemplatesPage() {
 
   if (templates === undefined || jobs === undefined) {
     return (
-      <div className="p-8">
+      <div className="p-4 sm:p-6 lg:p-8">
         <SkeletonPageHeader />
         <SkeletonList rows={5} what="templates" />
       </div>
@@ -82,7 +89,7 @@ export default function RecruitmentTemplatesPage() {
   }
 
   return (
-    <div className="p-8">
+    <div className="p-4 sm:p-6 lg:p-8">
       <Link
         href="/recruitment/applicants"
         className="inline-flex items-center gap-1.5 mb-4 text-[12px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
@@ -123,6 +130,7 @@ export default function RecruitmentTemplatesPage() {
           {templates.map((t) => (
             <div
               key={t._id}
+              data-open-id={t._id}
               className="flex items-start gap-3 rounded-lg border border-[var(--border)] bg-white px-4 py-3 transition-colors hover:border-[var(--border-strong)]"
             >
               <button type="button" onClick={() => open({ ...t })} className="min-w-0 flex-1 text-left">

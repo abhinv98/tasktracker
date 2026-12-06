@@ -146,7 +146,7 @@ export default function PortalLoginPage() {
             Sign in with the account your Ecultify team created for you.
           </p>
 
-          <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+          <form method="post" onSubmit={handleSubmit} className="flex flex-col gap-4">
             <div>
               <label htmlFor="portal-email" className="p-overline block mb-1.5">Email</label>
               <input id="portal-email" autoComplete="email" name="email" type="email" placeholder="you@company.com" required className="p-input" />

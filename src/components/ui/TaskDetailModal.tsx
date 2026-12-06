@@ -1,5 +1,6 @@
 "use client";
 
+import { isPanelEscape } from "@/components/ui/Modal";
 import { useState, useEffect, useCallback } from "react";
 import { useAuthToken } from "@convex-dev/auth/react";
 import { useQuery, useMutation } from "convex/react";
@@ -8,7 +9,9 @@ import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { AttachmentList } from "./AttachmentList";
 import { CommentThread } from "../comments/CommentThread";
-import { DatePicker } from "./DatePicker";
+import { DatePicker, dayOf } from "./DatePicker";
+import { deadlineInputToMs } from "@/lib/deadlineInput";
+import { TimePicker } from "./TimePicker";
 import { useToast } from "./Toast";
 import { Badge, StatusBadge } from "./Badge";
 import { Button } from "./Button";
@@ -42,6 +45,7 @@ import {
   CheckCircle2,
 } from "lucide-react";
 import { FilePreviewModal } from "./FilePreviewModal";
+import { Modal } from "./Modal";
 import { ConfirmModal } from "./ConfirmModal";
 import { TaskTimeSection } from "./TaskTimeSection";
 import { isTaskOverdue, taskStatusMeta } from "@/lib/status";
@@ -80,6 +84,38 @@ const STATUS_FLOW: Record<string, string> = {
   "in-progress": "review",
   review: "done",
 };
+
+const MISSING_TASK = "This task no longer exists, or is not shared with you.";
+
+/**
+ * The task panel for an id that came from outside the page's own lists (a link's address, a remembered
+ * search). A task that is gone or not this person's gets only the message: the panel's other reads take
+ * a task id and would throw on a garbled one, breaking the page. It shares the panel's own read of the task.
+ */
+export function TaskDetailFromLink({ taskId, onClose }: { taskId: string; onClose: () => void }) {
+  const detail = useQuery(api.tasks.getTaskDetail, { taskId });
+  useEffect(() => {
+    if (detail !== null) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (isPanelEscape(e)) onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [detail, onClose]);
+  if (detail === undefined) return null;
+  if (detail) return <TaskDetailModal taskId={taskId} onClose={onClose} />;
+  return (
+    <>
+      <div className="fixed inset-0 bg-black/40 z-50 animate-fadeIn" onClick={onClose} />
+      <div className="fixed inset-y-0 right-0 z-50 w-full max-w-[520px] bg-white shadow-2xl border-l border-[var(--border)] flex flex-col items-center justify-center gap-3 p-6 text-center animate-slidePanelIn">
+        <p className="text-[13px] text-[var(--text-secondary)]">{MISSING_TASK}</p>
+        <Button variant="secondary" onClick={onClose}>
+          Close
+        </Button>
+      </div>
+    </>
+  );
+}
 
 export function TaskDetailModal({ taskId, onClose, autoEdit }: TaskDetailModalProps) {
   const authToken = useAuthToken();
@@ -154,6 +190,9 @@ export function TaskDetailModal({ taskId, onClose, autoEdit }: TaskDetailModalPr
 
   const [showDeliverableForm, setShowDeliverableForm] = useState(false);
   const [deliverableMessage, setDeliverableMessage] = useState("");
+  // A calendar post's Copy task hands in its Creative copy and Caption here too.
+  const [deliverableCopy, setDeliverableCopy] = useState("");
+  const [deliverableCaption, setDeliverableCaption] = useState("");
   const [deliverableLink, setDeliverableLink] = useState("");
   const [deliverableFiles, setDeliverableFiles] = useState<File[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -209,7 +248,8 @@ export function TaskDetailModal({ taskId, onClose, autoEdit }: TaskDetailModalPr
   const keepOpen = showRedoForm && redoNote.trim() !== "";
   const handleKey = useCallback(
     (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !keepOpen) onClose();
+      // Escape in a window opened over the panel (Edit task), or in a calendar in it, closes only that.
+      if (isPanelEscape(e) && !keepOpen) onClose();
     },
     [onClose, keepOpen]
   );
@@ -236,7 +276,7 @@ export function TaskDetailModal({ taskId, onClose, autoEdit }: TaskDetailModalPr
         />
         <div className="fixed inset-y-0 right-0 z-50 w-full max-w-[520px] bg-white shadow-2xl border-l border-[var(--border)] flex items-center justify-center animate-slidePanelIn">
           {detail === null ? (
-            <p className="p-6 text-[13px] text-[var(--text-secondary)]">This task no longer exists.</p>
+            <p className="p-6 text-[13px] text-[var(--text-secondary)]">{MISSING_TASK}</p>
           ) : (
             <Loader2 className="h-6 w-6 animate-spin text-[var(--text-muted)]" />
           )}
@@ -251,6 +291,10 @@ export function TaskDetailModal({ taskId, onClose, autoEdit }: TaskDetailModalPr
   const status = task.status;
   const statusInfo = taskStatusMeta(status);
   const isAssignee = user._id === task.assigneeId;
+  const isCopyTask = detail.isPostCopyTask === true;
+  const canSendDeliverable = !!(
+    deliverableMessage.trim() || (isCopyTask && (deliverableCopy.trim() || deliverableCaption.trim()))
+  );
   // In a recruitment brief the controls go with running it, not with the role.
   const isAdmin = detail.manage ?? user.role === "admin";
   // Team leads can add helpers from their own team (server enforces which).
@@ -312,11 +356,11 @@ export function TaskDetailModal({ taskId, onClose, autoEdit }: TaskDetailModalPr
     routeTo: "tl" | "bm" | "as" = "tl"
   ) {
     if (e) e.preventDefault();
-    if (!deliverableMessage.trim() || isSubmitting) return;
+    if (!canSendDeliverable || isSubmitting) return;
     setIsSubmitting(true);
     try {
-      let r2FileKeys: string[] = [];
-      let r2FileNames: string[] = [];
+      const r2FileKeys: string[] = [];
+      const r2FileNames: string[] = [];
 
       if (deliverableFiles.length > 0) {
         for (const file of deliverableFiles) {
@@ -342,9 +386,15 @@ export function TaskDetailModal({ taskId, onClose, autoEdit }: TaskDetailModalPr
 
       const payload = {
         taskId: taskId as Id<"tasks">,
-        message: deliverableMessage.trim(),
+        // The copy goes in the message too, as the calendar panel sends it, so reviewers read it.
+        message: [
+          deliverableMessage.trim(),
+          isCopyTask && deliverableCopy.trim() ? `**Creative Copy:**\n${deliverableCopy.trim()}` : "",
+          isCopyTask && deliverableCaption.trim() ? `**Caption:**\n${deliverableCaption.trim()}` : "",
+        ].filter(Boolean).join("\n\n"),
         link: deliverableLink.trim() || undefined,
         ...(r2FileKeys.length > 0 ? { r2FileKeys, r2FileNames } : {}),
+        ...(isCopyTask ? { creativeCopy: deliverableCopy, caption: deliverableCaption } : {}),
       };
 
       if (routeTo === "bm") {
@@ -390,13 +440,11 @@ export function TaskDetailModal({ taskId, onClose, autoEdit }: TaskDetailModalPr
     }
     setIsSavingEdit(true);
     try {
-      let finalDeadline = editDeadline;
-      if (editDeadline !== undefined && editDeadlineTime) {
-        const [hh, mm] = editDeadlineTime.split(":").map(Number);
-        const d = new Date(editDeadline);
-        d.setHours(hh, mm, 0, 0);
-        finalDeadline = d.getTime();
-      }
+      // A picked time goes through deadlineInputToMs, which keeps 12:00 AM and 5:30 AM from reading as "no time".
+      const finalDeadline =
+        editDeadline !== undefined && editDeadlineTime
+          ? deadlineInputToMs(`${dayOf(editDeadline)}T${editDeadlineTime}`)
+          : editDeadline;
       await updateTask({
         taskId: taskId as Id<"tasks">,
         title: editTitle,
@@ -631,6 +679,8 @@ export function TaskDetailModal({ taskId, onClose, autoEdit }: TaskDetailModalPr
                           });
                           setShowReassign(false);
                           setReassignTarget("");
+                        } catch (err) {
+                          toast("error", err instanceof Error ? err.message : "Couldn't reassign the task");
                         } finally {
                           setIsReassigning(false);
                         }
@@ -787,11 +837,12 @@ export function TaskDetailModal({ taskId, onClose, autoEdit }: TaskDetailModalPr
                       <label className={FIELD_LABEL}>
                         New deadline{deadlinePast ? " (required, old deadline has passed)" : " (optional)"}
                       </label>
-                      <input
-                        type="date"
+                      {/* The server refuses a day already gone; its message still shows if a stale page sends one. */}
+                      <DatePicker
                         value={redoDeadline}
-                        onChange={(e) => setRedoDeadline(e.target.value)}
-                        className={`w-full ${FIELD}`}
+                        onChange={setRedoDeadline}
+                        min={new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" })}
+                        className="w-full"
                       />
                       {deadlinePast && !redoDeadline && (
                         <p className="text-[12px] text-[var(--warning)] mt-1">
@@ -867,7 +918,8 @@ export function TaskDetailModal({ taskId, onClose, autoEdit }: TaskDetailModalPr
                       Resume
                     </a>
                   )}
-                  {detail.candidate.canOpen && (
+                  {/* The Candidates page opens only for HR and super admins; anyone else would be sent back. */}
+                  {detail.candidate.canOpen && (user.isHR || user.isSuperAdmin) && (
                     <a href={`/recruitment/t/pipeline?open=${detail.candidate._id}`} className="font-medium text-[var(--accent-admin-text)] hover:underline underline-offset-2">
                       Open candidate
                     </a>
@@ -938,11 +990,10 @@ export function TaskDetailModal({ taskId, onClose, autoEdit }: TaskDetailModalPr
               <div className="bg-[var(--bg-primary)] rounded-lg p-3 border border-[var(--border-subtle)] space-y-2">
                 <div>
                   <label className={FIELD_LABEL}>Date</label>
-                  <input
-                    type="date"
+                  <DatePicker
                     value={summaryDate}
-                    onChange={(e) => setSummaryDate(e.target.value)}
-                    className={`w-full ${FIELD}`}
+                    onChange={setSummaryDate}
+                    className="w-full"
                   />
                 </div>
                 <div>
@@ -1228,7 +1279,14 @@ export function TaskDetailModal({ taskId, onClose, autoEdit }: TaskDetailModalPr
                 </p>
               </div>
               {isAssignee && status !== "done" && !hiringTask && (
-                <Button variant="secondary" onClick={() => setShowDeliverableForm(!showDeliverableForm)}>
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    setDeliverableCopy(task.creativeCopy ?? "");
+                    setDeliverableCaption(task.caption ?? "");
+                    setShowDeliverableForm(!showDeliverableForm);
+                  }}
+                >
                   <Send className="h-3.5 w-3.5" />
                   Submit deliverable
                 </Button>
@@ -1241,16 +1299,38 @@ export function TaskDetailModal({ taskId, onClose, autoEdit }: TaskDetailModalPr
                 onSubmit={(e) => handleSubmitDeliverable(e, "tl")}
                 className="space-y-2.5 p-3 rounded-lg border border-[var(--border)] bg-[var(--bg-primary)]"
               >
+                {isCopyTask && (
+                  <>
+                    <div>
+                      <label className={FIELD_LABEL}>Creative copy</label>
+                      <textarea
+                        value={deliverableCopy}
+                        onChange={(e) => setDeliverableCopy(e.target.value)}
+                        placeholder="Add creative copy..."
+                        className={`w-full py-1.5 min-h-[70px] ${FIELD}`}
+                      />
+                    </div>
+                    <div>
+                      <label className={FIELD_LABEL}>Caption</label>
+                      <textarea
+                        value={deliverableCaption}
+                        onChange={(e) => setDeliverableCaption(e.target.value)}
+                        placeholder="Add caption..."
+                        className={`w-full py-1.5 min-h-[70px] ${FIELD}`}
+                      />
+                    </div>
+                  </>
+                )}
                 <div>
                   <label className={FIELD_LABEL}>
-                    Description <span className="text-[var(--danger)]">*</span>
+                    Description {!isCopyTask && <span className="text-[var(--danger)]">*</span>}
                   </label>
                   <textarea
                     value={deliverableMessage}
                     onChange={(e) => setDeliverableMessage(e.target.value)}
                     placeholder="Describe what you're delivering..."
                     className={`w-full py-1.5 min-h-[70px] ${FIELD}`}
-                    required
+                    required={!isCopyTask}
                   />
                 </div>
                 <div className="flex items-center gap-2">
@@ -1301,7 +1381,7 @@ export function TaskDetailModal({ taskId, onClose, autoEdit }: TaskDetailModalPr
                   <div className="flex flex-wrap gap-2">
                     <Button
                       type="submit"
-                      disabled={!deliverableMessage.trim() || isSubmitting}
+                      disabled={!canSendDeliverable || isSubmitting}
                       loading={isSubmitting}
                     >
                       <Send className="h-3.5 w-3.5" />
@@ -1310,7 +1390,7 @@ export function TaskDetailModal({ taskId, onClose, autoEdit }: TaskDetailModalPr
                     <Button
                       type="button"
                       variant="secondary"
-                      disabled={!deliverableMessage.trim() || isSubmitting}
+                      disabled={!canSendDeliverable || isSubmitting}
                       onClick={() => handleSubmitDeliverable(null, "bm")}
                     >
                       <Send className="h-3.5 w-3.5" />
@@ -1320,7 +1400,7 @@ export function TaskDetailModal({ taskId, onClose, autoEdit }: TaskDetailModalPr
                       <Button
                         type="button"
                         variant="secondary"
-                        disabled={!deliverableMessage.trim() || isSubmitting}
+                        disabled={!canSendDeliverable || isSubmitting}
                         onClick={() => handleSubmitDeliverable(null, "as")}
                       >
                         <Send className="h-3.5 w-3.5" />
@@ -1496,101 +1576,88 @@ export function TaskDetailModal({ taskId, onClose, autoEdit }: TaskDetailModalPr
 
       {/* Edit Task Modal */}
       {showEditForm && (
-        <>
-          <div
-            className="fixed inset-0 bg-black/50 z-[60]"
-            onClick={() => setShowEditForm(false)}
-          />
-          <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
-            <div className="w-full max-w-md bg-white rounded-xl border border-[var(--border)] shadow-2xl">
-              <div className="flex items-center justify-between px-5 py-3.5 border-b border-[var(--border-subtle)]">
-                <h3 className="font-semibold text-[15px] text-[var(--text-primary)]">Edit task</h3>
-                <button
-                  onClick={() => setShowEditForm(false)}
-                  className={ICON_BTN}
-                  aria-label="Close"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-              <form onSubmit={handleSaveEdit} className="p-5 flex flex-col gap-4">
-                <div>
-                  <label className="font-medium text-[13px] text-[var(--text-secondary)] block mb-1.5">Title</label>
-                  <input
-                    value={editTitle}
-                    onChange={(e) => setEditTitle(e.target.value)}
-                    required
-                    className={`w-full ${FIELD}`}
-                  />
-                </div>
-                <div>
-                  <label className="font-medium text-[13px] text-[var(--text-secondary)] block mb-1.5">Description</label>
-                  <textarea
-                    value={editDesc}
-                    onChange={(e) => setEditDesc(e.target.value)}
-                    rows={3}
-                    className={`w-full py-1.5 ${FIELD}`}
-                  />
-                </div>
-                <div>
-                  <label className="font-medium text-[13px] text-[var(--text-secondary)] block mb-1.5">Team</label>
-                  <select
-                    value={editTeamFilter}
-                    onChange={(e) => { setEditTeamFilter(e.target.value); setEditAssignee(""); }}
-                    className={`w-full ${FIELD}`}
-                  >
-                    <option value="">All teams</option>
-                    {editBriefTeams.map((t) => (
-                      <option key={t.team._id} value={t.team._id}>{t.team.name}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="font-medium text-[13px] text-[var(--text-secondary)] block mb-1.5">Assignee</label>
-                  <select
-                    value={editAssignee}
-                    onChange={(e) => setEditAssignee(e.target.value)}
-                    className={`w-full ${FIELD}`}
-                  >
-                    <option value="">Select employee</option>
-                    {editFilteredEmployees.map((emp) => (
-                      <option key={emp._id} value={emp._id}>
-                        {(emp.name ?? emp.email ?? "Unknown") as string}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="font-medium text-[13px] text-[var(--text-secondary)] block mb-1.5">Deadline</label>
-                  <div className="flex gap-2">
-                    <div className="flex-1">
-                      <DatePicker
-                        value={editDeadline}
-                        onChange={setEditDeadline}
-                        placeholder="Set task deadline"
-                      />
-                    </div>
-                    <input
-                      type="time"
-                      value={editDeadlineTime}
-                      onChange={(e) => setEditDeadlineTime(e.target.value)}
-                      className={`w-28 ${FIELD}`}
-                    />
-                  </div>
-                </div>
-                <div className="flex gap-2 pt-1">
-                  <Button type="submit" loading={isSavingEdit}>
-                    <Check className="h-3.5 w-3.5" />
-                    Save Changes
-                  </Button>
-                  <Button type="button" variant="ghost" onClick={() => setShowEditForm(false)}>
-                    Cancel
-                  </Button>
-                </div>
-              </form>
+        <Modal
+          open
+          onClose={() => setShowEditForm(false)}
+          title="Edit task"
+          footer={
+            <>
+              <Button type="button" variant="ghost" onClick={() => setShowEditForm(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" form="task-edit-form" loading={isSavingEdit}>
+                <Check className="h-3.5 w-3.5" />
+                Save Changes
+              </Button>
+            </>
+          }
+        >
+          <form id="task-edit-form" onSubmit={handleSaveEdit} className="flex flex-col gap-4">
+            <div>
+              <label className="font-medium text-[13px] text-[var(--text-secondary)] block mb-1.5">Title</label>
+              <input
+                value={editTitle}
+                onChange={(e) => setEditTitle(e.target.value)}
+                required
+                className={`w-full ${FIELD}`}
+              />
             </div>
-          </div>
-        </>
+            <div>
+              <label className="font-medium text-[13px] text-[var(--text-secondary)] block mb-1.5">Description</label>
+              <textarea
+                value={editDesc}
+                onChange={(e) => setEditDesc(e.target.value)}
+                rows={3}
+                className={`w-full py-1.5 ${FIELD}`}
+              />
+            </div>
+            <div>
+              <label className="font-medium text-[13px] text-[var(--text-secondary)] block mb-1.5">Team</label>
+              <select
+                value={editTeamFilter}
+                onChange={(e) => { setEditTeamFilter(e.target.value); setEditAssignee(""); }}
+                className={`w-full ${FIELD}`}
+              >
+                <option value="">All teams</option>
+                {editBriefTeams.map((t) => (
+                  <option key={t.team._id} value={t.team._id}>{t.team.name}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="font-medium text-[13px] text-[var(--text-secondary)] block mb-1.5">Assignee</label>
+              <select
+                value={editAssignee}
+                onChange={(e) => setEditAssignee(e.target.value)}
+                className={`w-full ${FIELD}`}
+              >
+                <option value="">Select employee</option>
+                {editFilteredEmployees.map((emp) => (
+                  <option key={emp._id} value={emp._id}>
+                    {(emp.name ?? emp.email ?? "Unknown") as string}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="font-medium text-[13px] text-[var(--text-secondary)] block mb-1.5">Deadline</label>
+              <div className="flex gap-2">
+                <div className="flex-1">
+                  <DatePicker
+                    value={editDeadline}
+                    onChange={setEditDeadline}
+                    placeholder="Set task deadline"
+                  />
+                </div>
+                <TimePicker
+                  value={editDeadlineTime}
+                  onChange={setEditDeadlineTime}
+                  className="w-28"
+                />
+              </div>
+            </div>
+          </form>
+        </Modal>
       )}
 
       {previewFile && (

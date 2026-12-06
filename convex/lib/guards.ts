@@ -57,6 +57,17 @@ export async function requireClientForBrand(
   return client;
 }
 
+/** The HR team. A query reads it once however many briefs it checks (each run has its own ctx.db, so nothing
+ *  carries over between runs). A mutation reads it each time: it may have just changed the teams. */
+const hrTeamByRun = new WeakMap<object, Promise<Doc<"teams"> | undefined>>();
+function hrTeamOf(ctx: Ctx): Promise<Doc<"teams"> | undefined> {
+  const read = async () => (await ctx.db.query("teams").collect()).find((t) => t.name === "HR");
+  if ("insert" in ctx.db) return read();
+  let team = hrTeamByRun.get(ctx.db);
+  if (!team) hrTeamByRun.set(ctx.db, (team = read()));
+  return team;
+}
+
 /**
  * HR briefs are confidential (same rule as briefs.listBriefs): HR sees only
  * HR's briefs, everyone else sees everything but HR's, super admins see all.
@@ -70,7 +81,7 @@ export async function canViewBrief(
   if (user.isSuperAdmin === true) return true;
   const brief = await ctx.db.get(briefId);
   if (brief?.briefType === "recruitment") return (await recruitmentBriefView(ctx, user, brief)) !== null;
-  const hrTeam = (await ctx.db.query("teams").collect()).find((t) => t.name === "HR");
+  const hrTeam = await hrTeamOf(ctx);
   if (!hrTeam) return true;
   const links = await ctx.db
     .query("briefTeams")
@@ -78,6 +89,49 @@ export async function canViewBrief(
     .collect();
   const isHRBrief = links.some((l) => l.teamId === hrTeam._id);
   return user.isHR === true ? isHRBrief : !isHRBrief;
+}
+
+/** canViewBrief over a list of briefs, with one read of the HR team's links rather than one per brief. */
+export async function viewableBriefs(ctx: Ctx, user: Doc<"users">, briefs: Doc<"briefs">[]): Promise<Doc<"briefs">[]> {
+  if (user.role === "client") return [];
+  if (user.isSuperAdmin === true) return briefs;
+  const hrTeam = await hrTeamOf(ctx);
+  const hr = new Set<string>(
+    hrTeam
+      ? (
+          await ctx.db
+            .query("briefTeams")
+            .withIndex("by_team", (q) => q.eq("teamId", hrTeam._id))
+            .collect()
+        ).map((l) => l.briefId)
+      : []
+  );
+  const out = [];
+  for (const b of briefs) {
+    const sees =
+      b.briefType === "recruitment"
+        ? (await recruitmentBriefView(ctx, user, b)) !== null
+        : !hrTeam || (user.isHR === true) === hr.has(b._id);
+    if (sees) out.push(b);
+  }
+  return out;
+}
+
+/** A brand's own managers, and super admins, who manage every brand (as approvals.isBrandManager). */
+export async function managesBrand(ctx: Ctx, user: Doc<"users">, brandId: Id<"brands">): Promise<boolean> {
+  if (user.isSuperAdmin === true) return true;
+  const links = await ctx.db
+    .query("brandManagers")
+    .withIndex("by_brand", (q) => q.eq("brandId", brandId))
+    .collect();
+  return links.some((l) => l.managerId === user._id);
+}
+
+/** For a brand's saved passwords, client logins and client links: its own managers and super admins only. */
+export async function requireBrandManager(ctx: Ctx, brandId: Id<"brands">): Promise<Doc<"users">> {
+  const user = await requireAdmin(ctx);
+  if (!(await managesBrand(ctx, user, brandId))) throw new Error("Only this brand's managers can do this");
+  return user;
 }
 
 /**
@@ -132,15 +186,17 @@ export async function visibleTasks(
   return out;
 }
 
-/** May this person see this one task? */
+/** May this person see this one task? Their own always, whatever brief it is in. */
 export async function canViewTask(ctx: Ctx, user: Doc<"users">, task: Doc<"tasks">): Promise<boolean> {
+  if (task.assigneeId === user._id) return true;
   const brief = await ctx.db.get(task.briefId);
   if (brief?.briefType !== "recruitment") return canViewBrief(ctx, user, task.briefId);
   return (await visibleTasks(ctx, user, brief, [task])).length > 0;
 }
 
-/** May this person read and write a brief's or a task's discussion and files?
- *  Only recruitment is held back; everything else keeps the rules it had. */
+/** May this person read and write a brief's or a task's discussion and files? A task's: whoever may open the
+ *  task (canViewTask), so its own assignee too. A brief's: whoever may open the brief itself: an HR brief's thread
+ *  is HR's and super admins' alone, as the brief is (canViewBrief), and a recruitment one is held to who runs it. */
 export async function canViewThread(
   ctx: Ctx,
   userId: Id<"users">,
@@ -152,9 +208,12 @@ export async function canViewThread(
   const task = taskId ? await ctx.db.get(taskId) : null;
   const briefId = task?.briefId ?? (parentType === "brief" ? ctx.db.normalizeId("briefs", parentId) : null);
   const brief = briefId ? await ctx.db.get(briefId) : null;
-  if (brief?.briefType !== "recruitment") return true;
+  // A thread whose brief is gone has nothing left to protect, as before.
+  if (!brief) return true;
   if (!user) return false;
-  return task ? canViewTask(ctx, user, task) : (await recruitmentBriefView(ctx, user, brief)) === "all";
+  if (task) return canViewTask(ctx, user, task);
+  if (brief.briefType !== "recruitment") return canViewBrief(ctx, user, brief._id);
+  return (await recruitmentBriefView(ctx, user, brief)) === "all";
 }
 
 /** Changing a recruitment brief, or one task in it, is for people who run it.

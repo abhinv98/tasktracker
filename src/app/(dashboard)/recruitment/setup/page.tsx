@@ -77,14 +77,14 @@ function Setup() {
 
   if (setup === null) {
     return (
-      <div className="p-4 sm:p-8">
+      <div className="p-4 sm:p-6 lg:p-8">
         <EmptyState title="Setup is for HR" description="HR and super admins set up positions and hiring pipelines." />
       </div>
     );
   }
   if (setup === undefined || !hr) {
     return (
-      <div className="p-4 sm:p-8">
+      <div className="p-4 sm:p-6 lg:p-8">
         <SkeletonPageHeader />
         <SkeletonTable rows={8} cols={3} what="positions" />
       </div>
@@ -150,7 +150,7 @@ function Setup() {
   );
 
   return (
-    <div className="p-4 sm:p-8">
+    <div className="p-4 sm:p-6 lg:p-8">
       <PageHeader
         title="Setup"
         subtitle="The positions people can apply for, the teams they join, and the steps they go through."

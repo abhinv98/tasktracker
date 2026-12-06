@@ -3,7 +3,8 @@
 import { useState, useMemo } from "react";
 import { useQuery, useMutation } from "convex/react";
 import { api } from "@/convex/_generated/api";
-import { Card, Badge, Button, ChangeRequestForm, ConfirmModal, EmptyState, PageHeader, SegmentedTabs, TaskDetailModal, useToast, useCelebrate } from "@/components/ui";
+import { Card, Badge, Button, ChangeRequestForm, ConfirmModal, DatePicker, EmptyState, PageHeader, SegmentedTabs, SkeletonList, TaskDetailFromLink, TaskDetailModal, useToast, useCelebrate } from "@/components/ui";
+import { markWhenShown, useOpenParam } from "@/lib/useOpenParam";
 import { SearchField } from "@/components/ui/Tray";
 import {
   Check, X, MessageSquare, ExternalLink, Paperclip, FileText,
@@ -84,6 +85,9 @@ export default function DeliverablesPage() {
   const [showSubmit, setShowSubmit] = useState(false);
   const [submitTaskId, setSubmitTaskId] = useState("");
   const [submitMessage, setSubmitMessage] = useState("");
+  // A calendar post's Copy task hands in its Creative copy and Caption here too.
+  const [submitCopy, setSubmitCopy] = useState("");
+  const [submitCaption, setSubmitCaption] = useState("");
   const [submitLink, setSubmitLink] = useState("");
   const [submitFiles, setSubmitFiles] = useState<File[]>([]);
   const [editingDeliverableId, setEditingDeliverableId] = useState<string | null>(null);
@@ -128,11 +132,11 @@ export default function DeliverablesPage() {
 
   const hasHelperReviews = (mainAssigneePending ?? []).length > 0;
 
-  // My Deliverables counts what is yours to rework, one per task (listDeliverables
-  // returns only your own submissions).
-  const reworkCount = new Set((deliverables ?? []).filter((d) => d.needsRework).map((d) => d.taskId)).size;
+  // My Deliverables counts the rows it lists: your submissions still open (listDeliverables returns only
+  // your own). The ones to rework are marked on their rows; the sidebar badge counts those.
+  const openCount = (deliverables ?? []).filter((d) => !d.settled).length;
   const availableTabs: { id: TabType; label: string; count?: number }[] = [
-    { id: "my", label: "My Deliverables", count: reworkCount },
+    { id: "my", label: "My Deliverables", count: openCount },
   ];
 
   if (hasHelperReviews) {
@@ -166,10 +170,41 @@ export default function DeliverablesPage() {
 
   const [activeTab, setActiveTab] = useState<TabType>("my");
 
+  // ?open=<deliverable id>: the tab it is on, and its card marked. A task's id (My Tasks' Review) finds the
+  // deliverable sent on that task, a review list first. One that is on none of this page's lists
+  // opens its task (&task=), where its deliverables are, once the server confirms that task.
+  const [linkTaskId, setLinkTaskId] = useState<string | null>(null);
+  useOpenParam(
+    deliverables !== undefined && teamLeadPending !== undefined && managerDeliverables !== undefined && mainAssigneePending !== undefined,
+    (id, params) => {
+      const match = (d: { _id: string; taskId?: string } | null) => d?._id === id || d?.taskId === id;
+      const mine = deliverables?.find((d) => d._id === id);
+      const mineByTask = deliverables?.find(match);
+      let hit: { _id: string } | null | undefined;
+      if (mine) setActiveTab(mine.settled ? "history" : "my");
+      else if ((hit = mainAssigneePending?.find(match))) setActiveTab("helper_reviews");
+      else if ((hit = teamLeadPending?.find(match))) setActiveTab("team_approvals");
+      else if ((hit = managerDeliverables?.find(match))) setActiveTab("brand_deliverables");
+      else if (mineByTask) {
+        hit = mineByTask;
+        setActiveTab(mineByTask.settled ? "history" : "my");
+      }
+      else if (params.get("task")) setLinkTaskId(params.get("task"));
+      // Found by its task: the deliverable's own card is the one to mark.
+      if (hit && hit._id !== id) markWhenShown(hit._id);
+    }
+  );
+
   const myTasks = useQuery(
     api.tasks.listTasksForUser,
     user ? { userId: user._id } : "skip"
   );
+  const submitTaskDetail = useQuery(
+    api.tasks.getTaskDetail,
+    submitTaskId && !editingDeliverableId ? { taskId: submitTaskId as Id<"tasks"> } : "skip"
+  );
+  const isCopyTask = submitTaskDetail?.isPostCopyTask === true;
+  const canSend = !!(submitMessage.trim() || (isCopyTask && (submitCopy.trim() || submitCaption.trim())));
 
   const filteredDeliverables = deliverables?.filter((d) => {
     if (role === "employee") return d.submittedBy === user?._id;
@@ -369,6 +404,8 @@ export default function DeliverablesPage() {
     setEditingDeliverableId(null);
     setSubmitTaskId("");
     setSubmitMessage("");
+    setSubmitCopy("");
+    setSubmitCaption("");
     setSubmitLink("");
     setSubmitFiles([]);
     setEditKeptFiles([]);
@@ -390,14 +427,14 @@ export default function DeliverablesPage() {
   ) {
     if (e) e.preventDefault();
     if (isSubmitting) return;
-    if (!submitMessage.trim()) return;
+    if (editingDeliverableId ? !submitMessage.trim() : !canSend) return;
     if (!editingDeliverableId && !submitTaskId) return;
     // One in-flight submit at a time: a double click or a second route button
     // would otherwise create duplicate deliverables.
     setIsSubmitting(true);
     try {
-      let newFileIds: Id<"_storage">[] = [];
-      let newFileNames: string[] = [];
+      const newFileIds: Id<"_storage">[] = [];
+      const newFileNames: string[] = [];
       if (submitFiles.length > 0) {
         for (const file of submitFiles) {
           const url = await generateUploadUrl();
@@ -432,9 +469,15 @@ export default function DeliverablesPage() {
 
       const payload = {
         taskId: submitTaskId as any,
-        message: submitMessage.trim(),
+        // The copy goes in the message too, as the calendar panel sends it, so reviewers read it.
+        message: [
+          submitMessage.trim(),
+          isCopyTask && submitCopy.trim() ? `**Creative Copy:**\n${submitCopy.trim()}` : "",
+          isCopyTask && submitCaption.trim() ? `**Caption:**\n${submitCaption.trim()}` : "",
+        ].filter(Boolean).join("\n\n"),
         link: submitLink || undefined,
         ...(newFileIds.length > 0 ? { fileIds: newFileIds, fileNames: newFileNames } : {}),
+        ...(isCopyTask ? { creativeCopy: submitCopy, caption: submitCaption } : {}),
       };
       if (routeTo === "bm") {
         await submitDirectToManager(payload);
@@ -513,7 +556,7 @@ export default function DeliverablesPage() {
   }
 
   return (
-    <div className="p-4 sm:p-6">
+    <div className="p-4 sm:p-6 lg:p-8">
       <PageHeader
         title="Deliverables"
         actions={
@@ -536,7 +579,7 @@ export default function DeliverablesPage() {
             label: tab.label,
             count: tab.count !== undefined && tab.count > 0 ? tab.count : undefined,
           }))}
-          className="self-start max-w-full overflow-x-auto"
+          className="self-start max-w-full overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         />
       )}
 
@@ -550,7 +593,12 @@ export default function DeliverablesPage() {
             {!editingDeliverableId && (
               <select
                 value={submitTaskId}
-                onChange={(e) => setSubmitTaskId(e.target.value)}
+                onChange={(e) => {
+                  const picked = myTasks?.find((t) => t._id === e.target.value);
+                  setSubmitTaskId(e.target.value);
+                  setSubmitCopy(picked?.creativeCopy ?? "");
+                  setSubmitCaption(picked?.caption ?? "");
+                }}
                 className={FIELD}
               >
                 <option value="">Select task...</option>
@@ -559,12 +607,34 @@ export default function DeliverablesPage() {
                 ))}
               </select>
             )}
+            {!editingDeliverableId && isCopyTask && (
+              <>
+                <label>
+                  <span className={FIELD_LABEL}>Creative copy</span>
+                  <textarea
+                    value={submitCopy}
+                    onChange={(e) => setSubmitCopy(e.target.value)}
+                    placeholder="Add creative copy..."
+                    className={`${AREA} min-h-[60px]`}
+                  />
+                </label>
+                <label>
+                  <span className={FIELD_LABEL}>Caption</span>
+                  <textarea
+                    value={submitCaption}
+                    onChange={(e) => setSubmitCaption(e.target.value)}
+                    placeholder="Add caption..."
+                    className={`${AREA} min-h-[60px]`}
+                  />
+                </label>
+              </>
+            )}
             <textarea
               value={submitMessage}
               onChange={(e) => setSubmitMessage(e.target.value)}
               placeholder="Describe your deliverable..."
               className={`${AREA} min-h-[60px]`}
-              required
+              required={!isCopyTask}
             />
             <input
               value={submitLink}
@@ -636,7 +706,7 @@ export default function DeliverablesPage() {
                     <Button
                       type="button"
                       variant="secondary"
-                      disabled={isSubmitting || !submitMessage.trim() || !submitTaskId}
+                      disabled={isSubmitting || !canSend || !submitTaskId}
                       onClick={() => handleSubmit(null, "bm")}
                     >
                       Brand Manager
@@ -645,7 +715,7 @@ export default function DeliverablesPage() {
                       <Button
                         type="button"
                         variant="secondary"
-                        disabled={isSubmitting || !submitMessage.trim() || !submitTaskId}
+                        disabled={isSubmitting || !canSend || !submitTaskId}
                         onClick={() => handleSubmit(null, "as")}
                       >
                         Assignor
@@ -692,7 +762,7 @@ export default function DeliverablesPage() {
             const showOverall = !((maStyle || tlStyle) && stageRepeatsOverall);
 
             return (
-              <Card key={d._id} className="p-4">
+              <Card key={d._id} openId={d._id} className="p-4">
                 <div className="flex items-start justify-between gap-3 mb-2">
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-1.5">
@@ -959,13 +1029,12 @@ export default function DeliverablesPage() {
                                   />
                                   <div>
                                     <label className={FIELD_LABEL}>Deadline (optional)</label>
-                                    <input
-                                      type="date"
+                                    <DatePicker
                                       value={handoffDeadline[d._id] ?? ""}
-                                      onChange={(e) =>
-                                        setHandoffDeadline((prev) => ({ ...prev, [d._id]: e.target.value }))
+                                      onChange={(v) =>
+                                        setHandoffDeadline((prev) => ({ ...prev, [d._id]: v }))
                                       }
-                                      className={`w-full ${FIELD}`}
+                                      className="w-full"
                                     />
                                   </div>
                                 </>
@@ -1068,7 +1137,8 @@ export default function DeliverablesPage() {
               </Card>
             );
           })}
-          {myList.length === 0 &&
+          {deliverables === undefined && <SkeletonList rows={4} what="deliverables" />}
+          {deliverables !== undefined && myList.length === 0 &&
             (activeTab === "history" ? (
               <EmptyState
                 icon={FileText}
@@ -1092,7 +1162,7 @@ export default function DeliverablesPage() {
             <EmptyState title="No pending helper deliverables to review." />
           )}
           {(mainAssigneePending ?? []).map((d: any) => (
-            <Card key={d._id} className="p-4">
+            <Card key={d._id} openId={d._id} className="p-4">
               <div className="flex items-start justify-between gap-3 mb-2">
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-1.5">
@@ -1224,7 +1294,7 @@ export default function DeliverablesPage() {
 
               {/* Render each deliverable/creative within this task */}
               {deliverables.map((del: any, idx: number) => (
-                <div key={del._id} className={`${isMultiCreative ? "ml-3 pl-3 border-l-2 border-[var(--border)] mb-2" : "mb-2"}`}>
+                <div key={del._id} data-open-id={del._id} className={`${isMultiCreative ? "ml-3 pl-3 border-l-2 border-[var(--border)] mb-2" : "mb-2"}`}>
                   {isMultiCreative && (
                     <p className="text-[12px] font-medium text-[var(--text-muted)] mb-1">Creative {idx + 1}</p>
                   )}
@@ -1364,7 +1434,7 @@ export default function DeliverablesPage() {
 
               {/* Render each deliverable/creative within this task group */}
               {deliverables.map((del: any, idx: number) => (
-                <div key={del._id} className={`${isMultiCreative ? "ml-3 pl-3 border-l-2 border-[var(--border)] mb-3" : "mb-2"}`}>
+                <div key={del._id} data-open-id={del._id} className={`${isMultiCreative ? "ml-3 pl-3 border-l-2 border-[var(--border)] mb-3" : "mb-2"}`}>
                   {isMultiCreative && (
                     <div className="flex items-center gap-2 mb-1">
                       <p className="text-[12px] font-medium text-[var(--text-muted)]">Creative {idx + 1}</p>
@@ -1657,13 +1727,12 @@ export default function DeliverablesPage() {
                                   />
                                   <div>
                                     <label className={FIELD_LABEL}>Deadline (optional)</label>
-                                    <input
-                                      type="date"
+                                    <DatePicker
                                       value={handoffDeadline[tk] ?? ""}
-                                      onChange={(e) =>
-                                        setHandoffDeadline((prev) => ({ ...prev, [tk]: e.target.value }))
+                                      onChange={(v) =>
+                                        setHandoffDeadline((prev) => ({ ...prev, [tk]: v }))
                                       }
-                                      className={`w-full ${FIELD}`}
+                                      className="w-full"
                                     />
                                   </div>
                                 </>
@@ -1782,6 +1851,7 @@ export default function DeliverablesPage() {
       )}
 
       {openTaskId && <TaskDetailModal taskId={openTaskId} onClose={() => setOpenTaskId(null)} />}
+      {linkTaskId && <TaskDetailFromLink taskId={linkTaskId} onClose={() => setLinkTaskId(null)} />}
 
       <ConfirmModal
         open={!!deletingDeliverableId}

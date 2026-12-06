@@ -12,6 +12,7 @@ import { plainMessage } from "@/components/ui/Toast";
 import { fieldClass } from "@/components/ui/classes";
 import { Tray } from "@/components/ui/Tray";
 import { POSITION_STATUSES, positionStatus, type PositionStatus, type Stage } from "@/lib/recruitStages";
+import { showMoved } from "@/lib/restage";
 import type { Narrow } from "@/lib/applicantSearch";
 import { formatLpa, formatNotice, formatYears, parseCtcLpa, parseNoticeDays, parseYears } from "@/lib/recruitParse";
 import type { Row } from "@/lib/hrHealth";
@@ -27,7 +28,7 @@ const DONE: Record<PositionStatus, string> = {
 
 /** Change people's status, with the result as a toast. True when it went through. */
 export function useMoveApplicants() {
-  const setStage = useMutation(api.recruitment.setStage);
+  const setStage = useMutation(api.recruitment.setStage).withOptimisticUpdate(showMoved);
   const { toast } = useToast();
   /** `team`: whose they are shortlisted for, where the position hires into several. */
   return async (ids: Id<"recruitCandidates">[], to: PositionStatus, who?: string, team?: string) => {
@@ -92,9 +93,28 @@ export function useChanged(of: string) {
     map,
     /** Changes when the kept rows do. */
     live,
-    /** They were given another status. */
-    decided: (rows: readonly Applicant[], to: PositionStatus) =>
-      add(rows, () => ({ text: JUST[to], to, row: { stage: POSITION_STATUSES.find((s) => s.value === to)!.stage } })),
+    /** They were given another status: marked the moment it is pressed, as their row changes then too.
+     *  If `done` says it did not go through, each gets back the mark they had, unless something was done to them since. */
+    decided: (rows: readonly Applicant[], to: PositionStatus, done: Promise<boolean>) => {
+      const stage = POSITION_STATUSES.find((s) => s.value === to)!.stage;
+      const was = new Map(rows.map((a) => [a._id, map.get(a._id)]));
+      const marks = new Map(rows.map((a) => [a._id, { text: JUST[to], to, row: { ...(map.get(a._id)?.row ?? a), stage } }]));
+      setState((s) => (s.of !== of ? s : { of, map: new Map([...s.map, ...marks]) }));
+      void done.then((ok) => {
+        if (ok) return;
+        setState((s) => {
+          if (s.of !== of) return s;
+          const next = new Map(s.map);
+          for (const [id, mark] of marks) {
+            if (next.get(id) !== mark) continue;
+            const before = was.get(id);
+            if (before) next.set(id, before);
+            else next.delete(id);
+          }
+          return { of, map: next };
+        });
+      });
+    },
     /** They went to another position. */
     moved: (rows: readonly Applicant[], to: { id: number; name: string }) =>
       add(rows, (a) => ({ text: `Moved to ${to.name}`, href: `/recruitment/${to.id}?highlight=${a._id}`, row: { jobName: to.name } })),
@@ -112,7 +132,7 @@ const ICONS = { shortlisted: Check, on_hold: Pause, rejected: X } as const;
 const VERB = { shortlisted: "Shortlist", on_hold: "Hold", rejected: "Reject" } as const;
 export const DECISIONS = ["shortlisted", "on_hold", "rejected"] as const;
 const ON = {
-  shortlisted: "border-[#2563eb] bg-[#eff6ff] text-[#1d4ed8]",
+  shortlisted: "border-[var(--accent-manager)] bg-[var(--accent-manager-dim)] text-[var(--accent-manager-text)]",
   on_hold: "border-[var(--border-strong)] bg-[var(--bg-hover)] text-[var(--text-primary)]",
   rejected: "border-[var(--danger)] bg-[var(--danger-dim)] text-[var(--danger)]",
 } as const;
@@ -174,7 +194,7 @@ export function NarrowTray({ value, onChange, pay }: { value: Narrow; onChange: 
   const on = [value.years, value.expected, value.notice].filter(Boolean).length;
   return (
     <Tray icon={SlidersHorizontal} active={on > 0} label={on ? `Filters · ${on}` : "Filters"} width="w-60">
-      <div className="flex flex-col gap-2.5 p-2">
+      <div className="flex flex-col gap-2.5 p-3">
         {(
           [
             ["years", "At least this many years", "3"],
@@ -293,7 +313,9 @@ export function ApplicantsTable({
     });
   }, [rows, sort]);
 
-  const shown = sorted.slice(0, showing);
+  // A link to one applicant shows their row, however far down the list it sorts.
+  const asked = highlight ? sorted.findIndex((r) => r.a._id === highlight) : -1;
+  const shown = sorted.slice(0, Math.max(showing, asked + 1));
   const order = sorted.map((r) => r.a._id);
   // Select all is for who is still on this list, not who was just dealt with. Those can be ticked one by one.
   const open = rows.filter((r) => !changed?.has(r._id));
@@ -364,6 +386,7 @@ export function ApplicantsTable({
               return (
                 <tr
                   key={a._id}
+                  data-open-id={a._id}
                   className={`border-b border-[var(--border-subtle)] transition-colors last:border-0 ${
                     highlight === a._id ? "bg-[var(--accent-admin-dim)]" : selected.has(a._id) ? "bg-[var(--bg-hover)]" : did ? "bg-[var(--accent-employee-dim)]" : "hover:bg-[var(--bg-primary)]"
                   }`}
@@ -493,7 +516,7 @@ export function ApplicantsTable({
           <span className="text-[12px] tabular-nums text-[var(--text-muted)]">
             Showing {shown.length} of {sorted.length.toLocaleString()}
           </span>
-          <Button variant="secondary" onClick={() => setShowing((n) => n + PAGE)}>
+          <Button variant="secondary" onClick={() => setShowing(shown.length + PAGE)}>
             Show {Math.min(PAGE, sorted.length - shown.length)} more
           </Button>
         </div>

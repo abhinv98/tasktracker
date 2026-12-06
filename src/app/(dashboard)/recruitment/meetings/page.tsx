@@ -6,7 +6,7 @@ import Link from "next/link";
 import { AudioLines } from "lucide-react";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
-import { Badge, Card, EmptyState, PageHeader, SkeletonList, SkeletonPageHeader } from "@/components/ui";
+import { Badge, Card, EmptyState, PageHeader, SkeletonList } from "@/components/ui";
 import { MeetingDetail, meetingLength, meetingWhen } from "@/components/meetings/MeetingDetail";
 
 /**
@@ -21,16 +21,13 @@ export default function RecruitmentMeetingsPage() {
   if (openId) return <MeetingDetail meetingId={openId} onBack={() => setOpenId(null)} backLabel="Recruitment meetings" />;
 
   return (
-    <div className="p-4 sm:p-8">
+    <div className="p-4 sm:p-6 lg:p-8">
       <PageHeader
         title="Meetings"
         subtitle="Interviews and hiring calls recorded by Echo and filed under a position. A booked interview's recording comes here by itself. To add another, open it in your own Meetings and pick the position under Recruitment folder."
       />
       {meetings === undefined ? (
-        <>
-          <SkeletonPageHeader />
-          <SkeletonList rows={4} what="meetings" />
-        </>
+        <SkeletonList rows={4} what="meetings" />
       ) : !meetings || meetings.length === 0 ? (
         <EmptyState
           icon={AudioLines}

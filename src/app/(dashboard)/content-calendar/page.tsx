@@ -3,10 +3,11 @@
 import { useMutation, useQuery } from "convex/react";
 import { useUpdateTaskStatus } from "@/lib/useUpdateTaskStatus";
 import { useState, useMemo, useCallback, useEffect, useRef } from "react";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { api } from "@/convex/_generated/api";
+import { markWhenShown, useOpenParam } from "@/lib/useOpenParam";
 import { Id } from "@/convex/_generated/dataModel";
-import { Button, Card, Modal, useToast } from "@/components/ui";
+import { Button, DatePicker, Modal, useToast } from "@/components/ui";
 import { TASK_STATUS_META, taskStatusMeta } from "@/lib/status";
 import { readCalendarCsv, type CalendarCsvRow } from "@/lib/calendarCsv";
 import { ContentCalendarEntrySidebar, DeadlineInput } from "@/components/ContentCalendarView";
@@ -69,9 +70,9 @@ const ICON_BTN = iconButtonClass;
 const ICON_BTN_SM =
   "inline-flex items-center justify-center h-6 w-6 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors";
 
-// New entries default the assignee to the assignor as a placeholder, so an
-// entry whose assignee is its assignor still needs someone assigned.
-const isUnassigned = (t: any) => !t.assigneeId || t.assigneeId === t.assignedBy;
+// A post is unassigned when nobody but the person who made it holds its Copy: the same rows the sheet marks
+// "Unassigned", so the month and sheet views count alike.
+const isUnassigned = (t: any) => !t.copyAssigneeName;
 
 const BRAND_COLORS = [
   "#D5573B", "#3B82F6", "#10B981", "#F59E0B", "#8B5CF6",
@@ -173,6 +174,37 @@ export default function ContentCalendarPage() {
     [myCalendarBrands]
   );
   const brands = user?.role === "admin" ? allBrands : myCalendarBrands;
+  // The linked post, to scroll to and mark once its month's posts are drawn (they can come after the brands).
+  const [toMark, setToMark] = useState<string | null>(null);
+  // ?brand=&month=&open=<id> (search): the same as ?task=, also when this page is already open on another
+  // brand or month. The brand is taken only if it is one of theirs; the task is checked by getTaskDetail.
+  useOpenParam(brands !== undefined, (id, params) => {
+    const asked = params.get("month") ?? "";
+    if (/^\d{4}-\d{2}$/.test(asked)) {
+      setYear(parseInt(asked.slice(0, 4), 10));
+      setMonth(parseInt(asked.slice(5, 7), 10) - 1);
+    }
+    const brand = (brands ?? []).find((b: { _id: string }) => b._id === params.get("brand"));
+    if (brand) setSelectedBrandId(brand._id);
+    setSelectedTaskId(id);
+    setToMark(id);
+  });
+  // Older links say ?task= (bookmarks, emails): taken as ?open=, so they open the same way and leave the address.
+  const router = useRouter();
+  useEffect(() => {
+    const old = searchParams.get("task");
+    if (!old || searchParams.get("open")) return;
+    const next = new URLSearchParams(searchParams.toString());
+    next.set("open", old);
+    router.replace(`/content-calendar?${next.toString()}`, { scroll: false });
+  }, [searchParams, router]);
+  // A brand named by the address (?brand=) is asked about only once it is one of theirs: a garbled id would
+  // break the brand's queries and the page with them. One picked from the list is used at once.
+  const linkedBrand = searchParams.get("brand") ?? "";
+  const brandId =
+    selectedBrandId && (selectedBrandId !== linkedBrand || (brands ?? []).some((b: { _id: string }) => b._id === selectedBrandId))
+      ? selectedBrandId
+      : "";
   const allUsers = useQuery(api.users.listAllUsers);
   const allTeams = useQuery(api.teams.listTeams, {});
   const createBrand = useMutation(api.brands.createBrand);
@@ -196,14 +228,14 @@ export default function ContentCalendarPage() {
   const monthStr = `${year}-${String(month + 1).padStart(2, "0")}`;
   const tasks = useQuery(
     api.contentCalendar.listTasksByBrandMonth,
-    selectedBrandId
-      ? { brandId: selectedBrandId as Id<"brands">, month: monthStr }
+    brandId
+      ? { brandId: brandId as Id<"brands">, month: monthStr }
       : "skip"
   );
 
   const calendarBriefId = useQuery(
     api.contentCalendar.getCalendarBriefForBrand,
-    selectedBrandId ? { brandId: selectedBrandId as Id<"brands"> } : "skip"
+    brandId ? { brandId: brandId as Id<"brands"> } : "skip"
   );
   const breakDaysForMonth = useQuery(
     api.contentCalendar.listBreakDays,
@@ -218,7 +250,7 @@ export default function ContentCalendarPage() {
 
   const brandManagers = useQuery(
     api.brands.getManagersForBrand,
-    selectedBrandId ? { brandId: selectedBrandId as Id<"brands"> } : "skip"
+    brandId ? { brandId: brandId as Id<"brands"> } : "skip"
   );
 
   // listAllUsers is admin-only; employees fall back to the two open lists so
@@ -287,11 +319,11 @@ export default function ContentCalendarPage() {
   }, [tasks]);
 
   // Server-backed staging shelf, shared across all admins and devices.
-  const shelfTasks =
-    useQuery(
-      api.contentCalendar.listStagedEntries,
-      selectedBrandId ? { brandId: selectedBrandId as Id<"brands"> } : "skip"
-    ) ?? [];
+  const stagedEntries = useQuery(
+    api.contentCalendar.listStagedEntries,
+    brandId ? { brandId: brandId as Id<"brands"> } : "skip"
+  );
+  const shelfTasks = stagedEntries ?? [];
 
   // The old localStorage tray is gone; parked items were never date-cleared,
   // so they simply reappear on their original days. Drop stale keys once.
@@ -593,11 +625,52 @@ export default function ContentCalendarPage() {
         }
       : null);
 
+  // Once the linked post's month is drawn, it is scrolled to and marked. One third or later on its day is in
+  // that day's list, so the list opens. A Copy or Design task is not drawn in the grid: the post it belongs to
+  // is marked and its own panel stays open. One set aside is on the shelf. An older link without ?month= moves
+  // to the month the post is on first.
+  useEffect(() => {
+    if (!toMark) return;
+    // Another post was picked meanwhile: that one is shown, not this.
+    if (selectedTaskId !== toMark) {
+      setToMark(null);
+      return;
+    }
+    if (tasks === undefined) return;
+    let post = tasks.find((t) => t._id === toMark);
+    if (!post) {
+      if (externalTaskDetail === undefined) return;
+      const task = externalTaskDetail?.task;
+      // On the shelf: the post itself, or the post a Copy or Design task belongs to.
+      if (task?.parentTaskId && brandId && stagedEntries === undefined) return;
+      const shelved = task?.stagedAt ? task._id : stagedEntries?.find((t: any) => t._id === task?.parentTaskId)?._id;
+      if (shelved) {
+        setShelfCollapsed(false);
+        markWhenShown(shelved);
+        setToMark(null);
+        return;
+      }
+      const on = task?.postDate?.slice(0, 7);
+      if (on && on !== monthStr) {
+        setYear(parseInt(on.slice(0, 4), 10));
+        setMonth(parseInt(on.slice(5, 7), 10) - 1);
+        return;
+      }
+      post = task?.parentTaskId ? tasks.find((t) => t._id === task.parentTaskId) : undefined;
+    }
+    setToMark(null);
+    const day = post?.postDate;
+    if (!post || !day) return;
+    const id = post._id;
+    if ((tasksByDate[day] ?? []).findIndex((t) => t._id === id) >= 2) setPopoverDate(day);
+    markWhenShown(id);
+  }, [toMark, selectedTaskId, tasks, externalTaskDetail, monthStr, tasksByDate, brandId, stagedEntries]);
+
   const today = new Date();
   const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
 
   return (
-    <div className="flex flex-col h-[calc(100vh-3.5rem)] md:h-screen overflow-hidden">
+    <div className="flex flex-col h-[calc(100vh-3.5rem)] md:h-full overflow-hidden">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3 sm:py-4 border-b border-[var(--border)] bg-white shrink-0">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 min-w-0">
@@ -766,7 +839,7 @@ export default function ContentCalendarPage() {
           onDragStart={handleDragStart}
           onDragEnd={handleDragEnd}
         >
-        <div className="flex-1 flex overflow-hidden">
+        <div className="flex-1 flex overflow-hidden relative">
           {/* Calendar Grid */}
           <div className={`flex-1 overflow-auto p-4 ${selectedTask ? "border-r border-[var(--border)]" : ""}`}>
             {(() => {
@@ -880,7 +953,7 @@ export default function ContentCalendarPage() {
             {/* Day Cells. The grid always ends on a full week, so the four
                 corner cells are fixed positions and can carry the radius
                 (no overflow-hidden: the day popover hangs outside its cell). */}
-            <div className="grid grid-cols-7 gap-px bg-[var(--border-subtle)] rounded-lg border border-[var(--border)] [&>*:first-child]:rounded-tl-[6px] [&>*:nth-child(7)]:rounded-tr-[6px] [&>*:nth-last-child(7)]:rounded-bl-[6px] [&>*:last-child]:rounded-br-[6px]">
+            <div className="grid grid-cols-7 gap-px bg-[var(--border-subtle)] rounded-lg border border-[var(--border)] [&>*:first-child]:rounded-tl-[9px] [&>*:nth-child(7)]:rounded-tr-[9px] [&>*:nth-last-child(7)]:rounded-bl-[9px] [&>*:last-child]:rounded-br-[9px]">
               {/* Empty cells for days before the 1st */}
               {Array.from({ length: firstDay }).map((_, i) => (
                 <div key={`empty-${i}`} className="bg-[var(--bg-primary)] min-h-[120px] p-2 opacity-40" />
@@ -1011,8 +1084,20 @@ export default function ContentCalendarPage() {
                 deleteTask={deleteTask}
                 toast={toast}
               />
+            ) : externalTaskDetail === null ? (
+              // getTaskDetail says null for an id that is no task of theirs (a garbled link): no endless spinner.
+              <div className="absolute inset-0 z-30 sm:static sm:z-auto sm:w-[360px] shrink-0 bg-white flex flex-col border-l border-[var(--border)]">
+                <div className="flex justify-end px-4 py-3">
+                  <button type="button" onClick={() => setSelectedTaskId(null)} aria-label="Close" className={ICON_BTN}>
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+                <p className="px-4 text-[13px] text-[var(--text-secondary)]">
+                  This task no longer exists, or is not shared with you.
+                </p>
+              </div>
             ) : (
-              <div className="w-[360px] shrink-0 bg-white flex items-center justify-center border-l border-[var(--border)]">
+              <div className="absolute inset-0 z-30 sm:static sm:z-auto sm:w-[360px] shrink-0 bg-white flex items-center justify-center border-l border-[var(--border)]">
                 <Loader2 className="h-5 w-5 animate-spin text-[var(--text-muted)]" />
               </div>
             )
@@ -1024,9 +1109,10 @@ export default function ContentCalendarPage() {
         </DndContext>
       )}
 
-      {/* Bulk action bar (select mode) */}
+      {/* Bulk action bar (select mode). Raised clear of the pop-up messages, which come up at the foot of
+          the screen in the middle. */}
       {selectMode && selectedIds.size > 0 && (
-        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 px-3 py-2 rounded-lg bg-[var(--text-primary)] text-white shadow-lg">
+        <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 px-3 py-2 rounded-lg bg-[var(--text-primary)] text-white shadow-lg">
           <span className="px-1 text-[13px] font-medium tabular-nums">
             {selectedIds.size} selected
           </span>
@@ -1089,12 +1175,11 @@ export default function ContentCalendarPage() {
               <p className="text-[12px] text-[var(--text-muted)] mb-1.5">
                 …or move the earliest entry to a date (gaps preserved):
               </p>
-              <input
-                type="date"
+              <DatePicker
                 value={shiftStartDate}
-                onChange={(e) => setShiftStartDate(e.target.value)}
+                onChange={setShiftStartDate}
                 aria-label="New start date"
-                className={`${FIELD} mb-2.5`}
+                className="w-full mb-2.5"
               />
               <Button type="button" variant="primary" onClick={handleBulkShift} className="w-full">
                 Apply
@@ -1141,47 +1226,32 @@ export default function ContentCalendarPage() {
 
       {/* Duplicate-to-date modal */}
       {duplicateTaskId && (
-        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
-          <Card className="w-full max-w-sm">
-            <div className="flex items-center justify-between mb-3">
-              <h3 className="font-semibold text-[15px] text-[var(--text-primary)]">
-                Duplicate entry
-              </h3>
-              <button
-                onClick={() => setDuplicateTaskId(null)}
-                aria-label="Close"
-                className={ICON_BTN}
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <p className="text-[12px] text-[var(--text-muted)] mb-2">
-              A copy (status reset to Planned) is created on the chosen date.
-            </p>
-            <input
-              type="date"
-              value={duplicateDate}
-              onChange={(e) => setDuplicateDate(e.target.value)}
-              aria-label="Date for the copy"
-              className={`${FIELD} mb-3`}
-            />
-            <Button
-              type="button"
-              variant="primary"
-              onClick={handleDuplicate}
-              disabled={!duplicateDate}
-              className="w-full"
-            >
+        <Modal
+          open
+          onClose={() => setDuplicateTaskId(null)}
+          title="Duplicate entry"
+          footer={
+            <Button type="button" variant="primary" onClick={handleDuplicate} disabled={!duplicateDate}>
               Duplicate
             </Button>
-          </Card>
-        </div>
+          }
+        >
+          <p className="text-[12px] text-[var(--text-muted)] mb-2">
+            A copy (status reset to Planned) is created on the chosen date.
+          </p>
+          <DatePicker
+            value={duplicateDate}
+            onChange={setDuplicateDate}
+            aria-label="Date for the copy"
+            className="w-full"
+          />
+        </Modal>
       )}
 
       {/* Right-click context menu for calendar cards. */}
       {trayContextMenu && (
         <div
-          className="fixed z-50 rounded-lg shadow-lg border border-[var(--border)] bg-white py-1 text-[13px]"
+          className="fixed z-50 flex flex-col gap-0.5 rounded-xl shadow-lg border border-[var(--border)] bg-white p-1 text-[13px]"
           style={{
             left: Math.min(trayContextMenu.x, window.innerWidth - 200),
             top: Math.min(trayContextMenu.y, window.innerHeight - 90),
@@ -1191,7 +1261,7 @@ export default function ContentCalendarPage() {
           <button
             type="button"
             onClick={() => handleAddToShelf(trayContextMenu.taskId)}
-            className="flex items-center gap-2 px-3 py-1.5 w-full hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
+            className="flex items-center gap-2 px-2 py-1.5 w-full rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
           >
             <Inbox className="h-3.5 w-3.5 text-[var(--text-muted)]" />
             Move to staging shelf
@@ -1203,7 +1273,7 @@ export default function ContentCalendarPage() {
               setDuplicateDate("");
               setTrayContextMenu(null);
             }}
-            className="flex items-center gap-2 px-3 py-1.5 w-full hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
+            className="flex items-center gap-2 px-2 py-1.5 w-full rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
           >
             <Copy className="h-3.5 w-3.5 text-[var(--text-muted)]" />
             Duplicate to date…
@@ -1213,108 +1283,99 @@ export default function ContentCalendarPage() {
 
       {/* Add Entry Modal */}
       {addingDate && (
-        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
-          <Card className="w-full max-w-md">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="font-semibold text-[15px] text-[var(--text-primary)]">
-                Add entry - Go live: {new Date(addingDate + "T00:00:00").toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}
-              </h3>
-              <button
-                onClick={() => setAddingDate(null)}
-                aria-label="Close"
-                className={ICON_BTN}
-              >
-                <X className="h-4 w-4" />
-              </button>
+        <Modal
+          open
+          onClose={() => setAddingDate(null)}
+          title={`Add entry - Go live: ${new Date(addingDate + "T00:00:00").toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}`}
+          footer={
+            <>
+              <Button type="button" variant="ghost" onClick={() => setAddingDate(null)}>Cancel</Button>
+              <Button type="submit" form="add-entry-form" variant="primary" loading={addingEntry} disabled={addingEntry}>Add entry</Button>
+            </>
+          }
+        >
+          <form id="add-entry-form" onSubmit={handleAddEntry} className="flex flex-col gap-3">
+            <div>
+              <label className={LABEL}>Title</label>
+              <input
+                value={newTitle}
+                onChange={(e) => setNewTitle(e.target.value)}
+                required
+                placeholder="e.g. Instagram Post - Product Launch"
+                className={FIELD}
+              />
             </div>
-            <form onSubmit={handleAddEntry} className="flex flex-col gap-3">
+            <div>
+              <label className={LABEL}>Description</label>
+              <textarea
+                value={newDescription}
+                onChange={(e) => setNewDescription(e.target.value)}
+                rows={2}
+                placeholder="Optional description or caption..."
+                className={`w-full ${fieldBaseClass} py-1.5 resize-none`}
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className={LABEL}>Title</label>
-                <input
-                  value={newTitle}
-                  onChange={(e) => setNewTitle(e.target.value)}
-                  required
-                  placeholder="e.g. Instagram Post - Product Launch"
-                  className={FIELD}
-                />
-              </div>
-              <div>
-                <label className={LABEL}>Description</label>
-                <textarea
-                  value={newDescription}
-                  onChange={(e) => setNewDescription(e.target.value)}
-                  rows={2}
-                  placeholder="Optional description or caption..."
-                  className={`w-full ${fieldBaseClass} py-1.5 resize-none`}
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className={LABEL}>Platform</label>
-                  <select
-                    value={newPlatform}
-                    onChange={(e) => setNewPlatform(e.target.value)}
-                    className={FIELD}
-                  >
-                    {PLATFORMS.map((p) => <option key={p} value={p}>{p}</option>)}
-                  </select>
-                </div>
-                <div>
-                  <label className={LABEL}>Content type</label>
-                  <select
-                    value={newContentType}
-                    onChange={(e) => setNewContentType(e.target.value)}
-                    className={FIELD}
-                  >
-                    {CONTENT_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
-                  </select>
-                </div>
-              </div>
-              <div>
-                <label className={LABEL}>Assignor</label>
+                <label className={LABEL}>Platform</label>
                 <select
-                  value={newAssignor || defaultAssignor}
-                  onChange={(e) => setNewAssignor(e.target.value)}
+                  value={newPlatform}
+                  onChange={(e) => setNewPlatform(e.target.value)}
                   className={FIELD}
                 >
-                  <option value="">Select assignor</option>
-                  {admins.map((u: any) => (
-                    <option key={u._id} value={u._id}>
-                      {u.name ?? u.email}{u.designation ? ` - ${u.designation}` : ""}
-                    </option>
-                  ))}
+                  {PLATFORMS.map((p) => <option key={p} value={p}>{p}</option>)}
                 </select>
               </div>
               <div>
-                <label className={LABEL}>Assignee (optional)</label>
+                <label className={LABEL}>Content type</label>
                 <select
-                  value={newAssignee}
-                  onChange={(e) => setNewAssignee(e.target.value)}
+                  value={newContentType}
+                  onChange={(e) => setNewContentType(e.target.value)}
                   className={FIELD}
                 >
-                  <option value="">Unassigned</option>
-                  {employees.map((emp: any) => (
-                    <option key={emp._id} value={emp._id}>
-                      {emp.name ?? emp.email}{emp.isFreelancer ? " (Freelancer)" : ""}{emp.designation ? ` - ${emp.designation}` : ""}
-                    </option>
-                  ))}
+                  {CONTENT_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
                 </select>
               </div>
-              <div>
-                <label className={LABEL}>Deadline (optional)</label>
-                <DeadlineInput
-                  value={newDeadline}
-                  onChange={setNewDeadline}
-                  className={FIELD}
-                />
-              </div>
-              <div className="flex gap-2 mt-1">
-                <Button type="submit" variant="primary" loading={addingEntry} disabled={addingEntry}>Add entry</Button>
-                <Button type="button" variant="ghost" onClick={() => setAddingDate(null)}>Cancel</Button>
-              </div>
-            </form>
-          </Card>
-        </div>
+            </div>
+            <div>
+              <label className={LABEL}>Assignor</label>
+              <select
+                value={newAssignor || defaultAssignor}
+                onChange={(e) => setNewAssignor(e.target.value)}
+                className={FIELD}
+              >
+                <option value="">Select assignor</option>
+                {admins.map((u: any) => (
+                  <option key={u._id} value={u._id}>
+                    {u.name ?? u.email}{u.designation ? ` - ${u.designation}` : ""}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className={LABEL}>Assignee (optional)</label>
+              <select
+                value={newAssignee}
+                onChange={(e) => setNewAssignee(e.target.value)}
+                className={FIELD}
+              >
+                <option value="">Unassigned</option>
+                {employees.map((emp: any) => (
+                  <option key={emp._id} value={emp._id}>
+                    {emp.name ?? emp.email}{emp.isFreelancer ? " (Freelancer)" : ""}{emp.designation ? ` - ${emp.designation}` : ""}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className={LABEL}>Deadline (optional)</label>
+              <DeadlineInput
+                value={newDeadline}
+                onChange={setNewDeadline}
+              />
+            </div>
+          </form>
+        </Modal>
       )}
 
       {/* CSV preview: what the file will add */}
@@ -1420,48 +1481,46 @@ export default function ContentCalendarPage() {
 
       {/* Create Brand Modal */}
       {showCreateBrand && (
-        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
-          <Card className="w-full max-w-sm">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="font-semibold text-[15px] text-[var(--text-primary)]">Create brand</h3>
-              <button onClick={() => setShowCreateBrand(false)} aria-label="Close" className={ICON_BTN}>
-                <X className="h-4 w-4" />
-              </button>
+        <Modal
+          open
+          onClose={() => setShowCreateBrand(false)}
+          title="Create brand"
+          footer={
+            <>
+              <Button type="button" variant="ghost" onClick={() => setShowCreateBrand(false)}>Cancel</Button>
+              <Button type="submit" form="create-brand-form" variant="primary">Create</Button>
+            </>
+          }
+        >
+          <form id="create-brand-form" onSubmit={handleCreateBrand} className="flex flex-col gap-3">
+            <div>
+              <label className={LABEL}>Brand name</label>
+              <input
+                value={newBrandName}
+                onChange={(e) => setNewBrandName(e.target.value)}
+                required
+                placeholder="e.g. Acme Corp"
+                className={FIELD}
+              />
             </div>
-            <form onSubmit={handleCreateBrand} className="flex flex-col gap-3">
-              <div>
-                <label className={LABEL}>Brand name</label>
-                <input
-                  value={newBrandName}
-                  onChange={(e) => setNewBrandName(e.target.value)}
-                  required
-                  placeholder="e.g. Acme Corp"
-                  className={FIELD}
-                />
+            <div>
+              <label className={LABEL}>Brand color</label>
+              <div className="flex gap-2 flex-wrap">
+                {BRAND_COLORS.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => setNewBrandColor(c)}
+                    aria-label={`Brand color ${c}`}
+                    aria-pressed={newBrandColor === c}
+                    className={`w-7 h-7 rounded-md transition-all ${newBrandColor === c ? "ring-2 ring-offset-2 ring-[var(--text-primary)]" : "hover:scale-110"}`}
+                    style={{ backgroundColor: c }}
+                  />
+                ))}
               </div>
-              <div>
-                <label className={LABEL}>Brand color</label>
-                <div className="flex gap-2 flex-wrap">
-                  {BRAND_COLORS.map((c) => (
-                    <button
-                      key={c}
-                      type="button"
-                      onClick={() => setNewBrandColor(c)}
-                      aria-label={`Brand color ${c}`}
-                      aria-pressed={newBrandColor === c}
-                      className={`w-7 h-7 rounded-md transition-all ${newBrandColor === c ? "ring-2 ring-offset-2 ring-[var(--text-primary)]" : "hover:scale-110"}`}
-                      style={{ backgroundColor: c }}
-                    />
-                  ))}
-                </div>
-              </div>
-              <div className="flex gap-2 mt-1">
-                <Button type="submit" variant="primary">Create</Button>
-                <Button type="button" variant="ghost" onClick={() => setShowCreateBrand(false)}>Cancel</Button>
-              </div>
-            </form>
-          </Card>
-        </div>
+            </div>
+          </form>
+        </Modal>
       )}
     </div>
   );
@@ -1564,6 +1623,7 @@ function DraggableTaskCard({
   return (
     <button
       ref={setNodeRef}
+      data-open-id={task._id}
       {...(isDragEnabled ? { ...listeners, ...attributes } : {})}
       onClick={(e) => {
         e.stopPropagation();
@@ -1674,10 +1734,10 @@ function DayPopover({
     <>
       <div className="fixed inset-0 z-30" onClick={onClose} />
       <div
-        className="absolute left-0 right-0 top-full mt-1 z-40 bg-white rounded-lg shadow-lg border border-[var(--border)] p-3 min-w-[240px] max-w-[300px] animate-scaleIn"
+        className="absolute left-0 right-0 top-full mt-1 z-40 bg-white rounded-xl shadow-lg border border-[var(--border)] p-1 min-w-[240px] max-w-[300px] animate-scaleIn"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between mb-2">
+        <div className="flex items-center justify-between pl-2 pb-1">
           <span className="text-[13px] font-semibold text-[var(--text-primary)]">
             {dateLabel}
           </span>
@@ -1699,8 +1759,9 @@ function DayPopover({
             return (
               <button
                 key={task._id}
+                data-open-id={task._id}
                 onClick={() => onSelectTask(task._id)}
-                className={`w-full text-left px-2 py-1.5 rounded-md text-[12px] transition-all hover:brightness-[0.97] ${
+                className={`w-full text-left px-2 py-1.5 rounded-lg text-[12px] transition-all hover:brightness-[0.97] ${
                   isSelected ? "outline outline-2 outline-[var(--accent-admin)]" : ""
                 }`}
                 style={{ backgroundColor: sc.bg }}
@@ -1717,7 +1778,7 @@ function DayPopover({
             );
           })}
         </div>
-        <div className="mt-2 pt-2 border-t border-[var(--border-subtle)] text-[12px] text-[var(--text-muted)] text-center tabular-nums">
+        <div className="mt-1 px-2 pt-1.5 pb-1 border-t border-[var(--border-subtle)] text-[12px] text-[var(--text-muted)] text-center tabular-nums">
           {tasks.length} {tasks.length === 1 ? "entry" : "entries"}
         </div>
       </div>
@@ -1827,8 +1888,9 @@ function ShelfChip({
   return (
     <div
       ref={setNodeRef}
+      data-open-id={task._id}
       {...(isDragEnabled ? { ...listeners, ...attributes } : {})}
-      className={`inline-flex items-center gap-1.5 pl-2 pr-1 py-1 rounded-md border border-[var(--border-subtle)] max-w-[240px] ${
+      className={`inline-flex items-center gap-1.5 min-h-control pl-2 pr-0.5 rounded-md border border-[var(--border-subtle)] max-w-[240px] ${
         isDragging ? "opacity-30" : ""
       } ${isDragEnabled ? "cursor-grab active:cursor-grabbing" : ""}`}
       style={{ backgroundColor: sc.bg }}
@@ -1859,7 +1921,7 @@ function ShelfChip({
             e.stopPropagation();
             onRestore();
           }}
-          className="p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-white/60 shrink-0"
+          className={ICON_BTN}
           title="Put back on its original day"
           aria-label="Put back on its original day"
         >

@@ -1,7 +1,7 @@
 "use client";
 
 import { useParams } from "next/navigation";
-import { useQuery } from "convex/react";
+import { useConvexAuth, useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
 import { DocumentPrintView } from "@/components/finance/DocumentPrintView";
@@ -9,11 +9,21 @@ import { Loader2 } from "lucide-react";
 
 export default function PrintInvoicePage() {
   const params = useParams<{ id: string }>();
-  const invoice = useQuery(api.invoices.getInvoice, {
-    invoiceId: params.id as Id<"invoices">,
-  });
-  const agency = useQuery(api.agencyProfile.getAgencyProfile);
+  // Invoices are super admins' only: the server refuses anyone else, so nobody else asks for one.
+  // getCurrentUser answers null until the sign-in is attached, so wait for that before refusing.
+  const { isLoading: authLoading } = useConvexAuth();
+  const me = useQuery(api.users.getCurrentUser);
+  const allowed = me?.isSuperAdmin === true;
+  const invoice = useQuery(api.invoices.getInvoice, allowed ? { invoiceId: params.id as Id<"invoices"> } : "skip");
+  const agency = useQuery(api.agencyProfile.getAgencyProfile, allowed ? {} : "skip");
 
+  if (!authLoading && me !== undefined && !allowed) {
+    return (
+      <div className="min-h-screen flex items-center justify-center text-[13px] text-[#57534e]">
+        Only super admins can open invoices.
+      </div>
+    );
+  }
   if (invoice === undefined || agency === undefined) {
     return (
       <div className="min-h-screen flex items-center justify-center">

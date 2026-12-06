@@ -1,5 +1,6 @@
 import { getAuthUserId } from "./lib/internalAuth";
 import { query } from "./_generated/server";
+import { openableBriefs, openableTasks } from "./lib/openableTasks";
 
 export const getDashboardAnalytics = query({
   args: {},
@@ -9,8 +10,13 @@ export const getDashboardAnalytics = query({
     const user = await ctx.db.get(userId);
     if (!user || user.role !== "admin") return null;
 
-    const briefs = await ctx.db.query("briefs").collect();
-    const tasks = await ctx.db.query("tasks").collect();
+    const allBriefs = await ctx.db.query("briefs").collect();
+    const allTasks = await ctx.db.query("tasks").collect();
+    // Only briefs and tasks the viewer may open (HR's are HR's), for every count and list below.
+    const briefs = await openableBriefs(ctx, user, allBriefs);
+    const tasks = await openableTasks(ctx, user, allTasks);
+    const shownTaskIds = new Set<string>(tasks.map((t) => t._id));
+    const hiddenTaskIds = new Set<string>(allTasks.filter((t) => !shownTaskIds.has(t._id)).map((t) => t._id));
     const users = await ctx.db.query("users").collect();
     const teams = await ctx.db.query("teams").collect();
     const brands = await ctx.db.query("brands").collect();
@@ -70,10 +76,12 @@ export const getDashboardAnalytics = query({
     const employeeStats = await Promise.all(employees.map(async (emp) => {
       const empTasks = tasks.filter((t) => t.assigneeId === emp._id);
       const empDone = empTasks.filter((t) => t.status === "done").length;
-      const empTimeEntries = await ctx.db
-        .query("timeEntries")
-        .withIndex("by_user", (q) => q.eq("userId", emp._id))
-        .collect();
+      const empTimeEntries = (
+        await ctx.db
+          .query("timeEntries")
+          .withIndex("by_user", (q) => q.eq("userId", emp._id))
+          .collect()
+      ).filter((te) => !hiddenTaskIds.has(te.taskId));
       const totalTrackedMinutes = empTimeEntries.reduce(
         (sum, te) => sum + (te.durationMinutes ?? 0),
         0
@@ -104,12 +112,16 @@ export const getDashboardAnalytics = query({
       const label = new Date(weekEnd).toLocaleDateString("en-US", {
         month: "short",
         day: "numeric",
+        timeZone: "Asia/Kolkata",
       });
       weeklyVelocity.push({ week: label, count });
     }
 
-    // Recent activity (last 20)
+    // Recent activity (last 20), on briefs the viewer may open (or that are gone, as before).
+    const shownBriefIds = new Set<string>(briefs.map((b) => b._id));
+    const allBriefIds = new Set<string>(allBriefs.map((b) => b._id));
     const recentActivity = activityLog
+      .filter((log) => shownBriefIds.has(log.briefId) || !allBriefIds.has(log.briefId))
       .sort((a, b) => b.timestamp - a.timestamp || a._creationTime - b._creationTime)
       .slice(0, 20)
       .map((log) => {

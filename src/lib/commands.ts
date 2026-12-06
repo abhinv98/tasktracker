@@ -21,8 +21,13 @@ import {
   UserSearch,
   BookOpen,
   Wallet,
+  CalendarDays,
+  AudioLines,
+  Receipt,
+  Clock,
   type LucideIcon,
 } from "lucide-react";
+import { RECRUIT_SECTIONS, forEveryone } from "./recruitNav";
 
 type CommandUser = {
   role?: string;
@@ -54,6 +59,28 @@ const runsRecruitment = (u: CommandUser) => isHR(u) || u.isSuperAdmin === true;
 // (dashboard)/layout.tsx so the palette can't offer a page that bounces them.
 const adminNotHR = (u: CommandUser) => isAdmin(u) && !isHR(u);
 
+/** Other words people use for Recruitment's screens. */
+const RECRUIT_WORDS: Record<string, string[]> = {
+  "/recruitment/overview": ["dashboard", "today"],
+  "/recruitment/applicants": ["positions", "jobs", "openings", "roles", "hire"],
+  "/recruitment/candidates": ["cv", "resume", "applicants", "talent", "pool"],
+  "/recruitment/setup": ["settings", "configure", "pipeline", "positions"],
+  "/recruitment/t/pipeline": ["shortlist", "hiring round", "pipeline"],
+  "/recruitment/t/interviews": ["interview", "schedule"],
+  "/recruitment/t/assignments": ["test", "task"],
+  "/recruitment/t/offers": ["offer letter", "joining", "ctc", "salary"],
+  "/recruitment/t/onboarding": ["joining", "documents", "new joiner"],
+  "/recruitment/meetings": ["echo", "notes"],
+  "/recruitment/templates": ["email", "mail", "outreach", "campaign"],
+  "/recruitment/activity": ["sent", "emails", "log"],
+  "/recruitment/bank/jd": ["job description", "jd"],
+  "/recruitment/bank/assignments": ["test", "task"],
+  "/recruitment/t/projects": ["projects", "todo"],
+  "/recruitment/t/log": ["journal", "daily"],
+  "/recruitment/t/campus": ["college", "institute", "university"],
+  "/recruitment/access": ["permissions", "delegate", "give access", "settings"],
+};
+
 export const NAV_COMMANDS: NavCommand[] = [
   {
     label: "Dashboard",
@@ -80,7 +107,7 @@ export const NAV_COMMANDS: NavCommand[] = [
     label: "My Requests",
     href: "/my-requests",
     icon: Send,
-    keywords: ["hr", "appraisal", "letter", "reimbursement", "comp off"],
+    keywords: ["hr", "appraisal", "letter", "reimbursement", "comp off", "leave", "holiday", "time off", "attendance", "regularization", "salary", "pay", "appointment"],
     hint: "Ask HR",
     visible: (u) => !isHR(u),
   },
@@ -88,7 +115,7 @@ export const NAV_COMMANDS: NavCommand[] = [
     label: "Requests",
     href: "/hr-requests",
     icon: LifeBuoy,
-    keywords: ["hr", "appraisal", "staff", "triage"],
+    keywords: ["hr", "appraisal", "staff", "triage", "leave", "attendance", "regularization", "salary", "reimbursement", "comp off"],
     hint: "HR inbox",
     visible: isHR,
   },
@@ -104,25 +131,9 @@ export const NAV_COMMANDS: NavCommand[] = [
     label: "Recruitment",
     href: "/recruitment",
     icon: UserSearch,
-    keywords: ["hiring", "candidates", "applicants", "jobs", "cv", "resume"],
+    keywords: ["hiring", "hire", "recruit", "candidates", "applicants", "jobs", "cv", "resume"],
     hint: "Hiring",
     visible: canRecruit,
-  },
-  {
-    label: "All Applicants",
-    href: "/recruitment/candidates",
-    icon: UserSearch,
-    keywords: ["cv", "resume", "applicants", "talent", "pool", "search"],
-    hint: "Recruitment",
-    visible: runsRecruitment,
-  },
-  {
-    label: "Email templates",
-    href: "/recruitment/templates",
-    icon: UserSearch,
-    keywords: ["outreach", "batch", "mail", "recruitment", "campaign"],
-    hint: "Recruitment",
-    visible: runsRecruitment,
   },
   {
     label: "History",
@@ -177,7 +188,15 @@ export const NAV_COMMANDS: NavCommand[] = [
     label: "Users & Teams",
     href: "/users",
     icon: Users,
-    keywords: ["people", "staff", "roles", "invite"],
+    keywords: ["people", "staff", "roles", "invite", "employees", "designation"],
+    visible: isAdmin,
+  },
+  {
+    label: "Teams",
+    href: "/users?tab=teams",
+    icon: Users,
+    keywords: ["team", "lead", "members", "department"],
+    hint: "Users & Teams",
     visible: isAdmin,
   },
   {
@@ -219,7 +238,48 @@ export const NAV_COMMANDS: NavCommand[] = [
     label: "Profile",
     href: "/profile",
     icon: UserCircle,
-    keywords: ["account", "settings", "password", "avatar"],
+    keywords: ["account", "settings", "password", "avatar", "preferences", "google calendar", "connect"],
     visible: () => true,
   },
+  {
+    label: "Calendar",
+    href: "/calendar",
+    icon: CalendarDays,
+    keywords: ["schedule", "week", "events", "interviews", "agenda"],
+    visible: () => true,
+  },
+  {
+    label: "Meetings",
+    href: "/meetings",
+    icon: AudioLines,
+    keywords: ["echo", "notes", "minutes", "recording", "transcript", "call", "mom"],
+    visible: () => true,
+  },
+  {
+    label: "Interview slots",
+    href: "/interview-slots",
+    icon: Clock,
+    keywords: ["availability", "booking", "free times", "slots", "settings"],
+    hint: "Settings",
+    visible: () => true,
+  },
+  {
+    label: "Invoices",
+    href: "/invoices",
+    icon: Receipt,
+    keywords: ["invoice", "billing", "quotation", "quote", "gst", "payment", "finance"],
+    hint: "Finance",
+    visible: (u) => u.isSuperAdmin === true,
+  },
+  // Recruitment's sections and their tabs, for whoever may open them (recruitment/layout.tsx).
+  ...RECRUIT_SECTIONS.flatMap((s) =>
+    (s.tabs ?? [s]).map((t) => ({
+      label: t.label === s.label ? `Recruitment › ${s.label}` : `Recruitment › ${s.label} › ${t.label}`,
+      href: t.href,
+      icon: UserSearch,
+      keywords: ["recruitment", "hiring", ...(RECRUIT_WORDS[t.href] ?? [])],
+      hint: "Recruitment",
+      visible: (u: CommandUser) => (runsRecruitment(u) ? true : canRecruit(u) && forEveryone(t.href)),
+    }))
+  ),
 ];

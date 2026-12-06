@@ -5,7 +5,7 @@ import { useState } from "react";
 import { Check, Copy, Plus, Video, X } from "lucide-react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
-import { Button, useToast } from "@/components/ui";
+import { Button, DatePicker, TimePicker, useToast } from "@/components/ui";
 import { Modal } from "@/components/ui/Modal";
 import { fieldBaseClass, fieldClass, iconButtonDangerClass } from "@/components/ui/classes";
 
@@ -154,11 +154,11 @@ export function GoogleMeetingForm({ start, title = "", note: firstNote = "", onC
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <label className="block">
             <span className={LABEL}>Date</span>
-            <input type="date" value={d.date} onChange={(e) => set({ date: e.target.value })} className={`${fieldClass} w-full`} />
+            <DatePicker value={d.date} onChange={(date) => set({ date })} className="w-full" />
           </label>
           <label className="block">
             <span className={LABEL}>Starts</span>
-            <input type="time" step={900} value={d.time} onChange={(e) => set({ time: e.target.value })} className={`${fieldClass} w-full`} />
+            <TimePicker value={d.time} onChange={(time) => set({ time })} className="w-full" />
           </label>
           <label className="block">
             <span className={LABEL}>Length</span>

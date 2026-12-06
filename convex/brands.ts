@@ -1,5 +1,8 @@
 import { getAuthUserId } from "./lib/internalAuth";
-import { mutation, query } from "./_generated/server";
+import { cascadeDeleteTask } from "./lib/cascadeDeleteTask";
+import { stopTaskTimers } from "./lib/stopTaskTimers";
+import { requireBrandManager } from "./lib/guards";
+import { mutation, query, type QueryCtx } from "./_generated/server";
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 
@@ -55,7 +58,7 @@ export const listBrands = query({
     const user = await ctx.db.get(userId);
     if (!user) return [];
 
-    let brands = await ctx.db.query("brands").collect();
+    const brands = await ctx.db.query("brands").collect();
 
     if (user.role === "employee") {
       return []; // Employees don't see brands
@@ -95,29 +98,29 @@ export const listBrands = query({
  * tasks → briefs → distinct brands. Powers the read-only /my-brands view, so it
  * deliberately carries no manager, credential, or client-portal data.
  */
+export async function myInvolvedBrandIds(ctx: QueryCtx, userId: Id<"users">): Promise<Id<"brands">[]> {
+  const myTasks = await ctx.db
+    .query("tasks")
+    .withIndex("by_assignee", (q) => q.eq("assigneeId", userId))
+    .collect();
+  const briefIds = [...new Set(myTasks.map((t) => t.briefId))];
+  const briefs = await Promise.all(briefIds.map((id) => ctx.db.get(id)));
+  return [
+    ...new Set(
+      briefs
+        .filter((b) => b !== null && b.status !== "archived")
+        .map((b) => b!.brandId)
+        .filter((id): id is Id<"brands"> => id !== undefined)
+    ),
+  ];
+}
+
 export const listMyInvolvedBrands = query({
   args: {},
   handler: async (ctx) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
-
-    const myTasks = await ctx.db
-      .query("tasks")
-      .withIndex("by_assignee", (q) => q.eq("assigneeId", userId))
-      .collect();
-    if (myTasks.length === 0) return [];
-
-    const briefIds = [...new Set(myTasks.map((t) => t.briefId))];
-    const briefs = await Promise.all(briefIds.map((id) => ctx.db.get(id)));
-
-    const brandIds = [
-      ...new Set(
-        briefs
-          .filter((b) => b !== null && b.status !== "archived")
-          .map((b) => b!.brandId)
-          .filter((id): id is Id<"brands"> => id !== undefined)
-      ),
-    ];
+    const brandIds = await myInvolvedBrandIds(ctx, userId);
 
     const brands = await Promise.all(brandIds.map((id) => ctx.db.get(id)));
     return Promise.all(
@@ -171,12 +174,14 @@ export const getBrand = query({
       .map((id) => users.find((u) => u._id === id))
       .filter(Boolean);
 
+    // The header's task figures count what the brief cards below count: top-level tasks.
+    const countableTasks = brandTasks.filter((t) => t.parentTaskId === undefined);
     const taskStatusCounts = {
-      pending: brandTasks.filter((t) => t.status === "pending").length,
-      "in-progress": brandTasks.filter((t) => t.status === "in-progress")
+      pending: countableTasks.filter((t) => t.status === "pending").length,
+      "in-progress": countableTasks.filter((t) => t.status === "in-progress")
         .length,
-      review: brandTasks.filter((t) => t.status === "review").length,
-      done: brandTasks.filter((t) => t.status === "done").length,
+      review: countableTasks.filter((t) => t.status === "review").length,
+      done: countableTasks.filter((t) => t.status === "done").length,
     };
 
     const creator = users.find((u) => u._id === brand.createdBy);
@@ -207,7 +212,7 @@ export const getBrand = query({
       }),
       employees,
       employeeCount: employees.length,
-      totalTasks: brandTasks.length,
+      totalTasks: countableTasks.length,
       taskStatusCounts,
     };
   },
@@ -378,11 +383,15 @@ export const createBrand = mutation({
     if (!user || user.role !== "admin")
       throw new Error("Only admins can create brands");
 
-    return await ctx.db.insert("brands", {
+    const brandId = await ctx.db.insert("brands", {
       ...args,
       createdBy: userId,
       createdAt: Date.now(),
     });
+    // A brand manager who makes a brand manages it: nobody else but a super admin could add them after.
+    // A super admin sees every brand anyway, and picks its managers on the brand's page.
+    if (!user.isSuperAdmin) await ctx.db.insert("brandManagers", { brandId, managerId: userId });
+    return brandId;
   },
 });
 
@@ -437,6 +446,12 @@ export const setBrandOnHold = mutation({
           archivedAt: now,
           archivedBy: userId,
         });
+        // Its tasks leave My Tasks, where a running timer would be stopped.
+        const tasks = await ctx.db
+          .query("tasks")
+          .withIndex("by_brief", (q) => q.eq("briefId", b._id))
+          .collect();
+        for (const t of tasks) await stopTaskTimers(ctx, t._id);
       } else if (!onHold && b.status === "archived" && b.statusBeforeHold) {
         await ctx.db.patch(b._id, {
           status: b.statusBeforeHold as Doc<"briefs">["status"],
@@ -460,21 +475,25 @@ export const setBrandOnHold = mutation({
 export const deleteBrand = mutation({
   args: { brandId: v.id("brands") },
   handler: async (ctx, { brandId }) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) throw new Error("Not authenticated");
-    const user = await ctx.db.get(userId);
-    if (!user) throw new Error("Not authenticated");
+    // Deleting takes the brand's passwords, client logins and client links with it, so it is for the same people.
+    const userId = (await requireBrandManager(ctx, brandId))._id;
 
     const managers = await ctx.db
       .query("brandManagers")
       .withIndex("by_brand", (q) => q.eq("brandId", brandId))
       .collect();
 
-    if (user.role !== "admin")
-      throw new Error("Only admins can delete this brand");
-
     for (const m of managers) {
       await ctx.db.delete(m._id);
+    }
+
+    // Its client logins go through an active portal; without one they get nothing.
+    const portals = await ctx.db
+      .query("clientPortals")
+      .withIndex("by_brand_active", (q) => q.eq("brandId", brandId).eq("isActive", true))
+      .collect();
+    for (const p of portals) {
+      await ctx.db.patch(p._id, { isActive: false, deactivatedAt: Date.now() });
     }
 
     // Cascade delete all briefs and their associated data
@@ -488,31 +507,15 @@ export const deleteBrand = mutation({
         .withIndex("by_brief", (q) => q.eq("briefId", brief._id))
         .collect();
 
+      // Stored files first: cascadeDeleteTask removes the rows but leaves the files.
       for (const task of tasks) {
-        // Delete deliverables (and their stored files)
         const deliverables = await ctx.db
           .query("deliverables")
           .withIndex("by_task", (q) => q.eq("taskId", task._id))
           .collect();
         for (const d of deliverables) {
-          if (d.fileIds) {
-            for (const fid of d.fileIds) {
-              await ctx.storage.delete(fid);
-            }
-          }
-          await ctx.db.delete(d._id);
+          for (const fid of d.fileIds ?? []) await ctx.storage.delete(fid);
         }
-
-        // Delete time entries
-        const timeEntries = await ctx.db
-          .query("timeEntries")
-          .withIndex("by_task", (q) => q.eq("taskId", task._id))
-          .collect();
-        for (const te of timeEntries) {
-          await ctx.db.delete(te._id);
-        }
-
-        // Delete task comments and their reactions
         const taskComments = await ctx.db
           .query("comments")
           .withIndex("by_parent", (q) =>
@@ -520,28 +523,26 @@ export const deleteBrand = mutation({
           )
           .collect();
         for (const c of taskComments) {
-          const reactions = await ctx.db
-            .query("commentReactions")
-            .withIndex("by_comment", (q) => q.eq("commentId", c._id))
-            .collect();
-          for (const r of reactions) await ctx.db.delete(r._id);
           if (c.attachmentId) await ctx.storage.delete(c.attachmentId);
-          await ctx.db.delete(c._id);
         }
-
-        // Delete task attachments
         const taskAttachments = await ctx.db
           .query("attachments")
           .withIndex("by_parent", (q) =>
             q.eq("parentType", "task").eq("parentId", task._id)
           )
           .collect();
-        for (const a of taskAttachments) {
-          await ctx.storage.delete(a.fileId);
-          await ctx.db.delete(a._id);
-        }
+        for (const a of taskAttachments) await ctx.storage.delete(a.fileId);
+      }
 
-        await ctx.db.delete(task._id);
+      // Every task with its full cascade, as briefs.deleteBrief does: roots
+      // first (they take their children), then anything left.
+      // ponytail: one transaction for the whole brand, and each cascade scans every client request;
+      // a brand with several hundred tasks can pass Convex's per-mutation limits (nothing is deleted then).
+      for (const task of tasks.filter((t) => !t.parentTaskId)) {
+        await cascadeDeleteTask(ctx, task._id);
+      }
+      for (const task of tasks.filter((t) => t.parentTaskId)) {
+        if (await ctx.db.get(task._id)) await cascadeDeleteTask(ctx, task._id);
       }
 
       // Delete brief team assignments
@@ -690,11 +691,15 @@ export const assignManagerToBrand = mutation({
     if (!user || user.role !== "admin")
       throw new Error("Only admins can assign managers");
 
-    // Check if already assigned
     const existing = await ctx.db
       .query("brandManagers")
       .withIndex("by_brand", (q) => q.eq("brandId", brandId))
       .collect();
+    // A brand's manager gives final approval on its work, so no one adds themselves to a brand.
+    if (!user.isSuperAdmin && !existing.some((e) => e.managerId === userId))
+      throw new Error("Only super admins or this brand's managers can add a manager");
+    if ((await ctx.db.get(managerId))?.role !== "admin")
+      throw new Error("Only a Brand Manager can manage a brand");
     if (existing.some((e) => e.managerId === managerId)) return;
 
     await ctx.db.insert("brandManagers", { brandId, managerId });
@@ -718,6 +723,8 @@ export const removeManagerFromBrand = mutation({
       .query("brandManagers")
       .withIndex("by_brand", (q) => q.eq("brandId", brandId))
       .collect();
+    if (!user.isSuperAdmin && !assignments.some((a) => a.managerId === userId))
+      throw new Error("Only super admins or this brand's managers can remove a manager");
     const target = assignments.find((a) => a.managerId === managerId);
     if (target) {
       await ctx.db.delete(target._id);

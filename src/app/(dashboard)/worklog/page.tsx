@@ -1,11 +1,13 @@
 "use client";
 
+import { isPanelEscape } from "@/components/ui/Modal";
 import { useQuery } from "convex/react";
 import { useState, useRef, useEffect, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
-import { Badge, Button, Card, PageHeader, SegmentedTabs, StatStrip, StatTile, StatusBadge } from "@/components/ui";
+import { Badge, Button, Card, DatePicker, PageHeader, SegmentedTabs, SkeletonTable, SkeletonTiles, StatStrip, StatTile, StatusBadge } from "@/components/ui";
+import { formatMinutes } from "@/components/ui/TaskTimeSection";
 import { TaskNavigator } from "@/components/TaskNavigator";
 import { ChevronLeft, ChevronRight, Calendar, Users, X, Filter, Search, Eye, UsersRound } from "lucide-react";
 import { taskStatusMeta } from "@/lib/status";
@@ -89,9 +91,13 @@ function WorkLogPageInner() {
   // brief from Team Load) and coming back via the back button lands on the same
   // tab, not the default one. replace() keeps tab switches out of history.
   const tabParam = searchParams.get("tab");
-  const activeTab: WorklogTab = WORKLOG_TABS.includes(tabParam as WorklogTab)
+  const askedTab: WorklogTab = WORKLOG_TABS.includes(tabParam as WorklogTab)
     ? (tabParam as WorklogTab)
     : "worklog";
+  // Daily Work Log and Team Load are for brand managers: their lists come back empty for anyone else.
+  // An employee who leads a team starts on their team's worklogs.
+  const activeTab: WorklogTab =
+    user?.role !== "admin" && (askedTab === "worklog" || askedTab === "teamload") ? "managerlog" : askedTab;
   const setActiveTab = (tab: WorklogTab) => {
     router.replace(tab === "worklog" ? "/worklog" : `/worklog?tab=${tab}`, {
       scroll: false,
@@ -126,7 +132,7 @@ function WorkLogPageInner() {
 
   useEffect(() => {
     function handleKey(e: KeyboardEvent) {
-      if (e.key === "Escape") closeMemberPanel();
+      if (isPanelEscape(e)) closeMemberPanel();
     }
     if (selectedMemberId) {
       document.addEventListener("keydown", handleKey);
@@ -157,13 +163,17 @@ function WorkLogPageInner() {
       />
 
       {/* Tab Bar */}
-      <div className="mb-4 overflow-x-auto">
+      <div className="mb-4 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <SegmentedTabs
           value={activeTab}
           onChange={setActiveTab}
           options={[
-            { value: "worklog" as const, label: "Daily Work Log", icon: Calendar },
-            { value: "teamload" as const, label: "Team Load", icon: Users },
+            ...(isAdmin
+              ? [
+                  { value: "worklog" as const, label: "Daily Work Log", icon: Calendar },
+                  { value: "teamload" as const, label: "Team Load", icon: Users },
+                ]
+              : []),
             ...(user?.isSuperAdmin || isTeamLead
               ? [
                   {
@@ -201,13 +211,7 @@ function WorkLogPageInner() {
             </button>
             <div className="flex items-center gap-2">
               <Calendar className="h-4 w-4 text-[var(--text-muted)]" />
-              <input
-                type="date"
-                value={selectedDate}
-                onChange={(e) => setSelectedDate(e.target.value)}
-                aria-label="Date"
-                className={FIELD}
-              />
+              <DatePicker required value={selectedDate} onChange={setSelectedDate} aria-label="Date" />
               <span className="text-[13px] text-[var(--text-secondary)] font-medium hidden sm:inline">
                 {formatDate(selectedDate)}
               </span>
@@ -325,7 +329,7 @@ function WorkLogPageInner() {
                       return (
                         <div
                           key={task._id}
-                          onClick={() => router.push(`/brief/${task.briefId}`)}
+                          onClick={() => setOpenTaskId(task._id)}
                           className="flex items-center gap-3 py-1.5 px-2 rounded-md hover:bg-[var(--bg-primary)] transition-colors cursor-pointer"
                         >
                           <span className="text-[13px] text-[var(--text-primary)] truncate flex-1 min-w-0">
@@ -344,7 +348,7 @@ function WorkLogPageInner() {
                           )}
                           {task.timeSpentMinutes > 0 && (
                             <span title="Time spent" className="text-[12px] tabular-nums text-[var(--text-muted)] shrink-0">
-                              {Math.round(task.timeSpentMinutes)}m
+                              {formatMinutes(task.timeSpentMinutes)}
                             </span>
                           )}
                           {(task as any).changesCount > 0 && (
@@ -378,7 +382,10 @@ function WorkLogPageInner() {
         </div>
       )}
 
-      {activeTab === "teamload" && (
+      {activeTab === "teamload" && teamLoad === undefined && (
+        <SkeletonTiles count={4} className="grid grid-cols-1 lg:grid-cols-2 gap-4" what="team load" />
+      )}
+      {activeTab === "teamload" && teamLoad !== undefined && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {(teamLoad ?? []).map((team: any) => (
             <Card key={team.team._id}>
@@ -518,7 +525,7 @@ function WorkLogPageInner() {
             {/* Panel Body */}
             <div className="flex-1 overflow-y-auto px-5 py-5">
               {memberTasks === undefined ? (
-                <p className="text-[13px] text-[var(--text-muted)]">Loading tasks...</p>
+                <SkeletonTable rows={5} cols={7} what="tasks" />
               ) : memberTasks === null ? (
                 <p className="text-[13px] text-[var(--text-muted)]">Could not load data.</p>
               ) : (
@@ -567,20 +574,7 @@ function WorkLogPageInner() {
                                 <tr
                                   key={task._id}
                                   className="border-t border-[var(--border-subtle)] hover:bg-[var(--bg-primary)] transition-colors cursor-pointer"
-                                  onClick={() => {
-                                    // Content-calendar entries: carry the month
-                                    // so the calendar opens on the right sheet
-                                    // instead of the first one ever created.
-                                    const month =
-                                      typeof task.postDate === "string"
-                                        ? task.postDate.slice(0, 7)
-                                        : null;
-                                    router.push(
-                                      month
-                                        ? `/brief/${task.briefId}?month=${month}`
-                                        : `/brief/${task.briefId}`
-                                    );
-                                  }}
+                                  onClick={() => setOpenTaskId(task._id)}
                                 >
                                   <td className="px-3 py-2.5">
                                     <span className="text-[13px] text-[var(--text-primary)] font-medium leading-snug line-clamp-2">

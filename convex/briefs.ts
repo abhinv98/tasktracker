@@ -1,10 +1,12 @@
 import { getAuthUserId } from "./lib/internalAuth";
 import { stopTaskTimers } from "./lib/stopTaskTimers";
-import { canViewBrief, guardRecruitment, guardRecruitmentManager, mayRecruitFor, recruitAccess, recruitmentBriefView, visibleTasks } from "./lib/guards";
-import { mutation, query } from "./_generated/server";
+import { canViewBrief, guardRecruitment, guardRecruitmentManager, mayRecruitFor, recruitAccess, recruitmentBriefView, viewableBriefs, visibleTasks } from "./lib/guards";
+import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { v } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
+import { findCalendarBrief } from "./contentCalendar";
+import { suggestBrand } from "./lib/brandSuggest";
 import { mergeUpstreamResourcesIntoTask } from "./lib/taskFlowResources";
 import { cascadeDoneToChildren } from "./lib/cascadeTaskStatus";
 import { autoApproveDeliverablesForTaskTree } from "./lib/autoApproveDeliverables";
@@ -12,24 +14,9 @@ import { recomputeBriefDeadline } from "./lib/recomputeBriefDeadline";
 import { tagForOversight } from "./lib/tagForOversight";
 import { reopenBriefForNewTask } from "./lib/syncBriefStatus";
 import { cascadeDeleteTask } from "./lib/cascadeDeleteTask";
+import { normalizeDeadlineToEndOfDay } from "./lib/endOfDay";
+import { overdueForManager } from "./tasks";
 
-function normalizeDeadlineToEndOfDay(deadline: number): number {
-  const d = new Date(deadline);
-  const uh = d.getUTCHours(), um = d.getUTCMinutes(), us = d.getUTCSeconds();
-  // Midnight UTC
-  if (uh === 0 && um === 0 && us === 0) {
-    d.setUTCHours(23, 59, 59, 999);
-    return d.getTime();
-  }
-  // Midnight IST (UTC+5:30) = 18:30:00 UTC previous days
-  if (uh === 18 && um === 30 && us === 0) {
-    // Move to 23:59:59 IST same day = 18:29:59 UTC next day
-    d.setUTCDate(d.getUTCDate() + 1);
-    d.setUTCHours(18, 29, 59, 999);
-    return d.getTime();
-  }
-  return deadline;
-}
 
 
 // Everything except completed and archived. 577 of 656 live briefs are
@@ -123,10 +110,14 @@ export const listBriefs = query({
       (await ctx.db.query("users").collect()).map((u) => [u._id, u])
     );
     const teamName = new Map<string, string>(teams.map((t) => [t._id, t.name]));
+    // Each brief's brand name and colour, read one brand at a time: an employee's list of brands is empty.
+    const brandOf = new Map<string, Promise<Doc<"brands"> | null>>();
 
     return await Promise.all(
       briefs.map(async (b) => {
         const manager = b.assignedManagerId ? managers.get(b.assignedManagerId) : undefined;
+        if (b.brandId && !brandOf.has(b.brandId)) brandOf.set(b.brandId, ctx.db.get(b.brandId));
+        const brand = b.brandId ? await brandOf.get(b.brandId) : null;
         const bt = await ctx.db
           .query("briefTeams")
           .withIndex("by_brief", (q) => q.eq("briefId", b._id))
@@ -144,6 +135,10 @@ export const listBriefs = query({
         // recomputeBriefDeadline) — otherwise 6 entries register as 12 or 18.
         const countableTasks = tasksInBrief.filter((t) => t.parentTaskId === undefined);
         const doneCount = countableTasks.filter((t) => t.status === "done").length;
+        // Of those same tasks, the overdue ones (the rule managers are told by), so a dashboard's
+        // "Open tasks" and its overdue figure count one set.
+        const now = Date.now();
+        const overdueCount = countableTasks.filter((t) => overdueForManager(t, b, now)).length;
 
         // b.deadline is authoritative: recomputeBriefDeadline keeps it rolled up
         // from tasks on every task write, and a hand-set deadline
@@ -170,6 +165,9 @@ export const listBriefs = query({
           reviewTasks,
           taskCount: countableTasks.length,
           doneCount,
+          overdueCount,
+          brandName: brand?.name ?? null,
+          brandColor: brand?.color ?? null,
           progress:
             countableTasks.length > 0 ? (doneCount / countableTasks.length) * 100 : 0,
         };
@@ -179,8 +177,11 @@ export const listBriefs = query({
 });
 
 export const getBrief = query({
-  args: { briefId: v.id("briefs") },
-  handler: async (ctx, { briefId }) => {
+  // Any string: a /brief/<id> typed or pasted wrong is a brief not found, not a crash.
+  args: { briefId: v.string() },
+  handler: async (ctx, args) => {
+    const briefId = ctx.db.normalizeId("briefs", args.briefId);
+    if (!briefId) return null;
     const userId = await getAuthUserId(ctx);
     if (!userId) return null;
     const me = await ctx.db.get(userId);
@@ -704,6 +705,13 @@ export const createSelfTask = mutation({
       ...(deadline !== undefined ? { deadline } : {}),
       assignedAt: now,
     });
+    await tagForOversight(ctx, {
+      taskId,
+      briefId,
+      assigneeId: userId,
+      assignedBy: args.managerId,
+      source: "employee_task",
+    });
 
     const me = await ctx.db.get(userId);
     if (args.managerId !== userId) {
@@ -924,7 +932,7 @@ export const createIndividualTaskBrief = mutation({
 
     // Find or create the content calendar brief for this brand
     const allBriefs = await ctx.db.query("briefs").collect();
-    let ccBrief = allBriefs.find(
+    const ccBrief = allBriefs.find(
       (b) =>
         b.brandId === args.brandId &&
         b.briefType === "content_calendar" &&
@@ -1167,6 +1175,7 @@ export const updateBrief = mutation({
     if (user?.role === "employee") {
       throw new Error("Employees cannot update briefs");
     }
+    if (!user || !(await canViewBrief(ctx, user, briefId))) throw new Error("Brief not found");
     // It names candidates: changing its type would open it to everyone.
     if ((await guardRecruitment(ctx, userId, briefId)) && fields.briefType !== undefined) {
       throw new Error("A recruitment brief stays one. Make a new brief instead.");
@@ -1244,10 +1253,36 @@ export const updateBrief = mutation({
           // the whole point of a multi-task brief.
           for (const t of tasksInBrief) {
             if (t.deadline !== undefined && t.deadline > newDeadline) {
-              await ctx.db.patch(t._id, { deadline: newDeadline });
+              // A new deadline starts its overdue tracking afresh, as tasks.updateTask does.
+              await ctx.db.patch(t._id, {
+                deadline: newDeadline,
+                overdueAcknowledged: undefined,
+                overdueContacted: undefined,
+                overdueContactDenied: undefined,
+              });
+              if (t.assigneeId !== userId) {
+                const when = new Date(newDeadline);
+                await ctx.db.insert("notifications", {
+                  recipientId: t.assigneeId,
+                  // The one type for a deadline someone else changed (tasks.extendDeadline).
+                  type: "deadline_extended",
+                  title: "Deadline moved",
+                  message: `The deadline for "${t.title}" was moved to ${when.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "Asia/Kolkata" })} ${when.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "Asia/Kolkata" })}, the brief's own deadline.`,
+                  briefId,
+                  taskId: t._id,
+                  triggeredBy: userId,
+                  read: false,
+                  createdAt: Date.now(),
+                });
+              }
             }
           }
         }
+      }
+
+      // A brief put on hold or archived takes no more time, so no clock keeps running on it.
+      if ((fields.status === "on_hold" || fields.status === "archived") && brief.status !== fields.status) {
+        await stopBriefTimers(ctx, briefId);
       }
 
       // Brief manually flipped to "completed": cascade down so every task
@@ -1323,6 +1358,7 @@ export const assignManagerToBrief = mutation({
     if (!user || user.role !== "admin") {
       throw new Error("Only admins can assign managers");
     }
+    if (!(await canViewBrief(ctx, user, briefId))) throw new Error("Brief not found");
     await guardRecruitmentManager(ctx, userId, briefId);
     await ctx.db.patch(briefId, { assignedManagerId: managerId });
     await ctx.db.insert("activityLog", {
@@ -1345,6 +1381,314 @@ export const assignManagerToBrief = mutation({
   },
 });
 
+// ─── Giving a brief with no brand a brand ─────────────────────────────────────
+
+/** Brands this person may give a brief with no brand: any brand for a super admin, the ones they manage for any
+ *  other admin, none for anyone else (admins are who edit briefs: updateBrief, assignManagerToBrief). HR's own
+ *  people see only HR's briefs (canViewBrief), which are not brand work. A brand on hold takes no new work. */
+async function brandsToMoveInto(ctx: QueryCtx | MutationCtx, user: Doc<"users">): Promise<Doc<"brands">[]> {
+  if (user.role !== "admin" || (user.isHR === true && user.isSuperAdmin !== true)) return [];
+  const brands = (await ctx.db.query("brands").collect()).filter((b) => !b.onHold);
+  if (user.isSuperAdmin === true) return brands;
+  const mine = new Set(
+    (
+      await ctx.db
+        .query("brandManagers")
+        .withIndex("by_manager", (q) => q.eq("managerId", user._id))
+        .collect()
+    ).map((l) => l.brandId)
+  );
+  return brands.filter((b) => mine.has(b._id));
+}
+
+/** Work routed to the HR team is HR's, not a brand's (canViewBrief; the Briefs page files it under HR). */
+async function isHRBrief(ctx: QueryCtx | MutationCtx, briefId: Id<"briefs">): Promise<boolean> {
+  const hr = (await ctx.db.query("teams").collect()).find((t) => t.name === "HR");
+  if (!hr) return false;
+  const links = await ctx.db
+    .query("briefTeams")
+    .withIndex("by_brief", (q) => q.eq("briefId", briefId))
+    .collect();
+  return links.some((l) => l.teamId === hr._id);
+}
+
+/** A brief's tasks carry its brand in their oversight tags (lib/tagForOversight); the daily digest counts by it. */
+async function setOversightBrand(ctx: MutationCtx, briefId: Id<"briefs">, brandId: Id<"brands"> | undefined) {
+  const tasks = await ctx.db
+    .query("tasks")
+    .withIndex("by_brief", (q) => q.eq("briefId", briefId))
+    .collect();
+  for (const t of tasks) {
+    const tags = await ctx.db
+      .query("taskOversight")
+      .withIndex("by_task", (q) => q.eq("taskId", t._id))
+      .collect();
+    for (const tag of tags) {
+      if (tag.brandId !== brandId) await ctx.db.patch(tag._id, { brandId });
+    }
+  }
+}
+
+/** How long whoever moved a brief into a brand may take it back. */
+const BRAND_MOVE_UNDO_MS = 10 * 60_000;
+
+/**
+ * For the Briefs page's No Brand folder, or one brief's own page given briefId: the brands this person may give a
+ * brief with no brand, and each such brief they may move, with the brand it most likely belongs to and why, or
+ * null (lib/brandSuggest.ts). Who may, and which briefs, as moveBriefsToBrand. Reads, each bounded: brands, their
+ * managers and the teams whole (tens of rows each); the newest 150 briefs with no brand, and for each its team
+ * links and tasks; the newest 500 briefs, for whose brief is whose and who made what; for each person with a task
+ * in them their newest 40 tasks, and for each team on them its newest 40 brief links; the live content calendars,
+ * only when one of them is a content calendar; one user row per person named.
+ */
+export const brandSuggestions = query({
+  args: { briefId: v.optional(v.id("briefs")) },
+  handler: async (ctx, { briefId }) => {
+    const userId = await getAuthUserId(ctx);
+    const user = userId ? await ctx.db.get(userId) : null;
+    const targets = user ? await brandsToMoveInto(ctx, user) : [];
+    const brands = targets.map((b) => ({ _id: b._id, name: b.name })).sort((a, b) => a.name.localeCompare(b.name));
+    if (brands.length === 0) return { brands, briefs: [] };
+
+    const asked = briefId ? await ctx.db.get(briefId) : null;
+    const candidates = briefId
+      ? asked
+        ? [asked]
+        : []
+      : await ctx.db
+          .query("briefs")
+          .withIndex("by_brand", (q) => q.eq("brandId", undefined))
+          .order("desc")
+          .take(150);
+    const teams = await ctx.db.query("teams").collect();
+    const hrTeamId = teams.find((t) => t.name === "HR")?._id;
+    const open: { brief: Doc<"briefs">; teamIds: Id<"teams">[]; tasks: Doc<"tasks">[] }[] = [];
+    for (const brief of candidates) {
+      // The briefs moveBriefsToBrand takes: no brand, not recruitment, not HR's, not archived, and unless they are a
+      // super admin, managed by no one else.
+      if (brief.brandId || brief.briefType === "recruitment" || brief.status === "archived") continue;
+      if (user?.isSuperAdmin !== true && brief.assignedManagerId && brief.assignedManagerId !== userId) continue;
+      const links = await ctx.db
+        .query("briefTeams")
+        .withIndex("by_brief", (q) => q.eq("briefId", brief._id))
+        .collect();
+      if (hrTeamId && links.some((l) => l.teamId === hrTeamId)) continue;
+      const tasks = await ctx.db
+        .query("tasks")
+        .withIndex("by_brief", (q) => q.eq("briefId", brief._id))
+        .collect();
+      open.push({ brief, teamIds: links.map((l) => l.teamId), tasks });
+    }
+    if (open.length === 0) return { brands, briefs: [] };
+
+    const allBrands = await ctx.db.query("brands").collect();
+    const brandName = new Map<string, string>(allBrands.map((b) => [b._id, b.name]));
+    const managerLinks = await ctx.db.query("brandManagers").collect();
+    const recent = await ctx.db.query("briefs").order("desc").take(500);
+    const brandOf = new Map<string, string | undefined>(recent.map((b) => [b._id, b.brandId]));
+    const branded = (briefIds: Id<"briefs">[]) => briefIds.map((id) => brandOf.get(id)).filter((b): b is string => !!b);
+
+    const taskWork = new Map<string, string[]>();
+    for (const id of new Set(open.flatMap((o) => o.tasks.map((t) => t.assigneeId)))) {
+      const theirs = await ctx.db
+        .query("tasks")
+        .withIndex("by_assignee", (q) => q.eq("assigneeId", id))
+        .order("desc")
+        .take(40);
+      taskWork.set(id, branded(theirs.map((t) => t.briefId)));
+    }
+    const teamWork = new Map<string, string[]>();
+    for (const id of new Set(open.flatMap((o) => o.teamIds))) {
+      const links = await ctx.db
+        .query("briefTeams")
+        .withIndex("by_team", (q) => q.eq("teamId", id))
+        .order("desc")
+        .take(40);
+      teamWork.set(id, branded(links.map((l) => l.briefId)));
+    }
+    const madeBy = new Map<string, string[]>();
+    for (const b of recent) if (b.brandId) madeBy.set(b.createdBy, [...(madeBy.get(b.createdBy) ?? []), b.brandId]);
+    const liveCalendars = open.some((o) => o.brief.briefType === "content_calendar")
+      ? new Set(
+          (
+            await ctx.db
+              .query("briefs")
+              .withIndex("by_type_brand", (q) => q.eq("briefType", "content_calendar"))
+              .collect()
+          )
+            .filter((b) => b.status !== "archived")
+            .map((b) => b.brandId)
+        )
+      : new Set();
+
+    const names = new Map<string, string>();
+    const nameOf = async (id: Id<"users">) => {
+      if (!names.has(id)) {
+        const u = await ctx.db.get(id);
+        names.set(id, u?.name ?? u?.email ?? "Someone");
+      }
+      return names.get(id)!;
+    };
+    const refs = allBrands.map((b) => ({ id: b._id as string, name: b.name }));
+    const allowed = new Set<string>(targets.map((b) => b._id));
+    const calendarless = new Set([...allowed].filter((id) => !liveCalendars.has(id)));
+
+    const briefs = [];
+    for (const { brief, teamIds, tasks } of open) {
+      const manager = brief.assignedManagerId;
+      const s = suggestBrand(
+        {
+          title: brief.title,
+          description: brief.description,
+          assignees: await Promise.all(
+            [...new Set(tasks.map((t) => t.assigneeId))].map(async (id) => ({ name: await nameOf(id), brandIds: taskWork.get(id) ?? [] }))
+          ),
+          manager: manager
+            ? { name: await nameOf(manager), brandIds: [...new Set(managerLinks.filter((l) => l.managerId === manager).map((l) => l.brandId as string))] }
+            : null,
+          teams: teamIds.map((id) => ({ name: teams.find((t) => t._id === id)?.name ?? "its", brandIds: teamWork.get(id) ?? [] })),
+          creator: { name: await nameOf(brief.createdBy), brandIds: madeBy.get(brief.createdBy) ?? [] },
+        },
+        refs,
+        // A brand keeps one live content calendar (createBrief).
+        brief.briefType === "content_calendar" ? calendarless : allowed
+      );
+      briefs.push({
+        briefId: brief._id,
+        suggestion: s ? { brandId: s.brandId as Id<"brands">, brandName: brandName.get(s.brandId) ?? "", reason: s.reason } : null,
+      });
+    }
+    return { brands, briefs };
+  },
+});
+
+/**
+ * Gives briefs with no brand a brand, each as if it had been made under it: a brand on hold takes none and a brand
+ * keeps one live content calendar (createBrief); a brief with no manager gets the brand's first manager (createBrief,
+ * createIndividualTaskBrief); its tasks' oversight tags carry the brand (lib/tagForOversight). The rest of what a
+ * brand brings (the brand's pages, review queues, the client portal, the content calendar, search) reads the
+ * brief's brandId when asked, so it follows on its own. Super admins move into any brand, other admins into the
+ * brands they manage; any brief they can see that has no brand, is not HR's or recruitment, is not archived and,
+ * unless they are a super admin, has no manager or has them. A manager the move gives the brief is told, as
+ * assignManagerToBrief tells one. All or nothing; each move is kept on the brief (brandMove), which is what
+ * undoBriefBrandMoves reads, and logged as "moved_to_brand" for its timeline.
+ */
+export const moveBriefsToBrand = mutation({
+  args: { moves: v.array(v.object({ briefId: v.id("briefs"), brandId: v.id("brands") })) },
+  handler: async (ctx, { moves }) => {
+    const userId = await getAuthUserId(ctx);
+    const user = userId ? await ctx.db.get(userId) : null;
+    if (!user) throw new Error("Not authenticated");
+    if (user.role !== "admin") throw new Error("Only admins can move briefs");
+    if (moves.length === 0 || moves.length > 50) throw new Error("Move between 1 and 50 briefs at a time");
+    const targets = new Map((await brandsToMoveInto(ctx, user)).map((b) => [b._id, b]));
+    const now = Date.now();
+    for (const { briefId, brandId } of moves) {
+      const brief = await ctx.db.get(briefId);
+      const refuse = (why: string) => new Error(moves.length > 1 && brief ? `"${brief.title}": ${why}` : why);
+      if (!brief || !(await canViewBrief(ctx, user, briefId))) throw refuse("Brief not found");
+      if (brief.status === "archived") throw refuse("Restore the brief before moving it");
+      if (user.isSuperAdmin !== true && brief.assignedManagerId && brief.assignedManagerId !== user._id) {
+        throw refuse("Another manager runs this brief. They or a super admin can move it.");
+      }
+      if (brief.brandId) {
+        throw refuse(
+          brief.brandId === brandId ? `It is already under ${(await ctx.db.get(brandId))?.name ?? "that brand"}` : "It already has a brand"
+        );
+      }
+      if (brief.briefType === "recruitment" || (await isHRBrief(ctx, briefId))) {
+        throw refuse("HR and recruitment briefs are not brand work");
+      }
+      const brand = targets.get(brandId);
+      if (!brand) {
+        throw refuse(
+          (await ctx.db.get(brandId))?.onHold
+            ? "This brand is on hold. Resume it from the brand page first."
+            : "You can move briefs only into brands you manage"
+        );
+      }
+      if (brief.briefType === "content_calendar" && (await findCalendarBrief(ctx, brandId))) {
+        throw refuse("This brand already has a Content Calendar brief");
+      }
+      const manager = brief.assignedManagerId
+        ? null
+        : await ctx.db
+            .query("brandManagers")
+            .withIndex("by_brand", (q) => q.eq("brandId", brandId))
+            .first();
+      const managerId = manager?.managerId;
+      await ctx.db.patch(briefId, {
+        brandId,
+        ...(managerId ? { assignedManagerId: managerId } : {}),
+        brandMove: { by: user._id, at: now, brandId, ...(managerId ? { managerId } : {}) },
+      });
+      await setOversightBrand(ctx, briefId, brandId);
+      await ctx.db.insert("activityLog", {
+        briefId,
+        userId: user._id,
+        action: "moved_to_brand",
+        details: JSON.stringify({ brandId, brandName: brand.name, ...(managerId ? { assignedManagerId: managerId } : {}) }),
+        timestamp: now,
+      });
+      if (managerId && managerId !== user._id) {
+        await ctx.db.insert("notifications", {
+          recipientId: managerId,
+          type: "brief_assigned",
+          title: "Brief assigned",
+          message: "You have been assigned to a new brief",
+          briefId,
+          triggeredBy: user._id,
+          read: false,
+          createdAt: now,
+        });
+      }
+    }
+  },
+});
+
+/**
+ * Takes back moveBriefsToBrand, for whoever made the move, within BRAND_MOVE_UNDO_MS of it, while the brief is still
+ * under that brand and they may still move into it: the brief loses the brand, and the manager the move gave it if
+ * it still has them. It is not a way to take any brief out of its brand. What it trusts is the move kept on the brief
+ * itself (brandMove), never the activity log, which anyone signed in can write to. Logged as "undid_brand_move".
+ */
+export const undoBriefBrandMoves = mutation({
+  args: { briefIds: v.array(v.id("briefs")) },
+  handler: async (ctx, { briefIds }) => {
+    const userId = await getAuthUserId(ctx);
+    const user = userId ? await ctx.db.get(userId) : null;
+    if (!user) throw new Error("Not authenticated");
+    if (briefIds.length === 0 || briefIds.length > 50) throw new Error("Undo between 1 and 50 moves at a time");
+    const targets = new Set((await brandsToMoveInto(ctx, user)).map((b) => b._id));
+    const now = Date.now();
+    for (const briefId of briefIds) {
+      const brief = await ctx.db.get(briefId);
+      const refuse = (why: string) => new Error(briefIds.length > 1 && brief ? `"${brief.title}": ${why}` : why);
+      if (!brief || !(await canViewBrief(ctx, user, briefId))) throw refuse("Brief not found");
+      if (!brief.brandId) throw refuse("It has no brand already");
+      const was = brief.brandMove;
+      if (!was || was.by !== user._id || was.brandId !== brief.brandId || now - was.at > BRAND_MOVE_UNDO_MS) {
+        throw refuse("Only a move you made in the last 10 minutes can be undone");
+      }
+      if (!targets.has(brief.brandId)) throw refuse("You can move briefs only into brands you manage");
+      const managerToo = !!was.managerId && brief.assignedManagerId === was.managerId;
+      await ctx.db.patch(briefId, {
+        brandId: undefined,
+        brandMove: undefined,
+        ...(managerToo ? { assignedManagerId: undefined } : {}),
+      });
+      await setOversightBrand(ctx, briefId, undefined);
+      await ctx.db.insert("activityLog", {
+        briefId,
+        userId: user._id,
+        action: "undid_brand_move",
+        details: JSON.stringify({ brandId: brief.brandId }),
+        timestamp: now,
+      });
+    }
+  },
+});
+
 export const assignTeamsToBrief = mutation({
   args: {
     briefId: v.id("briefs"),
@@ -1359,11 +1703,19 @@ export const assignTeamsToBrief = mutation({
     if (!user || (user.role !== "admin" && brief.assignedManagerId !== userId)) {
       throw new Error("Not authorized");
     }
+    if (!(await canViewBrief(ctx, user, briefId))) throw new Error("Brief not found");
 
     const existing = await ctx.db
       .query("briefTeams")
       .withIndex("by_brief", (q) => q.eq("briefId", briefId))
       .collect();
+    const teams = await ctx.db.query("teams").collect();
+    const hrTeamId = teams.find((t) => t.name === "HR")?._id;
+    // The HR team on a brief decides who may see it at all (canViewBrief).
+    const hrChanges = !!hrTeamId && existing.some((e) => e.teamId === hrTeamId) !== teamIds.includes(hrTeamId);
+    if (hrChanges && user.isSuperAdmin !== true && user.isHR !== true) {
+      throw new Error("Only HR and super admins add or remove the HR team");
+    }
     // Build a map of current orders to preserve them
     const existingOrderMap = new Map(existing.map((e) => [e.teamId as string, e.order]));
     for (const e of existing) {
@@ -1375,7 +1727,6 @@ export const assignTeamsToBrief = mutation({
       await ctx.db.insert("briefTeams", { briefId, teamId, order });
     }
 
-    const teams = await ctx.db.query("teams").collect();
     for (const teamId of teamIds) {
       const team = teams.find((t) => t._id === teamId);
       // Only notify leads of newly added teams, and never the caller.
@@ -1413,6 +1764,10 @@ export const removeTeamFromBrief = mutation({
     const user = await ctx.db.get(userId);
     if (!user || (user.role !== "admin" && brief.assignedManagerId !== userId)) {
       throw new Error("Not authorized");
+    }
+    if (!(await canViewBrief(ctx, user, briefId))) throw new Error("Brief not found");
+    if ((await ctx.db.get(teamId))?.name === "HR" && user.isSuperAdmin !== true && user.isHR !== true) {
+      throw new Error("Only HR and super admins add or remove the HR team");
     }
     const links = await ctx.db
       .query("briefTeams")
@@ -1467,6 +1822,15 @@ export const closeBrief = mutation({
   },
 });
 
+/** Stops every timer still running on a brief's tasks (lib/stopTaskTimers). */
+async function stopBriefTimers(ctx: MutationCtx, briefId: Id<"briefs">) {
+  const tasks = await ctx.db
+    .query("tasks")
+    .withIndex("by_brief", (q) => q.eq("briefId", briefId))
+    .collect();
+  for (const t of tasks) await stopTaskTimers(ctx, t._id);
+}
+
 export const archiveBrief = mutation({
   args: { briefId: v.id("briefs") },
   handler: async (ctx, { briefId }) => {
@@ -1484,6 +1848,7 @@ export const archiveBrief = mutation({
       archivedAt: Date.now(),
       archivedBy: userId,
     });
+    await stopBriefTimers(ctx, briefId);
     await ctx.db.insert("activityLog", {
       briefId,
       userId,
@@ -1600,9 +1965,14 @@ export const restoreBrief = mutation({
 });
 
 export const getTeamsForBrief = query({
-  args: { briefId: v.id("briefs") },
-  handler: async (ctx, { briefId }) => {
-    if (!(await getAuthUserId(ctx))) return [];
+  // Any string, as getBrief: the brief page asks with whatever id its address holds.
+  args: { briefId: v.string() },
+  handler: async (ctx, args) => {
+    const briefId = ctx.db.normalizeId("briefs", args.briefId);
+    if (!briefId) return [];
+    const userId = await getAuthUserId(ctx);
+    const me = userId ? await ctx.db.get(userId) : null;
+    if (!me || !(await canViewBrief(ctx, me, briefId))) return [];
     const briefTeams = await ctx.db
       .query("briefTeams")
       .withIndex("by_brief", (q) => q.eq("briefId", briefId))
@@ -1619,8 +1989,11 @@ export const getTeamsForBrief = query({
 });
 
 export const getBriefGraphData = query({
-  args: { briefId: v.id("briefs") },
-  handler: async (ctx, { briefId }) => {
+  // Any string, as getBrief: the brief page asks with whatever id its address holds.
+  args: { briefId: v.string() },
+  handler: async (ctx, args) => {
+    const briefId = ctx.db.normalizeId("briefs", args.briefId);
+    if (!briefId) return null;
     const userId = await getAuthUserId(ctx);
     if (!userId) return null;
     const me = await ctx.db.get(userId);
@@ -1717,9 +2090,14 @@ export const updateTeamOrder = mutation({
 
 // ─── TASK CONNECTIONS (sequential flow) ─────────────
 export const listTaskConnections = query({
-  args: { briefId: v.id("briefs") },
-  handler: async (ctx, { briefId }) => {
-    if (!(await getAuthUserId(ctx))) return [];
+  // Any string, as getBrief: the brief page asks with whatever id its address holds.
+  args: { briefId: v.string() },
+  handler: async (ctx, args) => {
+    const briefId = ctx.db.normalizeId("briefs", args.briefId);
+    if (!briefId) return [];
+    const userId = await getAuthUserId(ctx);
+    const me = userId && (await ctx.db.get(userId));
+    if (!me || !(await canViewBrief(ctx, me, briefId))) return [];
     return await ctx.db
       .query("taskConnections")
       .withIndex("by_brief", (q) => q.eq("briefId", briefId))
@@ -1803,10 +2181,7 @@ export const getArchivedBriefs = query({
       .order("desc")
       .paginate(paginationOpts);
     const managers = await ctx.db.query("users").collect();
-    const shown = [];
-    for (const b of result.page) {
-      if (b.briefType !== "recruitment" || (await recruitmentBriefView(ctx, user, b))) shown.push(b);
-    }
+    const shown = await viewableBriefs(ctx, user, result.page);
     const page = await Promise.all(
       shown.map(async (b) => {
         const manager = managers.find((m) => m._id === b.archivedBy);

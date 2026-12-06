@@ -3,6 +3,7 @@ import { v } from "convex/values";
 import { requireSuperAdmin } from "./lib/guards";
 import { allocateNumber } from "./agencyProfile";
 import type { Doc } from "./_generated/dataModel";
+import { fromIst, istDate } from "./lib/slots";
 
 const lineItemValidator = v.array(
   v.object({
@@ -30,10 +31,9 @@ function computeTotals<T extends { qty: number; rate: number }>(
   return { subtotal, taxAmount, total, items };
 }
 
+// Midnight in India: the Convex runtime runs in UTC, whose day starts at 05:30 India time.
 function startOfToday(): number {
-  const d = new Date();
-  d.setHours(0, 0, 0, 0);
-  return d.getTime();
+  return fromIst(istDate(Date.now()), "00:00");
 }
 
 /** "overdue" is derived, never stored — self-corrects when dueDate changes
@@ -392,11 +392,10 @@ export const financeOverview = query({
       }
     }
 
-    const monthStart = new Date();
-    monthStart.setDate(1);
-    monthStart.setHours(0, 0, 0, 0);
+    // The 1st of this month, midnight India time.
+    const monthStart = fromIst(istDate(Date.now()).slice(0, 8) + "01", "00:00");
     const collectedThisMonth = payments
-      .filter((p) => p.paidOn >= monthStart.getTime())
+      .filter((p) => p.paidOn >= monthStart)
       .reduce((s, p) => s + p.amount, 0);
 
     const recentPayments = payments

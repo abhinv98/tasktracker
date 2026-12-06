@@ -142,6 +142,10 @@ export const updateTeam = mutation({
     if (!user || user.role !== "admin") {
       throw new Error("Only admins can update teams");
     }
+    // The team called "HR" is what keeps HR's briefs to HR (lib/guards canViewBrief), so its name is not for anyone to change.
+    const team = await ctx.db.get(teamId);
+    const renamesHR = fields.name !== undefined && fields.name !== team?.name && (team?.name === "HR" || fields.name === "HR");
+    if (renamesHR && user.isSuperAdmin !== true) throw new Error("Only a super admin can rename the HR team");
     const updates: Record<string, unknown> = {};
     if (fields.name !== undefined) updates.name = fields.name;
     if (fields.description !== undefined) updates.description = fields.description;
@@ -161,6 +165,10 @@ export const deleteTeam = mutation({
     const user = await ctx.db.get(userId);
     if (!user || user.role !== "admin") {
       throw new Error("Only admins can delete teams");
+    }
+    // Without it, HR's briefs would open to everyone (lib/guards canViewBrief).
+    if ((await ctx.db.get(teamId))?.name === "HR" && user.isSuperAdmin !== true) {
+      throw new Error("Only a super admin can delete the HR team");
     }
     const briefTeams = await ctx.db
       .query("briefTeams")

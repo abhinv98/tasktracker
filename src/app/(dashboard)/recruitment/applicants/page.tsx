@@ -44,7 +44,7 @@ export default function PositionsPage() {
 
   if (jobs === undefined) {
     return (
-      <div className="p-4 sm:p-8">
+      <div className="p-4 sm:p-6 lg:p-8">
         <SkeletonPageHeader />
         <SkeletonTable rows={8} cols={6} what="positions" />
       </div>
@@ -65,6 +65,8 @@ export default function PositionsPage() {
   const sum = (key: (typeof COUNTS)[number][0]) => jobs.reduce((n, j) => n + j[key], 0);
   /** A role has its own page and its own people, like any position. */
   const entry = (j: Job, more = "") => `/recruitment/${j.sourceId}${more ? `?${more}` : ""}`;
+  /** A number counts who applied in these days, so the list it opens starts at the same days. */
+  const dates = `${range.from ? `&from=${range.from}` : ""}${range.to ? `&to=${range.to}` : ""}`;
 
   /** Taking applications on the website or not, without going inside. */
   const websiteSwitch = (j: Job) => {
@@ -81,7 +83,7 @@ export default function PositionsPage() {
               toast("error", err instanceof Error ? err.message : "Could not change it")
             )
           }
-          className={`inline-flex h-6 items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-medium transition-colors ${
+          className={`inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-medium transition-colors ${
             closed
               ? "border-[var(--border)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
               : "border-[var(--accent-employee)] bg-[var(--accent-employee-dim)] text-[var(--accent-employee-text)]"
@@ -99,7 +101,7 @@ export default function PositionsPage() {
       <td key={key} className="px-1 py-1 text-right">
         {j[key] > 0 ? (
           <Link
-            href={entry(j, `status=${status}`)}
+            href={entry(j, `status=${status}${dates}`)}
             aria-label={`${j.name}: ${j[key]} ${label.toLowerCase()}`}
             onClick={(e) => e.stopPropagation()}
             className={`inline-block min-w-[44px] rounded-md px-2 py-1 text-[13px] tabular-nums hover:bg-[var(--bg-hover)] ${
@@ -115,7 +117,7 @@ export default function PositionsPage() {
     ));
 
   return (
-    <div className="p-4 sm:p-8">
+    <div className="p-4 sm:p-6 lg:p-8">
       <PageHeader
         title="Positions"
         subtitle={
@@ -135,7 +137,7 @@ export default function PositionsPage() {
 
       <StatStrip className="mb-4">
         {COUNTS.map(([key, label, status]) => (
-          <StatTile key={key} label={label} value={sum(key).toLocaleString()} href={full ? `/recruitment/candidates?status=${status}` : undefined} />
+          <StatTile key={key} label={label} value={sum(key).toLocaleString()} href={full ? `/recruitment/candidates?status=${status}${dates}` : undefined} />
         ))}
       </StatStrip>
 

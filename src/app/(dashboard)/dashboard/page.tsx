@@ -12,11 +12,12 @@ import Link from "next/link";
 import { useState, useEffect, useRef } from "react";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
-import { Badge, Button, Card, EmptyState, Panel, PanelEmpty, SectionHeader, SegmentedTabs, StatStrip, StatTile, StatusBadge, TaskDetailModal, DatePicker, Skeleton, useCelebrate, useToast } from "@/components/ui";
+import { Badge, Button, Card, EmptyState, Panel, PanelEmpty, SectionHeader, SegmentedTabs, StatStrip, StatTile, StatusBadge, TaskDetailModal, DatePicker, TimePicker, Skeleton, SkeletonList, useCelebrate, useToast, Sparkline } from "@/components/ui";
 import { TodayList } from "@/components/dashboard/TodayList";
 import { TodayMeetings } from "@/components/dashboard/TodayMeetings";
 import { MyInterviews } from "@/components/dashboard/MyInterviews";
 import { EchoNudge } from "@/components/dashboard/EchoNudge";
+import { TaskNavigator } from "@/components/TaskNavigator";
 import { X, ArrowRight, ChevronDown, ChevronRight, ClipboardCheck, AlertTriangle, Phone, Clock, Play, CalendarClock, UserX, CalendarOff, Trash2, Calendar, LayoutGrid, List as ListIcon, Inbox, Plus, RotateCcw, type LucideIcon } from "lucide-react";
 
 function getGreeting() {
@@ -381,7 +382,8 @@ function EmployeeTaskViews({
       ) : (
         <div className="flex flex-col gap-3">
           {/* Tabs */}
-          <div className="flex items-center gap-1 border-b border-[var(--border)] overflow-x-auto">
+          {/* The line is drawn inside the bar, under the tabs, as on Recruitment: the current tab's underline covers it. */}
+          <div className="flex items-center gap-1 overflow-x-auto shadow-[inset_0_-1px_0_var(--border)] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {EMPLOYEE_STATUSES.map((tab) => {
               const count = (grouped[tab.key] ?? []).length;
               const isActive = activeTab === tab.key;
@@ -389,7 +391,7 @@ function EmployeeTaskViews({
                 <button
                   key={tab.key}
                   onClick={() => setActiveTab(tab.key)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium border-b-2 transition-colors whitespace-nowrap ${
+                  className={`inline-flex h-11 shrink-0 items-center gap-1.5 px-3 text-[13px] font-medium border-b-2 transition-colors whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent-admin)] ${
                     isActive
                       ? "border-[var(--text-primary)] text-[var(--text-primary)]"
                       : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -438,22 +440,13 @@ function EmployeeTaskViews({
 function useDashboardBase() {
   const router = useRouter();
   const user = useQuery(api.users.getCurrentUser);
-  const briefs = useQuery(api.briefs.listBriefs, {});
   const tasks = useQuery(
     api.tasks.listTasksForUser,
     user ? { userId: user._id } : "skip"
   );
-  const allUsers = useQuery(api.users.listAllUsers);
-  const role = user?.role ?? "employee";
-
-
-  const activeBriefs = (briefs ?? []).filter(
-    (b) => !["archived", "completed"].includes(b.status)
-  ).length;
-
   const displayName = user?.name ?? user?.email?.split("@")[0] ?? "there";
   const greeting = getGreeting();
-  return { router, user, briefs, tasks, allUsers, role, activeBriefs, displayName, greeting };
+  return { router, user, tasks, displayName, greeting };
 }
 
 export default function DashboardPage() {
@@ -488,7 +481,10 @@ function ReviewerDashboard({ firstName, email }: { firstName: string; email?: st
 // ADMIN DASHBOARD
 // ═══════════════════════════════════════════
 function AdminDashboard() {
-  const { router, user, briefs, tasks, allUsers, displayName, greeting } = useDashboardBase();
+  const { router, user, tasks, displayName, greeting } = useDashboardBase();
+  // Only this dashboard shows briefs and people. Every brief write anywhere re-runs listBriefs.
+  const briefs = useQuery(api.briefs.listBriefs, {});
+  const allUsers = useQuery(api.users.listAllUsers);
   const teams = useQuery(api.teams.listTeams);
   const teamLeadOverview = useQuery(api.teams.getTeamLeadBriefOverview);
   const pendingApprovalCount = useQuery(api.approvals.getTeamLeadPendingCount);
@@ -500,6 +496,8 @@ function AdminDashboard() {
   ).length;
   const [expandedTeams, setExpandedTeams] = useState<Set<string>>(new Set());
   const [adminSelectedTaskId, setAdminSelectedTaskId] = useState<string | null>(null);
+  // A task in a list below opens where it lives (its brief, or its calendar month), not just its panel.
+  const [navTaskId, setNavTaskId] = useState<string | null>(null);
 
   const overdueTasksForManager = useQuery(api.tasks.listOverdueTasksForManager);
   const actionNeededTasks = useQuery(api.tasks.listActionNeededTasks);
@@ -523,13 +521,15 @@ function AdminDashboard() {
   const adminIsHalted = adminOverdueHalt && adminOverdueHalt.length > 0;
 
   const isSuperAdmin = user?.isSuperAdmin === true;
+  // HR is kept off brand work (HR_HIDDEN_ROUTES in the dashboard layout): no links into those pages.
+  const isHR = user?.isHR === true;
   const myBrandIdSet = new Set(myBrandIds ?? []);
   const scopedBriefs = isSuperAdmin
     ? (briefs ?? [])
     : (briefs ?? []).filter((b: any) => b.brandId && myBrandIdSet.has(b.brandId));
-  const scopedActiveBriefs = scopedBriefs.filter(
-    (b) => !["archived", "completed"].includes(b.status)
-  ).length;
+  // The Briefs page's Active tab: not completed, not in review (that has its own tab).
+  const isActiveBrief = (b: { status: string }) => !["archived", "completed", "review"].includes(b.status);
+  const scopedActiveBriefs = scopedBriefs.filter(isActiveBrief).length;
   const scopedOpenTasks = scopedBriefs.reduce(
     (acc, b) =>
       acc +
@@ -540,9 +540,19 @@ function AdminDashboard() {
 
   const adminActiveTasks = (tasks ?? []).filter((t) => t.status !== "done");
   const weekAgo = Date.now() - 7 * 86_400_000;
-  const newBriefsThisWeek = scopedBriefs.filter(
-    (b) => b._creationTime > weekAgo && !["archived", "completed"].includes(b.status)
-  ).length;
+  const newBriefsThisWeek = scopedBriefs.filter((b) => b._creationTime > weekAgo && isActiveBrief(b)).length;
+  const newBriefsHint = newBriefsThisWeek > 0 ? `${newBriefsThisWeek} new this week` : "None new this week";
+
+  // What the stat tiles' sparklines draw, from the lists the page already has.
+  const WEEK = 7 * 86_400_000;
+  const DAY_MS = 86_400_000;
+  const tileNow = Date.now();
+  // Today's active briefs, by how many of them already existed at the end of each of the last 12 weeks.
+  const openBriefTimes = scopedBriefs.filter(isActiveBrief).map((b) => b._creationTime);
+  const briefsLine = [...Array(12)].map((_, i) => openBriefTimes.filter((t) => t <= tileNow - (11 - i) * WEEK).length);
+  // Today's employees, by how many had joined at the end of each of the last 12 months: the last point is the tile's "N people".
+  const staffTimes = (allUsers ?? []).filter((u) => u.role === "employee").map((u) => u._creationTime);
+  const staffLine = [...Array(12)].map((_, i) => staffTimes.filter((t) => t <= tileNow - (11 - i) * 30 * DAY_MS).length);
 
   // ── Hero digest + attention strip (derived from queries above only) ──
   const firstName = displayName.split(" ")[0];
@@ -557,7 +567,8 @@ function AdminDashboard() {
   const dueTodayCount = adminActiveTasks.filter(
     (t) => t.deadline && t.deadline >= dayStart.getTime() && t.deadline < dayEnd
   ).length;
-  const overdueCount = (overdueTasksForManager ?? []).length;
+  // Overdue among the tasks "Open tasks" counts (listBriefs, by the rule Needs attention flags with).
+  const overdueCount = scopedBriefs.reduce((acc, b) => acc + ((b as { overdueCount?: number }).overdueCount ?? 0), 0);
   const pendingRequests = (pendingClientRequests ?? []).filter(
     (r) => r.status === "pending_review"
   );
@@ -565,18 +576,21 @@ function AdminDashboard() {
     tasks !== undefined &&
     overdueTasksForManager !== undefined &&
     pendingClientRequests !== undefined;
-  const digestSegments: { label: string; href: string }[] = [];
+  const digestSegments: { label: string; href?: string }[] = [];
   if (dueTodayCount > 0)
     digestSegments.push({
       label: `${dueTodayCount} task${dueTodayCount !== 1 ? "s" : ""} due today`,
       href: "/my-tasks",
     });
-  if (overdueCount > 0)
-    digestSegments.push({ label: `${overdueCount} overdue`, href: "/worklog" });
+  // Every overdue alert, opening the panel below that lists them (it also flags sub-tasks and briefs with
+  // no tasks yet, which "Open tasks" doesn't count).
+  const overdueAlerts = (overdueTasksForManager ?? []).length;
+  if (overdueAlerts > 0)
+    digestSegments.push({ label: `${overdueAlerts} overdue`, href: "#overdue-alerts" });
   if (pendingRequests.length > 0)
     digestSegments.push({
       label: `${pendingRequests.length} client request${pendingRequests.length !== 1 ? "s" : ""} waiting`,
-      href: "/client-requests",
+      href: isHR ? undefined : "/client-requests",
     });
 
   type AttentionRow = {
@@ -592,6 +606,8 @@ function AdminDashboard() {
     note?: string;
     /** Inline action next to the row (e.g. Contact manager). */
     action?: React.ReactNode;
+    /** The task the row is about: one row per task, the first kept. */
+    taskId?: string;
   };
   const attentionLoaded =
     changeRequests !== undefined &&
@@ -611,6 +627,7 @@ function AdminDashboard() {
       context: changeContext(c),
       note: c.note,
       onOpen: () => setAdminSelectedTaskId(c.taskId),
+      taskId: c.taskId,
     })),
     ...(adminOverdueHalt ?? []).map((ot): AttentionRow => {
       const contacted = ot.overdueContacted || adminContactedTasks.has(ot._id);
@@ -620,7 +637,8 @@ function AdminDashboard() {
         iconClass: "text-[var(--danger)]",
         title: ot.title,
         context: `Your task · ${ot.briefTitle} · was due ${new Date(ot.deadline).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}${contacted ? " · waiting on " + ot.managerName : ""}`,
-        href: `/brief/${ot.briefId}`,
+        onOpen: () => setAdminSelectedTaskId(ot._id),
+        taskId: ot._id,
         action: contacted ? undefined : (
           <Button
             variant="secondary"
@@ -645,9 +663,9 @@ function AdminDashboard() {
           key: "review-queue",
           icon: ClipboardCheck,
           iconClass: "text-[var(--text-muted)]",
-          title: `${needsReview} deliverable${needsReview !== 1 ? "s" : ""} waiting on your review`,
+          title: `${needsReview} task${needsReview !== 1 ? "s" : ""} waiting on your review`,
           context: "Approve or send back so work keeps moving",
-          href: "/deliverables",
+          href: "/my-tasks?show=review",
         } as AttentionRow]
       : []),
     // Then overdue work across your team, action-needed, and client requests
@@ -660,10 +678,10 @@ function AdminDashboard() {
         ot.alertType === "unassigned"
           ? "No one assigned · Overdue"
           : `${ot.briefTitle} · ${ot.assigneeName} · Overdue`,
-      href:
-        ot.briefType === "content_calendar" && ot.brandId
-          ? `/content-calendar?brand=${ot.brandId}`
-          : `/brief/${ot.briefId}`,
+      // "unassigned" is a brief with no tasks yet; every other alert is a task.
+      ...(ot.alertType === "unassigned"
+        ? { href: ot.briefType === "content_calendar" && ot.brandId && !isHR ? `/content-calendar?brand=${ot.brandId}` : `/brief/${ot.briefId}` }
+        : { onOpen: () => setNavTaskId(ot._id), taskId: ot._id }),
     })),
     ...(actionNeededTasks ?? []).map((t: any): AttentionRow => ({
       key: `action-${t._id}`,
@@ -671,10 +689,8 @@ function AdminDashboard() {
       iconClass: "text-[var(--text-muted)]",
       title: t.title,
       context: `${t.briefTitle} · ${t.brandName}`,
-      href:
-        t.briefType === "content_calendar" && t.brandId
-          ? `/content-calendar?brand=${t.brandId}`
-          : `/brief/${t.briefId}`,
+      onOpen: () => setNavTaskId(t._id),
+      taskId: t._id,
     })),
     ...pendingRequests.map((r): AttentionRow => ({
       key: `request-${r._id}`,
@@ -682,9 +698,9 @@ function AdminDashboard() {
       iconClass: "text-[var(--text-muted)]",
       title: r.title,
       context: `${r.brandName} · Client request`,
-      href: "/client-requests",
+      href: isHR ? undefined : `/client-requests?open=${r._id}`,
     })),
-  ];
+  ].filter((row, i, all) => !row.taskId || all.findIndex((r) => r.taskId === row.taskId) === i);
   const attentionTotal = attentionRows.length;
   const attentionVisible = attentionRows.slice(0, 6);
 
@@ -714,6 +730,9 @@ function AdminDashboard() {
     .map((status) => ({ status, count: scopedBriefs.filter((b) => b.status === status).length }))
     .filter((r) => r.count > 0);
   const statusMax = Math.max(1, ...statusRows.map((r) => r.count));
+  // Brands Overview's Active tab, where the tile goes, leaves out brands on hold; listBrandNames has active ones only.
+  const activeBrandIds = new Set((brands ?? []).map((b) => b._id as string));
+  const myActiveBrands = [...myBrandIdSet].filter((id) => activeBrandIds.has(id)).length;
 
   const mineOpen = myWork?.counts.assignedToMeOpen ?? 0;
   const supervisingOpen = myWork?.counts.supervisingOpen ?? 0;
@@ -751,20 +770,24 @@ function AdminDashboard() {
               <span>Nothing urgent today</span>
             ) : (
               digestSegments.map((seg, i) => (
-                <span key={seg.href}>
+                <span key={seg.label}>
                   {i > 0 && <span className="mx-1.5 text-[var(--text-muted)]">·</span>}
-                  <Link
-                    href={seg.href}
-                    className="font-medium text-[var(--text-primary)] hover:text-[var(--accent-admin-text)] hover:underline underline-offset-2 transition-colors"
-                  >
-                    {seg.label}
-                  </Link>
+                  {seg.href ? (
+                    <Link
+                      href={seg.href}
+                      className="font-medium text-[var(--text-primary)] hover:text-[var(--accent-admin-text)] hover:underline underline-offset-2 transition-colors"
+                    >
+                      {seg.label}
+                    </Link>
+                  ) : (
+                    <span className="font-medium text-[var(--text-primary)]">{seg.label}</span>
+                  )}
                 </span>
               ))
             )}
           </p>
         </div>
-        {(myBrandIds ?? []).length > 0 && (
+        {(myBrandIds ?? []).length > 0 && !isHR && (
           <Button
             variant="secondary"
             onClick={() => router.push("/brands-overview?filter=mine")}
@@ -779,33 +802,46 @@ function AdminDashboard() {
       <EchoNudge email={user?.email} />
       <EchoActionItems />
 
-      {/* Numbers that go somewhere: one strip, each cell opens its list */}
+      {/* Numbers that go somewhere: one strip, each cell opens its list. A number whose list has not come yet
+          shows a placeholder, not a 0. */}
       <StatStrip className="mb-4">
         <StatTile
           label="Active briefs"
-          value={scopedActiveBriefs}
-          hint={newBriefsThisWeek > 0 ? `${newBriefsThisWeek} new this week` : "None new this week"}
+          value={briefs && myBrandIds ? scopedActiveBriefs : undefined}
+          hint={isSuperAdmin ? newBriefsHint : `On your brands · ${newBriefsHint.toLowerCase()}`}
           href="/briefs"
+          chart={<Sparkline values={briefsLine} title={`Today's active briefs that already existed at the end of each of the last 12 weeks: ${briefsLine.join(", ")}`} />}
         />
+        {/* No link and no chart: no page lists these tasks, and the page has no list of the team's tasks to draw. */}
         <StatTile
           label="Open tasks"
-          value={scopedOpenTasks}
+          value={briefs && myBrandIds ? scopedOpenTasks : undefined}
           hint={overdueCount > 0 ? `${overdueCount} overdue` : "None overdue"}
           bad={overdueCount > 0}
-          href="/worklog"
         />
         <StatTile
           label="Client requests"
-          value={pendingRequests.length}
+          value={pendingClientRequests ? pendingRequests.length : undefined}
           hint={pendingRequests.length > 0 ? "Waiting for review" : "Queue is clear"}
           bad={pendingRequests.length > 0}
-          href="/client-requests"
+          href={isHR ? undefined : "/client-requests"}
+          chart={
+            <Sparkline
+              values={[...Array(14)].map((_, i) => {
+                const from = tileNow - (14 - i) * DAY_MS;
+                return pendingRequests.filter((r) => r._creationTime > from && r._creationTime <= from + DAY_MS).length;
+              })}
+              color={pendingRequests.length > 0 ? "var(--accent-admin)" : "var(--border-strong)"}
+              title="Requests still waiting, by when they came in: one point per 24 hours over the last 14 days; older ones are not drawn"
+            />
+          }
         />
         <StatTile
           label={isSuperAdmin ? "Teams" : "My brands"}
-          value={isSuperAdmin ? (teams?.length ?? 0) : myBrandIdSet.size}
+          value={isSuperAdmin ? teams?.length : myBrandIds && brands ? myActiveBrands : undefined}
           hint={`${employeeCount} people`}
-          href={isSuperAdmin ? "/users?tab=teams" : "/brands-overview?filter=mine"}
+          href={isSuperAdmin ? "/users?tab=teams" : isHR ? undefined : "/brands-overview?filter=mine"}
+          chart={<Sparkline values={staffLine} color="var(--accent-employee)" title={`Employees over the last 12 months: ${staffLine.join(", ")}`} />}
         />
       </StatStrip>
 
@@ -857,10 +893,12 @@ function AdminDashboard() {
                     <Link href={row.href} className={rowClass}>
                       {body}
                     </Link>
-                  ) : (
+                  ) : row.onOpen ? (
                     <button type="button" onClick={row.onOpen} className={rowClass}>
                       {body}
                     </button>
+                  ) : (
+                    <div className={rowClass}>{body}</div>
                   )}
                   {row.action}
                 </li>
@@ -875,7 +913,7 @@ function AdminDashboard() {
         )}
       </Panel>
 
-      <TodayList tasks={tasks as any} onOpen={(id) => setAdminSelectedTaskId(id)} />
+      <TodayList tasks={tasks as any} onOpen={(id) => setAdminSelectedTaskId(id)} allHref="/my-tasks" />
 
       {/* Client approval status */}
       {clientApprovalCounts && clientApprovalTotal > 0 && (
@@ -897,12 +935,12 @@ function AdminDashboard() {
         </Panel>
       )}
 
-      {/* Overdue Tasks Section */}
+      {/* Overdue Tasks Section: all of them are listed here (the Work Log has no overdue list). */}
       {(overdueTasksForManager ?? []).length > 0 && (
+        <div id="overdue-alerts" className="scroll-mt-4">
         <Panel
           title="Overdue alerts"
           count={overdueTasksForManager!.length}
-          action={{ label: "View all", href: "/worklog" }}
         >
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-px bg-[var(--border-subtle)] sm:[&>*:last-child:nth-child(odd)]:col-span-2">
             {overdueTasksForManager!.map((ot: any) => (
@@ -933,17 +971,21 @@ function AdminDashboard() {
                     </p>
                     <div className="flex items-center gap-2">
                       <Button
-                        onClick={async () => {
-                          await confirmOverdueContact({ taskId: ot._id as Id<"tasks">, confirmed: true });
-                        }}
+                        onClick={() =>
+                          confirmOverdueContact({ taskId: ot._id as Id<"tasks">, confirmed: true }).catch((err) =>
+                            adminToast("error", err instanceof Error ? err.message : "Couldn't save your answer")
+                          )
+                        }
                       >
                         Yes
                       </Button>
                       <Button
                         variant="secondary"
-                        onClick={async () => {
-                          await confirmOverdueContact({ taskId: ot._id as Id<"tasks">, confirmed: false });
-                        }}
+                        onClick={() =>
+                          confirmOverdueContact({ taskId: ot._id as Id<"tasks">, confirmed: false }).catch((err) =>
+                            adminToast("error", err instanceof Error ? err.message : "Couldn't save your answer")
+                          )
+                        }
                       >
                         No
                       </Button>
@@ -961,14 +1003,14 @@ function AdminDashboard() {
                       <Button
                         variant="secondary"
                         onClick={() => {
-                          if (ot.briefType === "content_calendar" && ot.brandId) {
+                          if (ot.briefType === "content_calendar" && ot.brandId && !isHR) {
                             router.push(`/content-calendar?brand=${ot.brandId}`);
                           } else {
                             router.push(`/brief/${ot.briefId}`);
                           }
                         }}
                       >
-                        {ot.briefType === "content_calendar" ? "Open Calendar" : "Assign Tasks"}
+                        {ot.briefType === "content_calendar" && !isHR ? "Open Calendar" : "Assign Tasks"}
                         <ArrowRight className="h-3 w-3" />
                       </Button>
                       {resolvingTaskId !== ot._id && (
@@ -986,9 +1028,11 @@ function AdminDashboard() {
                     <>
                       <Button
                         variant="secondary"
-                        onClick={async () => {
-                          await resumeOverdueTask({ taskId: ot._id as Id<"tasks"> });
-                        }}
+                        onClick={() =>
+                          resumeOverdueTask({ taskId: ot._id as Id<"tasks"> }).catch((err) =>
+                            adminToast("error", err instanceof Error ? err.message : "Couldn't resume the task")
+                          )
+                        }
                       >
                         <Play className="h-3 w-3" />
                         Resume
@@ -998,12 +1042,11 @@ function AdminDashboard() {
                           <div className="flex-1 min-w-[100px]">
                             <DatePicker value={extendDeadline} onChange={setExtendDeadline} placeholder="New deadline" />
                           </div>
-                          <input
-                            type="time"
+                          <TimePicker
                             value={extendDeadlineTime}
-                            onChange={(e) => setExtendDeadlineTime(e.target.value)}
+                            onChange={setExtendDeadlineTime}
                             aria-label="New deadline time"
-                            className="w-24 px-2 rounded-md border border-[var(--border)] bg-white"
+                            className="w-24"
                           />
                           <Button
                             onClick={async () => {
@@ -1012,10 +1055,16 @@ function AdminDashboard() {
                               if (extendDeadlineTime) {
                                 const [hh, mm] = extendDeadlineTime.split(":").map(Number);
                                 const d = new Date(extendDeadline);
-                                d.setHours(hh, mm, 0, 0);
+                                // One second past the minute, as lib/deadlineInput does: the server reads an exact midnight as "no time given".
+                                d.setHours(hh, mm, 1, 0);
                                 finalDeadline = d.getTime();
                               }
-                              await extendTaskDeadline({ taskId: ot._id as Id<"tasks">, newDeadline: finalDeadline });
+                              try {
+                                await extendTaskDeadline({ taskId: ot._id as Id<"tasks">, newDeadline: finalDeadline });
+                              } catch (err) {
+                                adminToast("error", err instanceof Error ? err.message : "Couldn't extend the deadline");
+                                return;
+                              }
                               setExtendingTaskId(null);
                               setExtendDeadline(undefined);
                               setExtendDeadlineTime("");
@@ -1059,12 +1108,16 @@ function AdminDashboard() {
                       <Button
                         variant="destructive"
                         onClick={async () => {
-                          if (ot.alertType === "unassigned") {
-                            await deleteBrief({ briefId: ot.briefId as Id<"briefs"> });
-                          } else {
-                            await deleteTask({ taskId: ot._id as Id<"tasks"> });
+                          try {
+                            if (ot.alertType === "unassigned") {
+                              await deleteBrief({ briefId: ot.briefId as Id<"briefs"> });
+                            } else {
+                              await deleteTask({ taskId: ot._id as Id<"tasks"> });
+                            }
+                            setResolvingTaskId(null);
+                          } catch (err) {
+                            adminToast("error", err instanceof Error ? err.message : "Couldn't delete it");
                           }
-                          setResolvingTaskId(null);
                         }}
                       >
                         Yes, Delete
@@ -1072,7 +1125,8 @@ function AdminDashboard() {
                       <Button
                         variant="secondary"
                         onClick={() => {
-                          if (ot.briefType === "content_calendar" && ot.brandId) {
+                          if (ot.alertType !== "unassigned") setNavTaskId(ot._id);
+                          else if (ot.briefType === "content_calendar" && ot.brandId && !isHR) {
                             router.push(`/content-calendar?brand=${ot.brandId}`);
                           } else {
                             router.push(`/brief/${ot.briefId}`);
@@ -1092,6 +1146,7 @@ function AdminDashboard() {
             ))}
           </div>
         </Panel>
+        </div>
       )}
 
       {/* Action Needed Grid */}
@@ -1130,15 +1185,9 @@ function AdminDashboard() {
                     <div className="flex items-center gap-1.5">
                       <Button
                         variant="secondary"
-                        onClick={() => {
-                          if (t.briefType === "content_calendar" && t.brandId) {
-                            router.push(`/content-calendar?brand=${t.brandId}`);
-                          } else {
-                            router.push(`/brief/${t.briefId}`);
-                          }
-                        }}
+                        onClick={() => setNavTaskId(t._id)}
                       >
-                        {t.briefType === "content_calendar" ? "Open Calendar" : "Take Action"}
+                        {t.briefType === "content_calendar" && !isHR ? "Open Calendar" : "Take Action"}
                         <ArrowRight className="h-3 w-3" />
                       </Button>
                       {resolvingTaskId !== t._id && (
@@ -1160,8 +1209,12 @@ function AdminDashboard() {
                         <Button
                           variant="destructive"
                           onClick={async () => {
-                            await deleteTask({ taskId: t._id as Id<"tasks"> });
-                            setResolvingTaskId(null);
+                            try {
+                              await deleteTask({ taskId: t._id as Id<"tasks"> });
+                              setResolvingTaskId(null);
+                            } catch (err) {
+                              adminToast("error", err instanceof Error ? err.message : "Couldn't delete the task");
+                            }
                           }}
                         >
                           Yes, Delete
@@ -1169,11 +1222,7 @@ function AdminDashboard() {
                         <Button
                           variant="secondary"
                           onClick={() => {
-                            if (t.briefType === "content_calendar" && t.brandId) {
-                              router.push(`/content-calendar?brand=${t.brandId}`);
-                            } else {
-                              router.push(`/brief/${t.briefId}`);
-                            }
+                            setNavTaskId(t._id);
                             setResolvingTaskId(null);
                           }}
                         >
@@ -1197,7 +1246,7 @@ function AdminDashboard() {
         <Panel
           title="Brands"
           count={brandRows.length}
-          action={{ label: "All brands", href: "/brands-overview" }}
+          action={isHR ? undefined : { label: "All brands", href: "/brands-overview" }}
         >
           <div className="overflow-x-auto">
             <table className="w-full text-[13px]">
@@ -1271,16 +1320,16 @@ function AdminDashboard() {
       {showMyTasks && (
         <Panel title="My tasks" action={{ label: "Open", href: "/my-tasks" }}>
           <div className="grid grid-cols-3 gap-px bg-[var(--border-subtle)]">
-            <StatTile label="Yours" value={mineOpen} href="/my-tasks" />
-            <StatTile label="Supervising" value={supervisingOpen} href="/my-tasks" />
-            <StatTile label="To review" value={needsReview} href="/deliverables" />
+            <StatTile label="Yours" value={mineOpen} href="/my-tasks?show=mine" />
+            <StatTile label="Supervising" value={supervisingOpen} href="/my-tasks?show=supervising" />
+            <StatTile label="To review" value={needsReview} href="/my-tasks?show=review" />
           </div>
         </Panel>
       )}
 
       {/* Open briefs by stage */}
       {statusRows.length > 0 && (
-        <Panel title="Briefs by status" count={scopedActiveBriefs} action={{ label: "All briefs", href: "/briefs" }}>
+        <Panel title="Briefs by status" count={statusRows.reduce((n, r) => n + r.count, 0)} action={{ label: "All briefs", href: "/briefs" }}>
           <ul className="px-4 py-2">
             {statusRows.map((r) => (
               <li key={r.status} className="flex items-center gap-3 h-9 text-[13px]">
@@ -1444,6 +1493,7 @@ function AdminDashboard() {
           onClose={() => setAdminSelectedTaskId(null)}
         />
       )}
+      <TaskNavigator taskId={navTaskId} onClose={() => setNavTaskId(null)} />
 
     </div>
   );
@@ -1468,7 +1518,10 @@ function EmployeeDashboard() {
   const isHalted = overdueStatus && overdueStatus.length > 0;
   const nowMs = Date.now();
   const myOpen = (tasks ?? []).filter((t) => t.status !== "done" && t.briefStatus !== "archived");
-  const myOverdue = myOpen.filter((t) => isTaskOverdue(t, nowMs)).length;
+  // The overdue tasks Needs attention lists (not on hold, not already answered, brief still open).
+  const myOverdue = (overdueStatus ?? []).length;
+  // One row per task there: one sent back for changes shows as that, not again as overdue.
+  const overdueRows = (overdueStatus ?? []).filter((ot) => !changesByTask.has(ot._id));
   const dueThisWeek = myOpen.filter((t) => t.deadline && t.deadline >= nowMs && t.deadline <= nowMs + 7 * 86_400_000).length;
   const doneThisWeek = (tasks ?? []).filter((t) => t.completedAt && t.completedAt > nowMs - 7 * 86_400_000).length;
 
@@ -1483,7 +1536,9 @@ function EmployeeDashboard() {
         <p className="mt-1 text-[13px] text-[var(--text-secondary)]">
           {new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" })}
           <span className="mx-1.5 text-[var(--text-muted)]">·</span>
-          {myOverdue > 0
+          {tasks === undefined ? (
+            <span className="text-[var(--text-muted)]">Pulling up your day…</span>
+          ) : myOverdue > 0
             ? `${myOverdue} overdue · ${dueThisWeek} due this week`
             : dueThisWeek > 0
               ? `${dueThisWeek} due this week`
@@ -1500,17 +1555,18 @@ function EmployeeDashboard() {
       <EchoActionItems />
 
       <StatStrip className="mb-4">
-        <StatTile label="Open tasks" value={myOpen.length} href="/my-tasks"
+        {/* Until the tasks come, placeholders rather than zeros. No links: My Tasks and Work Log are admin pages. */}
+        <StatTile label="Open tasks" value={tasks && myOpen.length}
           hint={myOverdue > 0 ? `${myOverdue} overdue` : "None overdue"} bad={myOverdue > 0} />
-        <StatTile label="In progress" value={myOpen.filter((t) => t.status === "in-progress").length} href="/my-tasks" />
-        <StatTile label="In review" value={myOpen.filter((t) => t.status === "review").length} href="/my-tasks"
+        <StatTile label="In progress" value={tasks && myOpen.filter((t) => t.status === "in-progress").length} />
+        <StatTile label="In review" value={tasks && myOpen.filter((t) => t.status === "review").length}
           hint="Waiting on a reviewer" />
-        <StatTile label="Done this week" value={doneThisWeek} href="/worklog" />
+        <StatTile label="Done this week" value={tasks && doneThisWeek} />
       </StatStrip>
 
       {/* Needs attention: work sent back to you, then your overdue tasks, each with its next step */}
       {(isHalted || changesByTask.size > 0) && (
-        <Panel title="Needs attention" count={(overdueStatus?.length ?? 0) + changesByTask.size} tone="danger" className="mb-4">
+        <Panel title="Needs attention" count={overdueRows.length + changesByTask.size} tone="danger" className="mb-4">
           <ul className="divide-y divide-[var(--border-subtle)]">
             {(changeRequests ?? []).map((c) => (
               <li key={`changes-${c.taskId}`}>
@@ -1533,7 +1589,7 @@ function EmployeeDashboard() {
                 </button>
               </li>
             ))}
-            {(overdueStatus ?? []).map((ot) => {
+            {overdueRows.map((ot) => {
               const isContacted = ot.overdueContacted || justContactedTasks.has(ot._id);
               return (
                 <li key={ot._id} className="flex flex-wrap items-center gap-3 px-4 py-3">
@@ -1579,8 +1635,11 @@ function EmployeeDashboard() {
       <TodayList tasks={tasks as any} onOpen={setSelectedTaskId} />
 
       <SectionHeader title="All my tasks" className="mt-8 mb-3" />
+      {tasks === undefined ? (
+        <SkeletonList rows={4} what="your tasks" />
+      ) : (
       <EmployeeTaskViews
-        tasks={tasks ?? []}
+        tasks={tasks}
         onSelectTask={setSelectedTaskId}
         onStartTask={(taskId) => {
           // Shown as started at once (useUpdateTaskStatus); rolled back on error.
@@ -1591,6 +1650,7 @@ function EmployeeDashboard() {
         startingTaskId={startingTaskId}
         changes={changesByTask}
       />
+      )}
 
       {/* Task Detail Modal */}
       {selectedTaskId && (

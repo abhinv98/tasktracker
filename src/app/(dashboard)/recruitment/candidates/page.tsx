@@ -13,7 +13,7 @@ import { CandidatePanel } from "@/components/recruitment/CandidatePanel";
 import { MoveApplicants } from "@/components/recruitment/MoveApplicants";
 import { ImportApplicants } from "@/components/recruitment/ImportApplicants";
 import { AddApplicant } from "@/components/recruitment/AddApplicant";
-import { ALL_TIME, DateRange, inRange, type Range } from "@/components/recruitment/DateRange";
+import { DateRange, inRange, type Range } from "@/components/recruitment/DateRange";
 import { useHrData } from "@/components/recruitment/hrShared";
 import { NO_NARROW, narrow, type Narrow } from "@/lib/applicantSearch";
 import { POSITION_STATUSES, isPositionStatus, positionStatus, type PositionStatus } from "@/lib/recruitStages";
@@ -38,15 +38,16 @@ function AllApplicants() {
   const params = useSearchParams();
   const asked = params.get("status");
   // When they applied, counted and listed by the server. Legacy imports have no date: they show only under All time.
-  const [range, setRange] = useState<Range>(ALL_TIME);
+  // A number on Overview or Positions brings its dates (and position) along, so the list matches it.
+  const [range, setRange] = useState<Range>(() => ({ from: params.get("from") ?? "", to: params.get("to") ?? "" }));
   const days = { ...(range.from ? { from: range.from } : {}), ...(range.to ? { to: range.to } : {}) };
   // The last counts stay up while the next ones load.
   const jobs = useLast(useQuery(api.recruitment.listJobsApplied, days));
   const hr = useHrData();
   const move = useMoveApplicants();
-  const [chip, setChip] = useState<Chip>(isPositionStatus(asked) ? asked : params.get("q") ? "all" : "new");
+  const [chip, setChip] = useState<Chip>(asked === "all" || isPositionStatus(asked) ? asked : params.get("q") ? "all" : "new");
   const [filter, setFilter] = useState<Narrow>({ ...NO_NARROW, search: params.get("q") ?? "" });
-  const [job, setJob] = useState("");
+  const [job, setJob] = useState(params.get("job") ?? "");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [moving, setMoving] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -57,12 +58,15 @@ function AllApplicants() {
   // stays up while the next one loads, so typing never empties the page.
   const search = filter.search.trim();
   const searching = search.length >= 2;
+  // The Filters tray narrows what is listed here, which the server's counts know nothing of. With one set, every
+  // decision is fetched, as a search does, so each chip counts what clicking it lists.
+  const narrowing = !!(filter.years || filter.expected || filter.notice);
   const newest = useQuery(
     api.recruitment.recentApplicants,
-    searching ? "skip" : { limit: NEWEST, ...(chip === "all" ? {} : { status: chip }), ...(job ? { jobSourceId: Number(job) } : {}), ...days }
+    searching ? "skip" : { limit: NEWEST, ...(chip === "all" || narrowing ? {} : { status: chip }), ...(job ? { jobSourceId: Number(job) } : {}), ...days }
   );
   const found = useQuery(api.recruitment.searchCandidates, searching ? { search, limit: 300, ...days } : "skip");
-  const list = useLast((searching ? found : newest) as Applicant[] | undefined, searching ? "search" : `${chip} ${job} ${range.from} ${range.to}`);
+  const list = useLast((searching ? found : newest) as Applicant[] | undefined, searching ? "search" : `${narrowing ? "all" : chip} ${job} ${range.from} ${range.to}`);
 
   // N adds an applicant, unless something is being typed or another window is open.
   const busy = adding || importing || moving || panel !== null;
@@ -94,7 +98,7 @@ function AllApplicants() {
 
   if (jobs === undefined) {
     return (
-      <div className="p-4 sm:p-8">
+      <div className="p-4 sm:p-6 lg:p-8">
         <SkeletonPageHeader />
         <SkeletonTable rows={8} cols={6} what="applicants" />
       </div>
@@ -103,30 +107,29 @@ function AllApplicants() {
 
   const total = (key: "fresh" | "shortlisted" | "onHold" | "rejected" | "total") =>
     jobs.filter((j) => !job || String(j.sourceId) === job).reduce((n, j) => n + j[key], 0);
-  const matching = narrow(list ?? [], filter).filter((a) => (!job || at(a) === job) && inRange(a.createdAt, range));
+  const matching = narrow(list ?? [], searching ? filter : { ...filter, search: "" }).filter((a) => (!job || at(a) === job) && inRange(a.createdAt, range));
   const found_ = (c: Chip) => (list ? matching.filter((a) => c === "all" || positionStatus(a.stage) === c).length : undefined);
   const ids = [...picks] as Id<"recruitCandidates">[];
   const reset = (fn: () => void) => {
     fn();
     setSelected(new Set());
   };
-  /** Their row says what was done, and they are no longer among the ticked. */
-  function decided(id: string, to: PositionStatus) {
-    changed.decided(rows.filter((r) => r._id === id), to);
-    setSelected((was) => new Set([...was].filter((x) => x !== id)));
+  /** Their row says what was done at once, and once it has gone through they are no longer among the ticked. */
+  function decided(id: string, to: PositionStatus, done: Promise<boolean>) {
+    changed.decided(rows.filter((r) => r._id === id), to, done);
+    void done.then((ok) => ok && setSelected((was) => new Set([...was].filter((x) => x !== id))));
   }
   /** How many are on this list, without those just dealt with that stay in sight. */
   const listed = found_(chip) ?? 0;
   async function moveSelected(to: PositionStatus) {
-    const people = rows.filter((r) => picks.has(r._id));
-    if (ids.length && (await move(ids, to))) {
-      changed.decided(people, to);
-      setSelected(new Set());
-    }
+    if (!ids.length) return;
+    const done = move(ids, to);
+    changed.decided(rows.filter((r) => picks.has(r._id)), to, done);
+    if (await done) setSelected(new Set());
   }
 
   return (
-    <div className="p-4 sm:p-8">
+    <div className="p-4 sm:p-6 lg:p-8">
       <PageHeader
         title="All applicants"
         subtitle="Everyone who applied, across every position."
@@ -140,7 +143,7 @@ function AllApplicants() {
             <Button onClick={() => setAdding(true)} aria-keyshortcuts="N" title="Add an applicant (N)">
               <Plus size={14} />
               Add applicant
-              <kbd className="ml-1 rounded-[4px] border border-white/30 px-1 font-mono text-[11px] leading-4 text-white/80">N</kbd>
+              <kbd className="ml-1 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-[4px] border border-white/30 px-1 font-sans text-[11px] font-medium leading-none text-white/80"><span className="block [text-box:trim-both_cap_alphabetic]">N</span></kbd>
             </Button>
           </>
         }
@@ -163,9 +166,9 @@ function AllApplicants() {
         )
           .map(([value, key]) => {
             const s = POSITION_STATUSES.find((x) => x.value === value)!;
-            return { value: value as Chip, label: s.label, dot: s.color, count: searching ? found_(value) : total(key) };
+            return { value: value as Chip, label: s.label, dot: s.color, count: searching || narrowing ? found_(value) : total(key) };
           })
-          .concat({ value: "all" as Chip, label: "All", dot: "", count: searching ? found_("all") : total("total") })
+          .concat({ value: "all" as Chip, label: "All", dot: "", count: searching || narrowing ? found_("all") : total("total") })
           .map((o) => ({ ...o, dot: o.dot || undefined }))}
       />
 
@@ -236,7 +239,7 @@ function AllApplicants() {
           selected={picks}
           onSelect={setSelected}
           onOpen={(id, order) => setPanel({ id, order })}
-          onMove={(a, to) => void move([a._id], to, a.name).then((ok) => ok && decided(a._id, to))}
+          onMove={(a, to) => decided(a._id, to, move([a._id], to, a.name))}
           changed={changed.map}
           places={places}
           // The server has left the figures out already; this only drops the empty columns.

@@ -426,9 +426,10 @@ export const _context = internalQuery({
     return {
       invite,
       interviewId: row?._id ?? null,
-      // Still on, at the time it was booked for.
+      // Still on, at the time it was booked for, and the candidate still in the running.
       standing:
         !!row &&
+        standing(candidate.fields) === "Active" &&
         invite.start !== undefined &&
         text(row.fields, "status") === "Planned" &&
         text(row.fields, "date") === istDate(invite.start) &&
@@ -722,7 +723,7 @@ export const _told = internalMutation({
   handler: async (ctx, { id, told, by, title, message }) => {
     const row = await ctx.db.get(id);
     if (row && told !== undefined) await ctx.db.patch(id, { fields: { ...row.fields, candidateTold: told } });
-    if (by && title) await ctx.db.insert("notifications", { recipientId: by, type: "interview", title, message, triggeredBy: by, read: false, createdAt: Date.now() });
+    if (by && title) await ctx.db.insert("notifications", { recipientId: by, type: "interview", title, message, link: `/interview/${id}`, triggeredBy: by, read: false, createdAt: Date.now() });
   },
 });
 
@@ -858,12 +859,13 @@ const scheduledOf = (ctx: ActionCtx, id: Id<"hrRecords">) => ctx.runQuery(intern
  * that takes it out of their calendar. Only for a day not yet past (an old interview keeps its event, and
  * nobody is emailed about it); once for a given time. One they booked themselves is let go by its booking
  * (_released), and when it is to be rescheduled their email carries their link to pick the new time.
+ * `quiet`: the candidate is not emailed (lib/candidates.ts callOffInterviews: they are out of the running).
  */
 export const calledOff = internalAction({
   // ponytail: `gone` is _scheduled's own answer passed back by hrOps.remove, so it is not validated field by field.
   // `interviewer`: who it was with when called off, where the same save also gave it to someone else.
-  args: { id: v.id("hrRecords"), by: v.optional(v.id("users")), gone: v.optional(v.any()), interviewer: v.optional(v.id("users")) },
-  handler: async (ctx, { id, by, gone, interviewer }): Promise<void> => {
+  args: { id: v.id("hrRecords"), by: v.optional(v.id("users")), gone: v.optional(v.any()), interviewer: v.optional(v.id("users")), quiet: v.optional(v.boolean()) },
+  handler: async (ctx, { id, by, gone, interviewer, quiet }): Promise<void> => {
     const it = (gone as Scheduled | undefined) ?? (await scheduledOf(ctx, id));
     if (!it || !(gone ? it.status === "Planned" : ["Cancelled", "Rescheduled"].includes(it.status))) return;
     const moved = !gone && it.status === "Rescheduled";
@@ -885,7 +887,7 @@ export const calledOff = internalAction({
     }
     // Told it was on: by booking it, or by our email since it was last called off.
     const knew = it.booked || (!!it.told && !it.told.startsWith(OFF));
-    if (!knew || !it.to.email || !(start > Date.now())) return;
+    if (quiet || !knew || !it.to.email || !(start > Date.now())) return;
     const key = [OFF, it.date, it.time].join(" ");
     const was = gone ? it.told : await ctx.runMutation(internal.booking._claim, { id, key, planned: false });
     if (typeof was !== "string" && !was.fresh) return;

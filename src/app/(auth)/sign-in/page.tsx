@@ -1,14 +1,51 @@
 "use client";
 
 import { useAuthActions } from "@convex-dev/auth/react";
+import { useConvex } from "convex/react";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
-import { Eye, EyeOff, Loader2 } from "lucide-react";
+import { useState, useSyncExternalStore } from "react";
+import { BriefcaseBusiness, Eye, EyeOff, Loader2, ShieldCheck, UserRound, type LucideIcon } from "lucide-react";
+import { api } from "@/convex/_generated/api";
+import type { Doc } from "@/convex/_generated/dataModel";
 import { Button, Input } from "@/components/ui";
 
+// What someone signs in as. It is a statement, not a grant: the account decides what they may do, and a
+// choice that is not the account's own is refused after the password is checked, with the right one named.
+type As = "admin" | "manager" | "employee";
+const WAYS: { key: As; name: string; who: string; icon: LucideIcon }[] = [
+  { key: "admin", name: "Admin", who: "Super admins", icon: ShieldCheck },
+  { key: "manager", name: "Brand Manager", who: "Managers, HR and accounts", icon: BriefcaseBusiness },
+  { key: "employee", name: "Employee", who: "Team members", icon: UserRound },
+];
+const nameOf = (as: As) => WAYS.find((w) => w.key === as)!.name;
+/** Which of the three an account is. Null for a client or an outside reviewer: they have no choice to match. */
+const wayOf = (u: Doc<"users">): As | null =>
+  u.role === "client" || u.isReviewer === true ? null : u.isSuperAdmin === true ? "admin" : u.role === "admin" ? "manager" : "employee";
+
+// The last choice is kept in this browser, so next time it is already made.
+const KEPT = "sign-in-as";
+const listen = (changed: () => void) => {
+  window.addEventListener("storage", changed);
+  window.addEventListener(KEPT, changed);
+  return () => {
+    window.removeEventListener("storage", changed);
+    window.removeEventListener(KEPT, changed);
+  };
+};
+const kept = (): As => {
+  const v = localStorage.getItem(KEPT);
+  return v === "admin" || v === "manager" ? v : "employee";
+};
+function keep(as: As) {
+  localStorage.setItem(KEPT, as);
+  window.dispatchEvent(new Event(KEPT));
+}
+
 export default function SignInPage() {
-  const { signIn } = useAuthActions();
+  const { signIn, signOut } = useAuthActions();
+  const convex = useConvex();
   const router = useRouter();
+  const as = useSyncExternalStore(listen, kept, (): As => "employee");
   const [step, setStep] = useState<"signIn" | "signUp">("signIn");
   const [error, setError] = useState<string | null>(null);
   const [showForgot, setShowForgot] = useState(false);
@@ -24,6 +61,22 @@ export default function SignInPage() {
 
     try {
       await signIn("password", formData);
+      if (step === "signIn") {
+        // The session takes a moment to reach the server's side of the connection: ask until it answers.
+        let me: Doc<"users"> | null = null;
+        for (let tries = 0; tries < 20 && !me; tries++) {
+          me = await convex.query(api.users.getCurrentUser, {});
+          if (!me) await new Promise((r) => setTimeout(r, 150));
+        }
+        const theirs = me ? wayOf(me) : null;
+        if (theirs && theirs !== as) {
+          await signOut();
+          keep(theirs);
+          setError(`This is ${theirs === "manager" ? "a Brand Manager" : theirs === "admin" ? "an Admin" : "an Employee"} account, so ${nameOf(theirs)} is now selected above. Sign in again.`);
+          setIsSubmitting(false);
+          return;
+        }
+      }
       router.push("/");
       router.refresh();
     } catch (err) {
@@ -33,23 +86,52 @@ export default function SignInPage() {
   }
 
   return (
-    <div className="bg-white rounded-xl border border-[var(--border)] shadow-sm p-8">
-      <div className="flex items-center gap-2.5 mb-6">
-        <div className="w-8 h-8 rounded-lg bg-[var(--accent-admin)] flex items-center justify-center">
-          <span className="text-white font-bold text-[13px]">O</span>
-        </div>
-        <span className="font-semibold text-[15px] text-[var(--text-primary)]">
-          The Ecultify
-        </span>
-      </div>
-
-      <p className="text-[15px] text-[var(--text-secondary)] mb-6">
-        {step === "signIn"
-          ? "Sign in to your account"
-          : "Create your account"}
+    <div className="rounded-xl border border-[var(--border)] bg-white p-8">
+      {/* The logo here only where the left-hand panel, which carries it, is not shown. */}
+      <img src="/ecultify.png" alt="Ecultify" className="mb-6 h-8 w-auto lg:hidden" />
+      <h2 className="text-[22px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
+        {step === "signIn" ? "Sign in" : "Create your account"}
+      </h2>
+      <p className="mb-6 mt-1 text-[14px] text-[var(--text-secondary)]">
+        {step === "signIn" ? "Choose what you are signing in as, then enter your details." : "Your role is set by an admin once you are in."}
       </p>
 
-      <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+      {step === "signIn" && (
+        <div role="radiogroup" aria-label="Sign in as" className="mb-5 grid grid-cols-3 gap-2">
+          {WAYS.map((w) => {
+            const on = as === w.key;
+            return (
+              <button
+                key={w.key}
+                type="button"
+                role="radio"
+                aria-checked={on}
+                onClick={() => {
+                  keep(w.key);
+                  setError(null);
+                }}
+                className={`flex flex-col items-start gap-2 rounded-lg border p-2.5 text-left transition-colors ${
+                  on ? "border-[var(--text-primary)] bg-[var(--bg-primary)]" : "border-[var(--border)] hover:border-[var(--border-strong)]"
+                }`}
+              >
+                <span
+                  className={`inline-flex h-7 w-7 items-center justify-center rounded-md ${
+                    on ? "bg-[var(--accent-admin)] text-white" : "bg-[var(--bg-primary)] text-[var(--text-muted)]"
+                  }`}
+                >
+                  <w.icon className="h-4 w-4" aria-hidden />
+                </span>
+                <span>
+                  <span className="block text-[13px] font-semibold leading-tight text-[var(--text-primary)]">{w.name}</span>
+                  <span className="mt-0.5 block text-[11px] leading-snug text-[var(--text-muted)]">{w.who}</span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      <form method="post" onSubmit={handleSubmit} className="flex flex-col gap-4">
         {step === "signUp" && (
           <Input
             label="Name"
@@ -85,10 +167,12 @@ export default function SignInPage() {
             <button
               type="button"
               onClick={() => setShowPassword(!showPassword)}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors p-1.5 rounded flex items-center justify-center"
+              // A 24px square 4px inside the 32px field, so its corners are the field's 10px less 4px.
+              className="absolute right-[4px] top-1/2 -translate-y-1/2 inline-flex h-[24px] w-[24px] items-center justify-center rounded-sm text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
               title={showPassword ? "Hide password" : "Show password"}
+              aria-label={showPassword ? "Hide password" : "Show password"}
             >
-              {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
+              {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
             </button>
           </div>
         </div>
@@ -112,7 +196,7 @@ export default function SignInPage() {
               <Loader2 className="h-4 w-4 animate-spin shrink-0" />
             </>
           ) : (
-            step === "signIn" ? "Sign In" : "Sign Up"
+            step === "signIn" ? `Sign in as ${nameOf(as)}` : "Sign up"
           )}
         </Button>
 

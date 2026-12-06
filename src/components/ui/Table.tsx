@@ -36,12 +36,16 @@ export function TableBody({ children }: { children: React.ReactNode }) {
 export function TableRow({
   children,
   onClick,
+  openId,
 }: {
   children: React.ReactNode;
   onClick?: () => void;
+  /** The id a link's ?open= names this row by (lib/useOpenParam.ts). */
+  openId?: string;
 }) {
   return (
     <tr
+      data-open-id={openId}
       className={`
         border-b border-[var(--border-subtle)] bg-white
         transition-colors duration-150

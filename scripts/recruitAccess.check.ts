@@ -1,13 +1,15 @@
 // Who sees a recruitment brief, its tasks, and a candidate. Run:
 // npx esbuild scripts/recruitAccess.check.ts --bundle --platform=node --format=esm --log-level=error | node --input-type=module -
 import assert from "node:assert";
-import { canViewBrief, canViewTask, canViewThread, guardRecruitment, guardRecruitmentManager, myCandidate, recruitmentBriefView, visibleTasks } from "../convex/lib/guards";
+import { canViewBrief, canViewTask, canViewThread, guardRecruitment, guardRecruitmentManager, managesBrand, myCandidate, recruitmentBriefView, viewableBriefs, visibleTasks } from "../convex/lib/guards";
+import { mayOpenBrief, openableTasks } from "../convex/lib/openableTasks";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Row = any;
 const tables: Record<string, Row[]> = {
   teams: [{ _id: "hr", name: "HR" }],
-  briefTeams: [],
+  briefTeams: [{ briefId: "h", teamId: "hr" }],
+  brandManagers: [{ brandId: "br", managerId: "manager" }],
   recruitJobs: [{ sourceId: 1 }, { sourceId: 2, parentSourceId: 1 }, { sourceId: 3 }],
   hrRecords: [
     { _id: "r1", tracker: "rounds", fields: { job: "2" } },
@@ -23,6 +25,7 @@ const tables: Record<string, Row[]> = {
     { _id: "b0", briefType: "recruitment", createdBy: "hrUser", assignedManagerId: "manager" },
     { _id: "bd", briefType: "recruitment", createdBy: "delegate" },
     { _id: "d", briefType: "designing", createdBy: "admin" },
+    { _id: "h", briefType: "designing", createdBy: "hrUser" },
   ],
   tasks: [
     { _id: "t1", briefId: "b1", assigneeId: "designer", assignedBy: "hrUser" },
@@ -30,6 +33,7 @@ const tables: Record<string, Row[]> = {
     { _id: "t3", briefId: "bd", assigneeId: "other", assignedBy: "delegate", candidateId: "c1" },
     { _id: "t4", briefId: "bd", assigneeId: "other", assignedBy: "hrUser", candidateId: "c3" },
     { _id: "t5", briefId: "d", assigneeId: "other", assignedBy: "admin" },
+    { _id: "t6", briefId: "h", assigneeId: "designer", assignedBy: "hrUser" },
   ],
 };
 const ctx: any = {
@@ -92,6 +96,20 @@ async function main() {
   tables.users = Object.values(who);
   assert.deepEqual([await thread("designer", "brief", "b1"), await thread("designer", "task", "t1"), await thread("designer", "task", "t2")], [false, true, false]);
   assert.deepEqual([await thread("admin", "brief", "b1"), await thread("admin", "brief", "d"), await thread("stranger", "task", "t5")], [false, true, true]);
+  // An HR brief is HR's, but whoever was given a task in it still opens that task and its thread.
+  assert.equal(await canViewBrief(ctx, who.designer, "h" as any), false);
+  assert.equal(await canViewTask(ctx, who.designer, task("t6")), true, "their own task");
+  assert.equal(await canViewTask(ctx, who.admin, task("t6")), false);
+  assert.deepEqual([await thread("designer", "task", "t6"), await thread("designer", "brief", "h"), await thread("admin", "task", "t6")], [true, false, false]);
+  // Lists of briefs keep canViewBrief's rule.
+  const ids = async (u: string) => (await viewableBriefs(ctx, who[u], ["d", "h", "b1"].map(brief))).map((b) => b._id);
+  assert.deepEqual(await ids("admin"), ["d"]);
+  assert.deepEqual(await ids("hrUser"), ["h", "b1"]);
+  assert.deepEqual(await ids("designer"), ["d", "b1"], "a recruitment brief they have a task in");
+  assert.deepEqual(await ids("sa"), ["d", "h", "b1"]);
+  assert.deepEqual(await ids("client"), []);
+  // A brand's portal: its managers and super admins.
+  assert.deepEqual([await managesBrand(ctx, who.manager, "br" as any), await managesBrand(ctx, who.admin, "br" as any), await managesBrand(ctx, who.sa, "br" as any)], [true, false, true]);
   // Running it: an admin who is not part of it cannot take it over, archive or delete it.
   await assert.rejects(() => guardRecruitment(ctx, "admin" as any, "b1" as any));
   await assert.rejects(() => guardRecruitment(ctx, "designer" as any, "b1" as any));
@@ -112,6 +130,17 @@ async function main() {
   assert.equal(await myCandidate(ctx, "c3" as any, scoped), null, "placed in someone else's opening");
   assert.equal(await myCandidate(ctx, "i1" as any, full), null, "not a candidate");
   assert.equal(await myCandidate(ctx, "c1" as any, null), null);
+  // Views of other people's work (convex/lib/openableTasks.ts): HR and super admins see every task; anyone
+  // else loses HR's brief (h) and recruitment tasks that are not theirs to see.
+  const work = async (u: string) => (await openableTasks(ctx, who[u], tables.tasks)).map((t: any) => t._id);
+  assert.deepEqual(await work("sa"), ["t1", "t2", "t3", "t4", "t5", "t6"]);
+  assert.deepEqual(await work("hrUser"), ["t1", "t2", "t3", "t4", "t5", "t6"], "HR keeps seeing everyone's work");
+  assert.deepEqual(await work("admin"), ["t5"]);
+  assert.deepEqual(await work("designer"), ["t1", "t5"], "their own recruitment task only");
+  assert.deepEqual(await work("delegate"), ["t1", "t2", "t3", "t5"], "their positions' and what they gave out");
+  assert.deepEqual(await openableTasks(ctx, who.admin, [{ _id: "tx", briefId: "gone" }] as any), [{ _id: "tx", briefId: "gone" }]);
+  assert.equal(await mayOpenBrief(ctx, who.admin, "h" as any), false);
+  assert.equal(await mayOpenBrief(ctx, who.hrUser, "d" as any), true);
   console.log("recruitAccess: ok");
 }
 main();

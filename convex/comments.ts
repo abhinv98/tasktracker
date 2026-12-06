@@ -1,5 +1,5 @@
 import { getAuthUserId } from "./lib/internalAuth";
-import { canViewThread, visibleTasks } from "./lib/guards";
+import { canViewBrief, canViewThread, viewableBriefs, visibleTasks } from "./lib/guards";
 import { mutation, query } from "./_generated/server";
 import { v } from "convex/values";
 import { Doc, Id } from "./_generated/dataModel";
@@ -53,15 +53,14 @@ export const getCommentsForBrief = query({
     const me = await ctx.db.get(userId);
     const brief = await ctx.db.get(briefId);
     if (!me || !brief) return [];
-    const tasks = await visibleTasks(
-      ctx,
-      me,
-      brief,
-      await ctx.db
-        .query("tasks")
-        .withIndex("by_brief", (q) => q.eq("briefId", briefId))
-        .collect()
-    );
+    const all = await ctx.db
+      .query("tasks")
+      .withIndex("by_brief", (q) => q.eq("briefId", briefId))
+      .collect();
+    // A brief they may not open (an HR one, say): only the tasks given to them (canViewTask).
+    const tasks = (await canViewBrief(ctx, me, briefId))
+      ? await visibleTasks(ctx, me, brief, all)
+      : all.filter((t) => t.assigneeId === userId);
     const taskMap = new Map(tasks.map((t) => [t._id, t.title]));
 
     // Get brief-level comments
@@ -126,6 +125,13 @@ export const addComment = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
     if (!(await canViewThread(ctx, userId, args.parentType, args.parentId))) throw new Error("Not authorized");
+    // Only a file uploaded just now (as attachments.addAttachment): deleteComment deletes the file with the comment.
+    if (args.attachmentId) {
+      const meta = await ctx.db.system.get(args.attachmentId);
+      if (!meta || Date.now() - meta._creationTime > 10 * 60 * 1000) {
+        throw new Error("The file was not uploaded. Please try again.");
+      }
+    }
 
     const commentId = await ctx.db.insert("comments", {
       parentType: args.parentType,
@@ -257,6 +263,8 @@ export const getUnreadCounts = query({
         )
       ).flat();
     }
+    // Only briefs they may open: HR's are HR's alone (canViewBrief).
+    briefs = user ? await viewableBriefs(ctx, user, briefs) : [];
     briefs.sort((a, b) => a._creationTime - b._creationTime);
 
     const counts: Record<string, number> = {};

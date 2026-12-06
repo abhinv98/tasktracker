@@ -6,7 +6,8 @@ import { useUpdateTaskStatus } from "@/lib/useUpdateTaskStatus";
 import { useState, useRef, useMemo, useEffect } from "react";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
-import { Badge, Button, Card, ChangeRequestForm, ConfirmModal, StatusBadge, useToast, useConfirm } from "@/components/ui";
+import { Badge, Button, ChangeRequestForm, ConfirmModal, DatePicker, Modal, StatusBadge, TimePicker, useToast, useConfirm } from "@/components/ui";
+import { markWhenShown } from "@/lib/useOpenParam";
 import { TASK_STATUS_META, taskStatusMeta } from "@/lib/status";
 import {
   Plus,
@@ -24,7 +25,7 @@ import {
   Clock,
   RotateCcw,
 } from "lucide-react";
-import { fieldClass, iconButtonClass } from "@/components/ui/classes";
+import { fieldClass, iconButtonClass, iconButtonDangerClass } from "@/components/ui/classes";
 
 const PLATFORMS = [
   "Instagram",
@@ -91,32 +92,28 @@ export function DeadlineInput({
   value,
   onChange,
   disabled,
-  className,
 }: {
   value: string;
   onChange: (value: string) => void;
   disabled?: boolean;
-  className: string;
 }) {
   const [date, time = ""] = value.split("T");
   const join = (d: string, t: string) => (d && t ? `${d}T${t}` : d);
   return (
     <div className="flex gap-1.5">
-      <input
-        type="date"
+      <DatePicker
         value={date}
-        onChange={(e) => onChange(join(e.target.value, time))}
+        onChange={(d) => onChange(join(d, time))}
         disabled={disabled}
-        className={className}
+        className="min-w-0 flex-1"
       />
-      <input
-        type="time"
+      <TimePicker
         value={time}
-        onChange={(e) => onChange(join(date, e.target.value))}
+        onChange={(t) => onChange(join(date, t))}
         disabled={disabled || !date}
         aria-label="Deadline time (optional)"
         title="Time (optional). Left empty, the deadline is the end of the day."
-        className={`${className.replace("w-full", "")} w-[112px] shrink-0`}
+        className="w-[112px]"
       />
     </div>
   );
@@ -199,6 +196,8 @@ interface ContentCalendarViewProps {
   brandId?: Id<"brands">;
   /** "YYYY-MM" — open on this month's sheet (deep link from a task). */
   initialMonth?: string | null;
+  /** A task a link asked for (?task=): its sheet opens, the task is selected, and its row scrolled to and marked. */
+  initialTask?: string | null;
 }
 
 export function ContentCalendarView({
@@ -206,6 +205,7 @@ export function ContentCalendarView({
   isEditable,
   brandId,
   initialMonth,
+  initialTask,
 }: ContentCalendarViewProps) {
   const sheets = useQuery(api.contentCalendar.listSheets, { briefId });
   const allUsers = useQuery(api.users.listAllUsers, {});
@@ -251,15 +251,17 @@ export function ContentCalendarView({
   const [newDeadline, setNewDeadline] = useState("");
   const [newTeamFilter, setNewTeamFilter] = useState<string>("");
 
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(initialTask ?? null);
   const [showBreakDayPicker, setShowBreakDayPicker] = useState(false);
+
+  // A linked task's own post date says which sheet it is on (a Copy or Design task carries its entry's date).
+  const linkedTask = useQuery(api.tasks.getTaskDetail, initialTask ? { taskId: initialTask } : "skip");
+  const linkedMonth = linkedTask?.task?.postDate?.slice(0, 7);
 
   // Once a tab is clicked, activeSheet wins. Until then, honour a deep link's
   // month when a sheet for it exists; otherwise fall back to the first sheet.
   const deepLinkedMonth =
-    initialMonth && sheets?.some((s) => s.month === initialMonth)
-      ? initialMonth
-      : null;
+    [linkedMonth, initialMonth].find((m) => m && sheets?.some((s) => s.month === m)) ?? null;
   const currentSheetMonth =
     activeSheet ??
     deepLinkedMonth ??
@@ -388,6 +390,15 @@ export function ContentCalendarView({
       : "skip"
   );
 
+  // The linked task's row is scrolled to and marked once its sheet's rows have come. A Copy or Design task has
+  // no row of its own: the entry it belongs to is marked, and its own panel stays open.
+  const marked = useRef(false);
+  useEffect(() => {
+    if (marked.current || !linkedTask?.task || tasks === undefined) return;
+    marked.current = true;
+    markWhenShown(linkedTask.task.parentTaskId ?? linkedTask.task._id);
+  }, [linkedTask, tasks]);
+
   if (sheets === undefined) {
     return (
       <div className="flex items-center justify-center h-64">
@@ -405,12 +416,11 @@ export function ContentCalendarView({
         </p>
         {isEditable && (
           <div className="flex items-center gap-2">
-            <input
-              type="month"
+            <DatePicker
+              month
               value={newSheetMonth}
-              onChange={(e) => setNewSheetMonth(e.target.value)}
+              onChange={setNewSheetMonth}
               aria-label="Month"
-              className={fieldClass}
             />
             <Button
               variant="primary"
@@ -589,23 +599,25 @@ export function ContentCalendarView({
       )}
 
       {/* Spreadsheet + Sidebar */}
-      <div className="flex-1 flex overflow-hidden">
+      <div className="flex-1 flex overflow-hidden relative">
         {/* Spreadsheet */}
         <div
           className={`flex-1 overflow-auto bg-[var(--bg-primary)] ${selectedTask ? "border-r border-[var(--border)]" : ""}`}
         >
           {(() => {
-            const hasRealAssignee = (t: any) => t.assigneeId && t.assigneeId !== t.assignedBy;
+            // Unassigned: the rows marked so below, no one but the person who made the post holds its Copy
+            // work. The post itself is the manager's own, so its assignee says nothing.
+            const unassigned = (t: { copyAssigneeName?: string }) => !t.copyAssigneeName;
             const incomplete = (tasks ?? []).filter(
-              (t: any) => !hasRealAssignee(t) || rowDeadlineInfo(t).dl == null
+              (t: any) => unassigned(t) || rowDeadlineInfo(t).dl == null
             );
-            const noAssignee = incomplete.filter((t: any) => !hasRealAssignee(t)).length;
+            const noAssignee = incomplete.filter(unassigned).length;
             const noDeadline = incomplete.filter((t: any) => rowDeadlineInfo(t).dl == null).length;
             if (incomplete.length === 0) return null;
             return (
               <div className="px-4 py-2 bg-[var(--warning-dim)] border-b border-[var(--border)] flex flex-wrap items-center gap-x-3 gap-y-1">
                 <span className="text-[12px] font-medium text-[var(--warning)]">
-                  {incomplete.length} task{incomplete.length !== 1 ? "s" : ""} need attention
+                  {incomplete.length === 1 ? "1 task needs" : `${incomplete.length} tasks need`} attention
                 </span>
                 <span className="text-[12px] text-[var(--text-secondary)]">
                   {noAssignee > 0 && `${noAssignee} unassigned`}
@@ -657,6 +669,7 @@ export function ContentCalendarView({
                 return (
                   <tr
                     key={task._id}
+                    data-open-id={task._id}
                     onClick={() => setSelectedTaskId(task._id)}
                     // Break and "needs attention" are said by the badges in
                     // the row, not by tinting the whole row.
@@ -839,8 +852,20 @@ export function ContentCalendarView({
               deleteTask={deleteTask}
               toast={toast}
             />
+          ) : externalTaskDetail === null ? (
+            // getTaskDetail says null for a task deleted or not theirs (a link): no endless spinner.
+            <div className="absolute inset-0 z-30 sm:static sm:z-auto sm:w-[360px] shrink-0 bg-white flex flex-col border-l border-[var(--border)]">
+              <div className="flex justify-end px-4 py-3">
+                <button type="button" onClick={() => setSelectedTaskId(null)} aria-label="Close" className={ICON_BTN}>
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <p className="px-4 text-[13px] text-[var(--text-secondary)]">
+                This task no longer exists, or is not shared with you.
+              </p>
+            </div>
           ) : (
-            <div className="w-[360px] shrink-0 bg-white flex items-center justify-center border-l border-[var(--border)]">
+            <div className="absolute inset-0 z-30 sm:static sm:z-auto sm:w-[360px] shrink-0 bg-white flex items-center justify-center border-l border-[var(--border)]">
               <Loader2 className="h-5 w-5 animate-spin text-[var(--text-muted)]" />
             </div>
           )
@@ -848,14 +873,14 @@ export function ContentCalendarView({
       </div>
 
       {/* Sheet Tabs Bar (Excel-style) */}
-      <div className="flex items-center gap-0 border-t border-[var(--border)] bg-white px-1 shrink-0 overflow-x-auto">
+      <div className="flex items-center gap-0 border-t border-[var(--border)] bg-white px-1 shrink-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {sheets.map((sheet) => {
           const isActive =
             currentSheetMonth === sheet.month;
           return (
             <div
               key={sheet._id}
-              className={`group relative flex items-center gap-1 px-4 py-2 text-[12px] font-medium cursor-pointer border-r border-[var(--border-subtle)] transition-colors ${
+              className={`group relative flex shrink-0 whitespace-nowrap items-center gap-1 h-10 px-4 text-[12px] font-medium cursor-pointer border-r border-[var(--border-subtle)] transition-colors ${
                 isActive
                   ? "bg-white text-[var(--text-primary)] border-t-2 border-t-[var(--accent-admin)]"
                   : "bg-[var(--bg-primary)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] border-t-2 border-t-transparent"
@@ -870,7 +895,7 @@ export function ContentCalendarView({
                     setDeleteSheetId(sheet._id);
                   }}
                   aria-label={`Delete ${monthLabel(sheet.month)} sheet`}
-                  className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 ml-1 p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--danger)] transition-all"
+                  className={`${iconButtonDangerClass} -mr-3 opacity-0 group-hover:opacity-100 focus-visible:opacity-100`}
                 >
                   <X className="h-3 w-3" />
                 </button>
@@ -882,7 +907,7 @@ export function ContentCalendarView({
           <button
             onClick={() => setShowNewSheet(true)}
             aria-label="Add month sheet"
-            className="flex items-center gap-1 px-3 py-2 text-[12px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+            className={`${ICON_BTN} mx-1`}
           >
             <Plus className="h-3.5 w-3.5" />
           </button>
@@ -891,235 +916,204 @@ export function ContentCalendarView({
 
       {/* New Sheet Modal */}
       {showNewSheet && (
-        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
-          <Card className="w-full max-w-sm">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="font-semibold text-[15px] text-[var(--text-primary)]">
-                Add month sheet
-              </h3>
-              <button
-                onClick={() => setShowNewSheet(false)}
-                aria-label="Close"
-                className={ICON_BTN}
-              >
-                <X className="h-4 w-4" />
-              </button>
+        <Modal
+          open
+          onClose={() => setShowNewSheet(false)}
+          title="Add month sheet"
+          footer={
+            <>
+              <Button type="button" variant="ghost" onClick={() => setShowNewSheet(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" form="new-sheet-form" variant="primary">
+                Create
+              </Button>
+            </>
+          }
+        >
+          <form id="new-sheet-form" onSubmit={handleCreateSheet} className="flex flex-col gap-3">
+            <div>
+              <label className={LABEL}>
+                Month
+              </label>
+              <DatePicker
+                month
+                value={newSheetMonth}
+                onChange={setNewSheetMonth}
+                required
+                className="w-full"
+              />
             </div>
-            <form onSubmit={handleCreateSheet} className="flex flex-col gap-3">
-              <div>
-                <label className={LABEL}>
-                  Month
-                </label>
-                <input
-                  type="month"
-                  value={newSheetMonth}
-                  onChange={(e) => setNewSheetMonth(e.target.value)}
-                  required
-                  className={FIELD}
-                />
-              </div>
-              <div className="flex gap-2 mt-1">
-                <Button type="submit" variant="primary">
-                  Create
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  onClick={() => setShowNewSheet(false)}
-                >
-                  Cancel
-                </Button>
-              </div>
-            </form>
-          </Card>
-        </div>
+          </form>
+        </Modal>
       )}
 
       {/* Add Entry Modal */}
       {showAddEntry && (
-        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
-          <Card className="w-full max-w-md">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="font-semibold text-[15px] text-[var(--text-primary)]">
-                Add content entry
-              </h3>
-              <button
-                onClick={() => setShowAddEntry(false)}
-                aria-label="Close"
-                className={ICON_BTN}
-              >
-                <X className="h-4 w-4" />
-              </button>
+        <Modal
+          open
+          onClose={() => setShowAddEntry(false)}
+          title="Add content entry"
+          footer={
+            <>
+              <Button type="button" variant="ghost" onClick={() => setShowAddEntry(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" form="add-content-entry-form" variant="primary" loading={addingEntry} disabled={addingEntry}>
+                Add entry
+              </Button>
+            </>
+          }
+        >
+          <form id="add-content-entry-form" onSubmit={handleAddEntry} className="flex flex-col gap-3">
+            <div>
+              <label className={LABEL}>
+                Title
+              </label>
+              <input
+                value={newTitle}
+                onChange={(e) => setNewTitle(e.target.value)}
+                required
+                placeholder="e.g. Instagram Post - Product Launch"
+                className={FIELD}
+              />
             </div>
-            <form onSubmit={handleAddEntry} className="flex flex-col gap-3">
+            <div>
+              <label className={LABEL}>
+                Post date
+              </label>
+              <DatePicker
+                value={newPostDate}
+                min={currentSheetMonth ? monthDateBounds(currentSheetMonth).min : undefined}
+                max={currentSheetMonth ? monthDateBounds(currentSheetMonth).max : undefined}
+                onChange={setNewPostDate}
+                required
+                className="w-full"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className={LABEL}>
-                  Title
-                </label>
-                <input
-                  value={newTitle}
-                  onChange={(e) => setNewTitle(e.target.value)}
-                  required
-                  placeholder="e.g. Instagram Post - Product Launch"
-                  className={FIELD}
-                />
-              </div>
-              <div>
-                <label className={LABEL}>
-                  Post date
-                </label>
-                <input
-                  type="date"
-                  value={newPostDate}
-                  min={currentSheetMonth ? monthDateBounds(currentSheetMonth).min : undefined}
-                  max={currentSheetMonth ? monthDateBounds(currentSheetMonth).max : undefined}
-                  onChange={(e) => setNewPostDate(e.target.value)}
-                  required
-                  className={FIELD}
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className={LABEL}>
-                    Platform
-                  </label>
-                  <select
-                    value={newPlatform}
-                    onChange={(e) => setNewPlatform(e.target.value)}
-                    className={FIELD}
-                  >
-                    {PLATFORMS.map((p) => (
-                      <option key={p} value={p}>
-                        {p}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className={LABEL}>
-                    Content type
-                  </label>
-                  <select
-                    value={newContentType}
-                    onChange={(e) => setNewContentType(e.target.value)}
-                    className={FIELD}
-                  >
-                    {CONTENT_TYPES.map((t) => (
-                      <option key={t} value={t}>
-                        {t}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-              {/* Copy Team → Copy Assignee flow (primary).
-                  Design assignee is added later via the sidebar's "Assign task" panel. */}
-              <div>
-                <label className={LABEL}>
-                  Copy team
+                  Platform
                 </label>
                 <select
-                  value={newTeamFilter}
-                  onChange={(e) => {
-                    setNewTeamFilter(e.target.value);
-                    setNewAssignee(""); // Reset assignee when team changes
-                  }}
+                  value={newPlatform}
+                  onChange={(e) => setNewPlatform(e.target.value)}
                   className={FIELD}
                 >
-                  <option value="">Select copy team</option>
-                  {(allTeams ?? [])
-                    .filter((team: any) => {
-                      const n = (team.name || "").toLowerCase();
-                      return n.includes("copy") || n.includes("content") || n.includes("writing");
-                    })
-                    .map((team: any) => (
-                      <option key={team._id} value={team._id}>
-                        {team.name}
-                      </option>
-                    ))}
-                </select>
-                <p className="text-[12px] text-[var(--text-muted)] mt-1">
-                  The copy team owns the entry. Design is assigned separately from the entry's sidebar.
-                </p>
-              </div>
-              <div>
-                <label className={LABEL}>
-                  Copy assignee
-                </label>
-                <select
-                  value={newAssignee}
-                  onChange={(e) => setNewAssignee(e.target.value)}
-                  className={FIELD}
-                >
-                  <option value="">Unassigned</option>
-                  {(newTeamFilter && newTeamMembers
-                    ? newTeamMembers
-                    : employees
-                  ).map((emp: any) => (
-                    <option key={emp._id} value={emp._id}>
-                      {emp.name ?? emp.email}
-                      {emp.designation ? ` - ${emp.designation}` : ""}
+                  {PLATFORMS.map((p) => (
+                    <option key={p} value={p}>
+                      {p}
                     </option>
                   ))}
                 </select>
-                <p className="text-[12px] text-[var(--text-muted)] mt-1">
-                  Assignor is auto-set to the brand manager.
-                </p>
               </div>
               <div>
                 <label className={LABEL}>
-                  Deadline (optional)
+                  Content type
                 </label>
-                <DeadlineInput
-                  value={newDeadline}
-                  onChange={setNewDeadline}
+                <select
+                  value={newContentType}
+                  onChange={(e) => setNewContentType(e.target.value)}
                   className={FIELD}
-                />
-              </div>
-              <div className="flex gap-2 mt-1">
-                <Button type="submit" variant="primary" loading={addingEntry} disabled={addingEntry}>
-                  Add entry
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  onClick={() => setShowAddEntry(false)}
                 >
-                  Cancel
-                </Button>
+                  {CONTENT_TYPES.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
               </div>
-            </form>
-          </Card>
-        </div>
+            </div>
+            {/* Copy Team → Copy Assignee flow (primary).
+                Design assignee is added later via the sidebar's "Assign task" panel. */}
+            <div>
+              <label className={LABEL}>
+                Copy team
+              </label>
+              <select
+                value={newTeamFilter}
+                onChange={(e) => {
+                  setNewTeamFilter(e.target.value);
+                  setNewAssignee(""); // Reset assignee when team changes
+                }}
+                className={FIELD}
+              >
+                <option value="">Select copy team</option>
+                {(allTeams ?? [])
+                  .filter((team: any) => {
+                    const n = (team.name || "").toLowerCase();
+                    return n.includes("copy") || n.includes("content") || n.includes("writing");
+                  })
+                  .map((team: any) => (
+                    <option key={team._id} value={team._id}>
+                      {team.name}
+                    </option>
+                  ))}
+              </select>
+              <p className="text-[12px] text-[var(--text-muted)] mt-1">
+                The copy team owns the entry. Design is assigned separately from the entry's sidebar.
+              </p>
+            </div>
+            <div>
+              <label className={LABEL}>
+                Copy assignee
+              </label>
+              <select
+                value={newAssignee}
+                onChange={(e) => setNewAssignee(e.target.value)}
+                className={FIELD}
+              >
+                <option value="">Unassigned</option>
+                {(newTeamFilter && newTeamMembers
+                  ? newTeamMembers
+                  : employees
+                ).map((emp: any) => (
+                  <option key={emp._id} value={emp._id}>
+                    {emp.name ?? emp.email}
+                    {emp.designation ? ` - ${emp.designation}` : ""}
+                  </option>
+                ))}
+              </select>
+              <p className="text-[12px] text-[var(--text-muted)] mt-1">
+                Assignor is auto-set to the brand manager.
+              </p>
+            </div>
+            <div>
+              <label className={LABEL}>
+                Deadline (optional)
+              </label>
+              <DeadlineInput
+                value={newDeadline}
+                onChange={setNewDeadline}
+              />
+            </div>
+          </form>
+        </Modal>
       )}
 
       {/* Delete Sheet Confirmation */}
       {deleteSheetId && (
-        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
-          <Card className="w-full max-w-sm">
-            <h3 className="font-semibold text-[15px] text-[var(--text-primary)] mb-2">
-              Delete sheet
-            </h3>
-            <p className="text-[13px] text-[var(--text-secondary)] mb-4">
-              This will permanently delete this month's sheet and all its
-              entries. This cannot be undone.
-            </p>
-            <div className="flex gap-2">
-              <Button
-                variant="destructive"
-                onClick={handleDeleteSheet}
-              >
-                Delete
-              </Button>
-              <Button
-                variant="ghost"
-                onClick={() => setDeleteSheetId(null)}
-              >
+        <Modal
+          open
+          onClose={() => setDeleteSheetId(null)}
+          title="Delete sheet"
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => setDeleteSheetId(null)}>
                 Cancel
               </Button>
-            </div>
-          </Card>
-        </div>
+              <Button variant="destructive" onClick={handleDeleteSheet}>
+                Delete
+              </Button>
+            </>
+          }
+        >
+          <p className="text-[13px] text-[var(--text-secondary)]">
+            This will permanently delete this month&apos;s sheet and all its
+            entries. This cannot be undone.
+          </p>
+        </Modal>
       )}
     </div>
   );
@@ -1173,8 +1167,8 @@ export function ContentCalendarEntrySidebar({
   brandId?: Id<"brands">;
   currentSheetMonth: string | null;
   onClose: () => void;
-  /** Optional: switch the sidebar to a different task (e.g. opening a linked Copy task). */
-  onSelectTask?: (taskId: string) => void;
+  /** Switch the sidebar to a different task (e.g. opening a linked Copy task). */
+  onSelectTask: (taskId: string) => void;
   updateTask: any;
   updateTaskStatus: any;
   deleteTask: any;
@@ -1188,12 +1182,11 @@ export function ContentCalendarEntrySidebar({
   const [editPostDate, setEditPostDate] = useState(task.postDate ?? "");
   // Number of creatives required from the design assignee for this entry.
   // Lives on the design task (parent in design-first, child in modern); the
-  // sidebar reads and writes it via `designCreativesRequired` exposed by
-  // the calendar query.
+  // post's panel reads it via `designCreativesRequired` exposed by the
+  // calendar query, a team task's panel from the task itself.
+  const shownCreatives = task.parentTaskId ? task.creativesRequired : (task as any).designCreativesRequired;
   const [editCreativesRequired, setEditCreativesRequired] = useState<string>(
-    (task as any).designCreativesRequired != null
-      ? String((task as any).designCreativesRequired)
-      : ""
+    shownCreatives != null ? String(shownCreatives) : ""
   );
   const [editDeadline, setEditDeadline] = useState(deadlineToInput(task.deadline));
   const [editAssignee, setEditAssignee] = useState(task.assigneeId ?? "");
@@ -1203,6 +1196,15 @@ export function ContentCalendarEntrySidebar({
   );
   const [editCreativeCopy, setEditCreativeCopy] = useState(task.creativeCopy ?? "");
   const [editCaption, setEditCaption] = useState(task.caption ?? "");
+  // Copy saved while this panel is open (handed in from My Tasks, saved by
+  // someone else) shows here unless the field has been typed in; otherwise
+  // Save changes would write the old text back over it.
+  const [savedCopy, setSavedCopy] = useState({ creativeCopy: task.creativeCopy ?? "", caption: task.caption ?? "" });
+  if ((task.creativeCopy ?? "") !== savedCopy.creativeCopy || (task.caption ?? "") !== savedCopy.caption) {
+    if (editCreativeCopy === savedCopy.creativeCopy) setEditCreativeCopy(task.creativeCopy ?? "");
+    if (editCaption === savedCopy.caption) setEditCaption(task.caption ?? "");
+    setSavedCopy({ creativeCopy: task.creativeCopy ?? "", caption: task.caption ?? "" });
+  }
   const [editPostTitle, setEditPostTitle] = useState((task as any).postTitle ?? "");
   const [editPostDescription, setEditPostDescription] = useState(
     (task as any).postDescription ?? ""
@@ -1212,11 +1214,11 @@ export function ContentCalendarEntrySidebar({
   const teamFilterTouched = useRef(false);
   const [submittingTo, setSubmittingTo] = useState<"tl" | "bm" | "as" | null>(null);
 
-  // Sidebar navigation: null → Main entry overview is shown; otherwise the
-  // sidebar swaps to a per-task editor for the chosen team. `creatingNew`
+  // Sidebar navigation: null → Main entry overview is shown; the post's own
+  // id → the post's Roles card was clicked (the post is that team's task).
+  // A sub-task's card opens the sub-task through onSelectTask. `creatingNew`
   // means the user is creating a brand-new linked team task from the cards
-  // list. Clicking a role card on Main sets openTaskId; the editor's back
-  // arrow returns to Main.
+  // list. The header's back arrow returns to Main.
   const [openTaskId, setOpenTaskId] = useState<Id<"tasks"> | null>(null);
   const [creatingNew, setCreatingNew] = useState(false);
 
@@ -1248,6 +1250,11 @@ export function ContentCalendarEntrySidebar({
         : null,
     [task.parentTaskId, task._id, linkedTasks]
   );
+  // The task Number of creatives is written on: the post's design task on the
+  // post's main view; this task itself when it is the design task.
+  const designTaskId: Id<"tasks"> | null = task.parentTaskId
+    ? selfLinked?.role === "design" ? task._id : null
+    : task.designTaskId ?? null;
 
   // Pre-select the child task's own team in the Team dropdown (it used to
   // sit on "All Teams" even though the task clearly belongs to one).
@@ -1268,52 +1275,16 @@ export function ContentCalendarEntrySidebar({
     task.parentTaskId ? { taskId: calendarEntryTaskId } : "skip"
   );
 
-  const [deletingLinkedId, setDeletingLinkedId] = useState<string | null>(null);
-
-  // ── Open team-task editor state ───────────────────────────────
-  // When the user clicks a role card on Main, the sidebar swaps to a
-  // per-task editor whose fields target the chosen task (parent or child).
-  // These state vars hold the editable copy; useEffect rehydrates them
-  // whenever `openTaskId` swaps.
-
-  // Identify the task currently open in the per-team editor.
-  const openTask = useMemo(() => {
-    if (!openTaskId) return null;
-    if (openTaskId === task._id) return task;
-    return (linkedTasks ?? []).find((lt: any) => lt._id === openTaskId) ?? null;
-  }, [openTaskId, task, linkedTasks]);
-
+  // ── New team task form state ───────────────────────────────
   const [oTeam, setOTeam] = useState<string>("");
   const [oAssignee, setOAssignee] = useState<string>("");
   const [oDeadline, setODeadline] = useState<string>("");
-  const [oCreativeCopy, setOCreativeCopy] = useState<string>("");
-  const [oCaption, setOCaption] = useState<string>("");
   const [oSaving, setOSaving] = useState(false);
 
   const oTeamMembers = useQuery(
     api.teams.getTeamMembers,
     oTeam ? { teamId: oTeam as Id<"teams"> } : "skip"
   );
-
-  // Reset the editor's local state when the user opens a different task,
-  // creates a new one, or returns to Main.
-  useEffect(() => {
-    if (creatingNew) {
-      setOTeam("");
-      setOAssignee("");
-      setODeadline("");
-      setOCreativeCopy("");
-      setOCaption("");
-      return;
-    }
-    if (openTask) {
-      setOTeam(""); // user can pick a different team; we don't infer the bound team
-      setOAssignee(openTask.assigneeId ?? "");
-      setODeadline(deadlineToInput(openTask.deadline));
-      setOCreativeCopy(openTask.creativeCopy ?? "");
-      setOCaption(openTask.caption ?? "");
-    }
-  }, [openTaskId, creatingNew, openTask?._id, openTask?.assigneeId, openTask?.deadline, openTask?.creativeCopy, openTask?.caption]);
 
   // Reference links
   const updateReferenceLinks = useMutation(api.contentCalendar.updateReferenceLinks);
@@ -1400,10 +1371,7 @@ export function ContentCalendarEntrySidebar({
       // Write Number of Creatives onto the design task (parent in
       // design-first entries, design child in the modern split). Updated
       // separately so it routes to the correct task.
-      const designTaskId =
-        ((task as any).designTaskId as Id<"tasks"> | null) ?? null;
-      const currentCreatives =
-        (task as any).designCreativesRequired ?? null;
+      const currentCreatives = shownCreatives ?? null;
       const trimmed = editCreativesRequired.trim();
       const nextCreatives = trimmed === "" ? null : Math.max(1, Math.min(99, parseInt(trimmed, 10) || 0));
       if (designTaskId && nextCreatives !== currentCreatives) {
@@ -1451,10 +1419,8 @@ export function ContentCalendarEntrySidebar({
     }
   }
 
-  // Save the open team-task editor. When `creatingNew` is true we spawn a
-  // linked child via createLinkedCalendarTask; otherwise we patch whichever
-  // task is currently open via updateTask.
-  async function handleSaveOpenTask(teamLabelForNew?: string) {
+  // "+ Add team task": spawn a linked child via createLinkedCalendarTask.
+  async function handleCreateTeamTask(label: string) {
     if (!oAssignee) {
       toast("error", "Select a team member first");
       return;
@@ -1462,51 +1428,16 @@ export function ContentCalendarEntrySidebar({
     setOSaving(true);
     try {
       const deadlineMs = oDeadline ? deadlineInputToMs(oDeadline) : undefined;
-
-      if (creatingNew) {
-        const label = teamLabelForNew ?? "Team";
-        await createLinkedCalendarTask({
-          briefId,
-          parentTaskId: calendarEntryTaskId,
-          assigneeId: oAssignee as Id<"users">,
-          title: `[${label}] ${task.title}`,
-          ...(oTeam ? { teamId: oTeam as Id<"teams"> } : {}),
-          ...(deadlineMs !== undefined ? { deadline: deadlineMs } : {}),
-        });
-        toast("success", "Team task created");
-        setCreatingNew(false);
-        return;
-      }
-
-      if (!openTask) return;
-      const updates: Record<string, any> = {};
-      if (oAssignee !== openTask.assigneeId) updates.assigneeId = oAssignee;
-      if (deadlineMs !== undefined) {
-        if (oDeadline !== deadlineToInput(openTask.deadline)) updates.deadline = deadlineMs;
-      } else if (openTask.deadline) {
-        updates.clearDeadline = true;
-      }
-      if (oCreativeCopy !== (openTask.creativeCopy ?? "")) updates.creativeCopy = oCreativeCopy;
-      if (oCaption !== (openTask.caption ?? "")) updates.caption = oCaption;
-      // Number of Creatives — applies to the Design role's task only.
-      if (editingTaskRole === "design") {
-        const current = (openTask as any).creativesRequired ?? null;
-        const trimmed = editCreativesRequired.trim();
-        const next =
-          trimmed === ""
-            ? null
-            : Math.max(1, Math.min(99, parseInt(trimmed, 10) || 0));
-        if (next !== current) {
-          if (next === null) updates.clearCreativesRequired = true;
-          else updates.creativesRequired = next;
-        }
-      }
-      if (Object.keys(updates).length > 0) {
-        await updateTask({ taskId: openTask._id, ...updates });
-        toast("success", "Task updated");
-      } else {
-        toast("info", "No changes to save");
-      }
+      await createLinkedCalendarTask({
+        briefId,
+        parentTaskId: calendarEntryTaskId,
+        assigneeId: oAssignee as Id<"users">,
+        title: `[${label}] ${task.title}`,
+        ...(oTeam ? { teamId: oTeam as Id<"teams"> } : {}),
+        ...(deadlineMs !== undefined ? { deadline: deadlineMs } : {}),
+      });
+      toast("success", "Team task created");
+      setCreatingNew(false);
     } catch (err) {
       toast(
         "error",
@@ -1535,14 +1466,19 @@ export function ContentCalendarEntrySidebar({
         copy ? `**Creative Copy:**\n${copy}` : "",
         caption ? `**Caption:**\n${caption}` : "",
       ].filter(Boolean).join("\n\n");
+      const args = {
+        taskId: task._id,
+        message: msg,
+        ...(upstreamInfo.isFirstTeam ? { creativeCopy: editCreativeCopy, caption: editCaption } : {}),
+      };
       if (to === "tl") {
-        await submitDeliverable({ taskId: task._id, message: msg });
+        await submitDeliverable(args);
         toast("success", "Sent to Team Lead for review");
       } else if (to === "bm") {
-        await submitDirectToManager({ taskId: task._id, message: msg });
+        await submitDirectToManager(args);
         toast("success", "Sent directly to Brand Manager");
       } else {
-        await submitDirectToAssignor({ taskId: task._id, message: msg });
+        await submitDirectToAssignor(args);
         toast("success", "Sent directly to Assignor");
       }
     } catch (err) {
@@ -1585,63 +1521,38 @@ export function ContentCalendarEntrySidebar({
 
   const isViewingLinkedChild = !!task.parentTaskId;
 
-  // Sidebar layout flags derived from openTaskId.
-  //  viewingMain  → render the entry overview (Main view).
-  //  editingTaskMode → render the per-team task editor (replaces Main).
-  // The legacy drill-into-child mode (isViewingLinkedChild) keeps the
-  // historical full-form layout so direct child URLs don't regress.
-  const viewingMain = !isViewingLinkedChild && openTaskId === null && !creatingNew;
-  const editingTaskMode = openTaskId !== null || creatingNew;
-  const editingParent = openTaskId === task._id;
+  // A team's task: a sub-task given to the panel (Roles card, deep link), or
+  // the post itself opened from its own Roles card. Every team's task shows
+  // the same sections; only Copy and Number of creatives differ.
+  const teamView = isViewingLinkedChild || openTaskId === task._id;
+  const viewingMain = !teamView && !creatingNew;
+  const teamLabel = isViewingLinkedChild
+    ? selfLinked?.teamName ??
+      (selfLinked?.role === "copy"
+        ? "Copy Team"
+        : selfLinked?.role === "design"
+          ? "Design Team"
+          : "Team task")
+    : designTaskId === task._id ? "Design" : "Copy";
 
-  // Role of the task being edited in the drill-in view. Used to pick the
-  // header label ("Design Team" vs "Copy Team") and to gate role-specific
-  // fields (Creative Copy / Caption are Copy-only; Number of Creatives is
-  // a Design field).
-  const taskMeta = task as any;
-  const editingTaskRole: "copy" | "design" | null = (() => {
-    if (creatingNew || !openTaskId) return null;
-    if (taskMeta.designTaskId && openTaskId === taskMeta.designTaskId) return "design";
-    if (taskMeta.copyTaskId && openTaskId === taskMeta.copyTaskId) return "copy";
-    const lt = (linkedTasks ?? []).find((l: any) => l._id === openTaskId) as any;
-    if (lt?.role === "design") return "design";
-    if (lt?.role === "copy") return "copy";
-    return null;
-  })();
-  const editingRoleLabel =
-    editingTaskRole === "design" ? "Design Team" : "Copy Team";
-
-  // Upstream content propagation: the first team (parent if it has a real
-  // assignee, else linkedTasks[0]) owns the Creative Copy / Caption. When
-  // we're editing a downstream task we show those upstream fields read-only
-  // (live-read; Convex reactivity keeps it in sync as the upstream team
-  // edits and submits).
+  // Upstream content propagation: the post's Copy task owns the Creative
+  // Copy / Caption (the task the teams list as Copy, else the first team in
+  // line; contentCalendar.postCopyTaskId picks the same task). Every other
+  // team, and the post's main view, show that task's copy read-only
+  // (live-read; Convex reactivity keeps it in sync as the Copy team edits
+  // and submits).
   const upstreamInfo = useMemo(() => {
-    const parent = parentEntryDetail?.task ?? null;
-    const parentHasRealAssignee = isViewingLinkedChild && parent
-      ? !!parent.assigneeId && parent.assigneeId !== parent.assignedBy
-      : !!task.assigneeId && task.assigneeId !== task.assignedBy;
-
-    let firstTask: any = null;
-    let firstTaskLabel = "Copy";
-    if (isViewingLinkedChild) {
-      if (parentHasRealAssignee && parent) {
-        firstTask = parent;
-        firstTaskLabel = "Copy";
-      } else if (linkedTasks && linkedTasks.length > 0) {
-        const lt = linkedTasks[0] as any;
-        firstTask = lt;
-        firstTaskLabel = lt.teamName ?? "Copy";
-      }
-    } else if (parentHasRealAssignee) {
-      firstTask = task;
-      firstTaskLabel = "Copy";
-    } else if (linkedTasks && linkedTasks.length > 0) {
-      const lt = linkedTasks[0] as any;
-      firstTask = lt;
-      firstTaskLabel = lt.teamName ?? "Copy";
+    const parent = isViewingLinkedChild ? parentEntryDetail?.task ?? null : task;
+    const children = (linkedTasks ?? []) as any[];
+    let firstTask: any =
+      children.find((lt) => lt.role === "copy") ??
+      (children[0]?.parentRole === "copy" ? parent : null);
+    if (!firstTask) {
+      firstTask = parent && parent.assigneeId && parent.assigneeId !== parent.assignedBy
+        ? parent
+        : children[0] ?? null;
     }
-
+    const firstTaskLabel = firstTask && firstTask !== parent ? firstTask.teamName ?? "Copy" : "Copy";
     const isFirstTeam = firstTask ? firstTask._id === task._id : true;
     return { upstream: isFirstTeam ? null : firstTask, label: firstTaskLabel, isFirstTeam };
   }, [task, linkedTasks, parentEntryDetail, isViewingLinkedChild]);
@@ -1659,35 +1570,36 @@ export function ContentCalendarEntrySidebar({
   }
 
   return (
-    <div className="w-[360px] shrink-0 bg-white flex flex-col overflow-hidden">
+    <div className="absolute inset-0 z-30 sm:static sm:z-auto sm:w-[360px] shrink-0 bg-white flex flex-col overflow-hidden">
       {/* Sidebar Header */}
       <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--border)]">
         <div className="flex items-center gap-2 min-w-0">
-          {isViewingLinkedChild && onSelectTask && task.parentTaskId && (
+          {!viewingMain && (
             <button
               type="button"
-              onClick={() => onSelectTask(task.parentTaskId as string)}
+              onClick={() => {
+                if (isViewingLinkedChild) {
+                  onSelectTask(task.parentTaskId as string);
+                } else {
+                  setOpenTaskId(null);
+                  setCreatingNew(false);
+                }
+              }}
               className={`${ICON_BTN} -ml-1.5 shrink-0`}
-              title="Back to parent entry"
-              aria-label="Back to parent entry"
+              title="Back to entry"
+              aria-label="Back to entry"
             >
               <ChevronRight className="h-4 w-4 rotate-180" />
             </button>
           )}
           <div className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: si.dot }} title={si.label} />
           <h3 className="font-semibold text-[15px] text-[var(--text-primary)] truncate">
-            {isViewingLinkedChild
-              ? selfLinked?.teamName ??
-                (selfLinked?.role === "copy"
-                  ? "Copy Team"
-                  : selfLinked?.role === "design"
-                    ? "Design Team"
-                    : "Team task")
-              : "Entry details"}
+            {teamView ? teamLabel : creatingNew ? "New team task" : "Entry details"}
           </h3>
         </div>
         <div className="flex items-center gap-1">
-          {user?.role === "admin" && (
+          {/* The post's own team task is removed with the post, from its main view. */}
+          {user?.role === "admin" && (viewingMain || isLinkedTask) && (
             <button
               onClick={() => setConfirmDelete(true)}
               className={`${ICON_BTN} hover:!text-[var(--danger)]`}
@@ -1784,6 +1696,7 @@ export function ContentCalendarEntrySidebar({
             });
           }
 
+          const copySource = upstreamInfo.upstream ?? task;
           const colors = ["#8b5cf6", "#f59e0b", "#10b981", "#ec4899", "#06b6d4", "#ef4444"];
           let colorIdx = 0;
           for (const lt of (linkedTasks ?? []) as any[]) {
@@ -1824,17 +1737,13 @@ export function ContentCalendarEntrySidebar({
                   key={c.taskId}
                   type="button"
                   onClick={() => {
-                    // Parent task → open in-place editor inside this sidebar.
-                    // Child task → drill into it via onSelectTask (sidebar
-                    // swaps to that child's full editor where every field
-                    // already binds to that task naturally).
+                    // The post's own card shows the post as that team's
+                    // task; a sub-task's card opens the sub-task.
                     setCreatingNew(false);
                     if (c.taskId === task._id) {
                       setOpenTaskId(task._id as Id<"tasks">);
-                    } else if (onSelectTask) {
-                      onSelectTask(c.taskId as string);
                     } else {
-                      setOpenTaskId(c.taskId);
+                      onSelectTask(c.taskId as string);
                     }
                   }}
                   className="w-full text-left px-3 py-2.5 rounded-md border border-[var(--border)] bg-white hover:border-[var(--border-strong)] hover:bg-[var(--bg-primary)] transition-colors"
@@ -1870,6 +1779,9 @@ export function ContentCalendarEntrySidebar({
                   onClick={() => {
                     setCreatingNew(true);
                     setOpenTaskId(null);
+                    setOTeam("");
+                    setOAssignee("");
+                    setODeadline("");
                   }}
                   className="w-full text-left px-3 py-2 rounded-md border border-dashed border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-primary)] transition-colors text-[12px] font-medium"
                 >
@@ -1901,26 +1813,26 @@ export function ContentCalendarEntrySidebar({
             </SidebarSection>
 
               {/* Submitted Creative Copy + Caption preview (read-only here;
-                  edit inside the relevant team tab) */}
-              {(task.creativeCopy?.trim() || task.caption?.trim()) && (
+                  edit inside the Copy team's task) */}
+              {(copySource.creativeCopy?.trim() || copySource.caption?.trim()) && (
               <SidebarSection title="Copy">
-              {task.creativeCopy?.trim() && (
+              {copySource.creativeCopy?.trim() && (
                 <div>
                   <label className={LABEL}>
                     Creative copy
                   </label>
                   <p className="text-[13px] text-[var(--text-primary)] whitespace-pre-wrap px-2.5 py-2 rounded-md bg-[var(--bg-primary)] border border-[var(--border-subtle)]">
-                    {task.creativeCopy}
+                    {copySource.creativeCopy}
                   </p>
                 </div>
               )}
-              {task.caption?.trim() && (
+              {copySource.caption?.trim() && (
                 <div>
                   <label className={LABEL}>
                     Caption
                   </label>
                   <p className="text-[13px] text-[var(--text-primary)] whitespace-pre-wrap px-2.5 py-2 rounded-md bg-[var(--bg-primary)] border border-[var(--border-subtle)]">
-                    {task.caption}
+                    {copySource.caption}
                   </p>
                 </div>
               )}
@@ -1929,29 +1841,6 @@ export function ContentCalendarEntrySidebar({
             </>
           );
         })()}
-
-        {/* Back-arrow header — only when an in-place team-task editor or the
-            create-new form is active. Drilled-into-child mode (legacy) keeps
-            its own back arrow in the sidebar header. */}
-        {!isViewingLinkedChild && editingTaskMode && (
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => {
-                setOpenTaskId(null);
-                setCreatingNew(false);
-              }}
-              className={`${ICON_BTN} -ml-1.5`}
-              title="Back to entry"
-              aria-label="Back to entry"
-            >
-              <ChevronRight className="h-4 w-4 rotate-180" />
-            </button>
-            <h4 className="font-semibold text-[14px] text-[var(--text-primary)]">
-              {creatingNew ? "New team task" : editingRoleLabel}
-            </h4>
-          </div>
-        )}
 
         {/* Create-new team task form — only when the user clicked
             "+ Add team task" on Main. Spawns a linked child via
@@ -2007,37 +1896,16 @@ export function ContentCalendarEntrySidebar({
                 value={oDeadline}
                 onChange={setODeadline}
                 disabled={!isEditable}
-                className={FIELD}
               />
             </div>
-            {editingTaskRole === "design" && (
-              <div>
-                <label className={LABEL}>
-                  Number of creatives
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={99}
-                  value={editCreativesRequired}
-                  onChange={(e) => setEditCreativesRequired(e.target.value)}
-                  disabled={!isEditable}
-                  placeholder="e.g. 4"
-                  className={FIELD}
-                />
-                <p className="text-[12px] text-[var(--text-muted)] mt-1">
-                  Shows on this design assignee's task as "X / N creatives required" with separate deliverable slots.
-                </p>
-              </div>
-            )}
             {isEditable && (
               <Button
                 type="button"
                 variant="primary"
-                disabled={oSaving || !oAssignee || (creatingNew && !oTeam)}
+                disabled={oSaving || !oAssignee || !oTeam}
                 onClick={() => {
                   const teamLabel = (teams.find((t: any) => t._id === oTeam)?.name as string | undefined) ?? "Team";
-                  handleSaveOpenTask(teamLabel);
+                  handleCreateTeamTask(teamLabel);
                 }}
                 className="w-full"
               >
@@ -2146,12 +2014,11 @@ export function ContentCalendarEntrySidebar({
         </SidebarSection>
         )}
 
-        {(isViewingLinkedChild || editingTaskMode) && editingTaskRole !== "design" && (
+        {teamView && (
         <SidebarSection title="Copy">
-        {/* Creative Copy — editable for the first team, read-only upstream
-            display for any downstream team. Hidden when the editor is the
-            Design role (which doesn't author copy). */}
-        {(isViewingLinkedChild || editingTaskMode) && (
+        {/* Creative Copy — editable on the Copy task, read-only upstream
+            display for every other team. */}
+        {teamView && (
           <div>
             <div className="flex items-center justify-between mb-1">
               <label className="text-[12px] font-medium text-[var(--text-muted)]">
@@ -2192,9 +2059,8 @@ export function ContentCalendarEntrySidebar({
           </div>
         )}
 
-        {/* Caption — same upstream-pass-through rule as Creative Copy.
-            Hidden when editing the Design role. */}
-        {(isViewingLinkedChild || editingTaskMode) && (
+        {/* Caption — same upstream-pass-through rule as Creative Copy. */}
+        {teamView && (
           <div>
             <div className="flex items-center justify-between mb-1">
               <label className="text-[12px] font-medium text-[var(--text-muted)]">
@@ -2317,11 +2183,10 @@ export function ContentCalendarEntrySidebar({
                 Go live date
               </label>
               {isEditable ? (
-                <input
-                  type="date"
+                <DatePicker
                   value={editPostDate}
-                  onChange={(e) => setEditPostDate(e.target.value)}
-                  className={FIELD}
+                  onChange={setEditPostDate}
+                  className="w-full"
                 />
               ) : (
                 <p className="text-[13px] text-[var(--text-primary)]">
@@ -2418,10 +2283,10 @@ export function ContentCalendarEntrySidebar({
         )}
 
         {/* Number of creatives — only when the entry has a design task
-            (modern split or design-first parent). Writes to the design
-            task so the design assignee sees "X / N creatives" on their
-            task. */}
-        {viewingMain && (task as any).designTaskId && (
+            (modern split or design-first parent), on the main view and on
+            the design task itself. Writes to the design task so the design
+            assignee sees "X / N creatives" on their task. */}
+        {(viewingMain ? !!designTaskId : teamView && designTaskId === task._id) && (
           <SidebarSection title="Design">
           <div>
             <label className={LABEL}>
@@ -2444,7 +2309,7 @@ export function ContentCalendarEntrySidebar({
               </>
             ) : (
               <p className="text-[13px] text-[var(--text-primary)]">
-                {(task as any).designCreativesRequired ?? "-"}
+                {shownCreatives ?? "-"}
               </p>
             )}
           </div>
@@ -2457,10 +2322,10 @@ export function ContentCalendarEntrySidebar({
             Main view already surfaces who that is. */}
 
         {/* Task view: who it is with */}
-        {!viewingMain && (
+        {teamView && (
         <SidebarSection title="People">
         {/* Team filter → Assignee — Copy tab */}
-        {(isViewingLinkedChild || editingTaskMode) && isEditable && (
+        {teamView && isEditable && (
           <div>
             <label className={LABEL}>
               Team
@@ -2483,14 +2348,10 @@ export function ContentCalendarEntrySidebar({
             </select>
           </div>
         )}
-        {(isViewingLinkedChild || editingTaskMode) && (
+        {teamView && (
           <div>
             <label className={LABEL}>
-              {isViewingLinkedChild
-                ? "Assignee"
-                : ((linkedTasks?.[0] as any)?.parentRole === "design"
-                    ? "Design assignee"
-                    : "Copy assignee")}
+              Assignee
             </label>
             {isEditable ? (
               (() => {
@@ -2541,83 +2402,8 @@ export function ContentCalendarEntrySidebar({
           </div>
         )}
 
-        {/* Sibling team tasks on the same entry. Creating new team tasks
-            happens on the entry's Main view ("+ Add team task"), which
-            wires the sequential handoff chain for any team. */}
-        {isViewingLinkedChild && isEditable && (
-          <div>
-            <p className="rounded-md bg-[var(--bg-primary)] px-3 py-2 text-[12px] text-[var(--text-secondary)]">
-              Teams work this entry in sequence — an approved deliverable is
-              passed to the next team&apos;s task automatically. Add teams from
-              the entry view.
-            </p>
-            {linkedTasks && linkedTasks.filter((lt: any) => lt._id !== task._id).length > 0 && (
-              <div className="mt-2 space-y-1">
-                <p className="text-[12px] font-medium text-[var(--text-muted)]">Linked tasks</p>
-                {linkedTasks
-                  .filter((lt: any) => lt._id !== task._id)
-                  .map((lt: any) => (
-                    <div
-                      key={lt._id}
-                      className="flex items-center gap-1.5 min-w-0 group/row rounded-md hover:bg-[var(--bg-hover)] transition-colors"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => onSelectTask?.(lt._id)}
-                        className="flex-1 min-w-0 text-left p-1 rounded-md disabled:cursor-not-allowed"
-                        disabled={!onSelectTask}
-                        title={onSelectTask ? "Open this linked task to edit it" : ""}
-                      >
-                        <p className="text-[12px] text-[var(--text-secondary)] truncate hover:text-[var(--text-primary)]">
-                          · {lt.title}
-                        </p>
-                        {lt.assigneeName && (
-                          <p className="text-[12px] text-[var(--text-muted)] ml-2.5">
-                            Assigned to: <span className="font-medium text-[var(--text-secondary)]">{lt.assigneeName}</span>
-                            {lt.assigneeDesignation ? ` - ${lt.assigneeDesignation}` : ""}
-                          </p>
-                        )}
-                      </button>
-                      {user?.role === "admin" && (
-                      <button
-                        type="button"
-                        disabled={deletingLinkedId === lt._id}
-                        title="Remove linked task"
-                        aria-label="Remove linked task"
-                        onClick={() =>
-                          askConfirm({
-                            title: `Remove linked task "${lt.title}"?`,
-                            message: "This cannot be undone.",
-                            confirmLabel: "Remove",
-                            onConfirm: async () => {
-                              setDeletingLinkedId(lt._id);
-                              try {
-                                await removeLinkedTask({ taskId: lt._id });
-                                toast("success", "Linked task removed");
-                              } finally {
-                                setDeletingLinkedId(null);
-                              }
-                            },
-                          })
-                        }
-                        className={`${ICON_BTN_SM} shrink-0 hover:text-[var(--danger)] disabled:opacity-40`}
-                      >
-                        {deletingLinkedId === lt._id ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Trash2 className="h-3.5 w-3.5" />
-                        )}
-                      </button>
-                      )}
-                    </div>
-                  ))}
-              </div>
-            )}
-          </div>
-        )}
-
         {/* Assigned At — Copy tab */}
-        {(isViewingLinkedChild || editingTaskMode) && (
+        {teamView && (
           <div>
             <label className={LABEL}>
               Assigned at
@@ -2636,10 +2422,10 @@ export function ContentCalendarEntrySidebar({
         </SidebarSection>
         )}
 
-        {!viewingMain && (
+        {teamView && (
         <SidebarSection title="Schedule and status">
         {/* Deadline — Copy tab */}
-        {(isViewingLinkedChild || editingTaskMode) && (
+        {teamView && (
           <div>
             <label className={LABEL}>
               Deadline
@@ -2648,7 +2434,6 @@ export function ContentCalendarEntrySidebar({
               <DeadlineInput
                 value={editDeadline}
                 onChange={setEditDeadline}
-                className={FIELD}
               />
             ) : (
               <p className="text-[13px] text-[var(--text-primary)]">
@@ -2662,7 +2447,7 @@ export function ContentCalendarEntrySidebar({
         )}
 
         {/* Status — Copy tab */}
-        {(isViewingLinkedChild || editingTaskMode) && (
+        {teamView && (
           <div>
             <label className={LABEL}>
               Status
@@ -2700,7 +2485,7 @@ export function ContentCalendarEntrySidebar({
         {/* Request Changes — appears whenever this Copy / Design task is
             done. Reopens the task, captures the iteration count, and
             prompts for a new deadline. */}
-        {(isViewingLinkedChild || editingTaskMode) && task.status === "done" && (
+        {teamView && task.status === "done" && (
           <div>
             <RequestChangesControl
               taskId={task._id}
@@ -2716,7 +2501,7 @@ export function ContentCalendarEntrySidebar({
             createIndividualTaskBrief, but admins no longer pick it here. */}
 
         {/* ── Deliverable Submission — Copy tab ──────── */}
-        {(isViewingLinkedChild || editingTaskMode) && task.assigneeId && (task.status === "in-progress" || task.status === "pending") && (
+        {teamView && task.assigneeId && (task.status === "in-progress" || task.status === "pending") && (
           <SidebarSection title="Submit deliverable">
             {(upstreamInfo.isFirstTeam && !editCreativeCopy?.trim() && !editCaption?.trim()) ? (
               <p className="text-[12px] text-[var(--text-muted)]">
@@ -2764,7 +2549,7 @@ export function ContentCalendarEntrySidebar({
         )}
 
         {/* ── Approval Status — Copy tab ──────── */}
-        {(isViewingLinkedChild || editingTaskMode) && deliverables && deliverables.length > 0 && (
+        {teamView && deliverables && deliverables.length > 0 && (
           <SidebarSection title="Approval status">
             <div className="flex flex-col gap-2">
               {[...deliverables].sort((a: any, b: any) => b.submittedAt - a.submittedAt).map((d: any) => {
@@ -2823,10 +2608,9 @@ export function ContentCalendarEntrySidebar({
           </SidebarSection>
         )}
 
-        {/* Save button — shown on Main view, when editing the parent in-place,
-            and in legacy drill-into-child mode. The create-new flow has its
-            own dedicated "Create team task" button. */}
-        {isEditable && !creatingNew && (viewingMain || editingParent || isViewingLinkedChild) && (
+        {/* Save button — Main view and every team's task. The create-new
+            flow has its own dedicated "Create team task" button. */}
+        {isEditable && !creatingNew && (
           <Button
             variant="primary"
             className="w-full"
@@ -2838,7 +2622,7 @@ export function ContentCalendarEntrySidebar({
         )}
 
         {/* Files section — Copy tab */}
-        {(isViewingLinkedChild || editingTaskMode) && (
+        {teamView && (
         <SidebarSection
           title={`Files (${attachments?.length ?? 0})`}
           action={
@@ -3015,7 +2799,6 @@ function RequestChangesControl({
           <DeadlineInput
             value={newDeadline}
             onChange={setNewDeadline}
-            className={FIELD}
           />
           {deadlinePast && !newDeadline && (
             <p className="text-[12px] text-[var(--warning)] mt-1">

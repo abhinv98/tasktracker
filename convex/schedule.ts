@@ -1,7 +1,8 @@
 import { getAuthUserId } from "./lib/internalAuth";
 import { mutation, query, type QueryCtx } from "./_generated/server";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { v } from "convex/values";
+import { mayOpenBrief, openableTasks } from "./lib/openableTasks";
 
 // ─── Helpers ─────────────────────────────────
 function formatMinutes(m: number): string {
@@ -26,6 +27,29 @@ async function canReadSchedule(ctx: QueryCtx, authId: Id<"users">, userId: Id<"u
   return me?.role === "admin";
 }
 
+/** Someone else's planner leaves out blocks for work in briefs the reader may not open (an HR task is
+ *  HR's); the day's totals are worked out from what is left. The owner sees all of theirs. */
+async function readableBlocks(
+  ctx: QueryCtx,
+  authId: Id<"users">,
+  userId: Id<"users">,
+  blocks: Doc<"scheduleBlocks">[]
+): Promise<Doc<"scheduleBlocks">[]> {
+  if (userId === authId) return blocks;
+  const me = await ctx.db.get(authId);
+  if (!me) return [];
+  const tasks = (await Promise.all(blocks.map((b) => (b.taskId ? ctx.db.get(b.taskId) : null)))).filter(
+    (t) => t !== null
+  );
+  const shown = new Set<string>((await openableTasks(ctx, me, tasks)).map((t) => t._id));
+  const out: Doc<"scheduleBlocks">[] = [];
+  for (const b of blocks) {
+    const task = tasks.find((t) => t._id === b.taskId);
+    if (task ? shown.has(task._id) : !b.briefId || (await mayOpenBrief(ctx, me, b.briefId))) out.push(b);
+  }
+  return out;
+}
+
 // ─── Queries ─────────────────────────────────
 
 export const getScheduleForDate = query({
@@ -34,10 +58,15 @@ export const getScheduleForDate = query({
     const authId = await getAuthUserId(ctx);
     if (!authId) return [];
     if (!(await canReadSchedule(ctx, authId, userId))) return [];
-    const blocks = await ctx.db
-      .query("scheduleBlocks")
-      .withIndex("by_user_date", (q) => q.eq("userId", userId).eq("date", date))
-      .collect();
+    const blocks = await readableBlocks(
+      ctx,
+      authId,
+      userId,
+      await ctx.db
+        .query("scheduleBlocks")
+        .withIndex("by_user_date", (q) => q.eq("userId", userId).eq("date", date))
+        .collect()
+    );
 
     // Enrich with brief/task info: read only the briefs, tasks and teams these
     // blocks point at. A brief's colour is its first-linked team's.
@@ -102,10 +131,15 @@ export const getScheduleForWeek = query({
     }>> = {};
 
     for (const date of dates) {
-      const blocks = await ctx.db
-        .query("scheduleBlocks")
-        .withIndex("by_user_date", (q) => q.eq("userId", userId).eq("date", date))
-        .collect();
+      const blocks = await readableBlocks(
+        ctx,
+        authId,
+        userId,
+        await ctx.db
+          .query("scheduleBlocks")
+          .withIndex("by_user_date", (q) => q.eq("userId", userId).eq("date", date))
+          .collect()
+      );
       result[date] = blocks
         .sort((a, b) => a.startTime - b.startTime)
         .map((b) => ({
@@ -183,12 +217,15 @@ export const getUnscheduledTasks = query({
       )
     );
 
-    const activeTasks = tasks.filter((t) => {
+    const open = tasks.filter((t) => {
       if (t.status === "done") return false;
       const brief = briefs.get(t.briefId);
       // Paused (on-hold) briefs can't be worked on, so nothing to schedule.
       return brief && brief.status !== "archived" && brief.status !== "on_hold";
     });
+    // Someone else's list: only tasks from briefs the reader may open.
+    const me = userId === authId ? null : await ctx.db.get(authId);
+    const activeTasks = me ? await openableTasks(ctx, me, open) : open;
 
     // Check each active task: does it have ANY block on ANY date?
     const scheduledTaskIds = new Set<string>();
@@ -226,10 +263,15 @@ export const getDailySummary = query({
     if (!authId) return null;
     if (!(await canReadSchedule(ctx, authId, userId))) return null;
 
-    const blocks = await ctx.db
-      .query("scheduleBlocks")
-      .withIndex("by_user_date", (q) => q.eq("userId", userId).eq("date", date))
-      .collect();
+    const blocks = await readableBlocks(
+      ctx,
+      authId,
+      userId,
+      await ctx.db
+        .query("scheduleBlocks")
+        .withIndex("by_user_date", (q) => q.eq("userId", userId).eq("date", date))
+        .collect()
+    );
 
     const sorted = blocks.sort((a, b) => a.startTime - b.startTime);
     let briefMinutes = 0;

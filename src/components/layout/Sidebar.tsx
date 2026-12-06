@@ -1,13 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useQuery } from "convex/react";
-import { useAuthActions } from "@convex-dev/auth/react";
 import { api } from "@/convex/_generated/api";
 import {
-  Search,
+  PanelLeft,
   AudioLines,
   LayoutGrid,
   Briefcase,
@@ -41,7 +40,6 @@ import {
   UserSearch,
   Megaphone,
   Wallet,
-  ArrowLeft,
   Users2,
   type LucideIcon,
 } from "lucide-react";
@@ -49,14 +47,30 @@ import { Doc } from "@/convex/_generated/dataModel";
 import { getDisplayRole } from "@/lib/roles";
 import { canAccessPettyCash } from "@/lib/pettyCash";
 import { RECRUIT_SECTIONS, inSection } from "@/lib/recruitNav";
-import { NotificationsBell, RunningTimerPill } from "./TopBar";
+import { NavIcon } from "./NavIcon";
+import { AreaSwitch } from "./AreaSwitch";
+
+const RAIL_KEY = "sidebar-rail";
+const railListen = (changed: () => void) => {
+  window.addEventListener("storage", changed);
+  window.addEventListener(RAIL_KEY, changed);
+  return () => {
+    window.removeEventListener("storage", changed);
+    window.removeEventListener(RAIL_KEY, changed);
+  };
+};
+/** Whether the sidebar is folded to a rail of icons. The page's frame reads it too, to give the width back. */
+export const useSidebarRail = () =>
+  useSyncExternalStore(railListen, () => localStorage.getItem(RAIL_KEY) === "1", () => false);
+function setSidebarRail(on: boolean) {
+  localStorage.setItem(RAIL_KEY, on ? "1" : "0");
+  window.dispatchEvent(new Event(RAIL_KEY));
+}
 
 interface SidebarProps {
   user: Doc<"users">;
   open: boolean;
   onClose: () => void;
-  /** Opens the search (⌘K). */
-  onSearchClick: () => void;
 }
 
 const ROUTE_ICONS: Record<string, LucideIcon> = {
@@ -289,9 +303,9 @@ function getIconForRoute(href: string): LucideIcon {
   return ROUTE_ICONS[href] ?? LayoutGrid;
 }
 
-export function Sidebar({ user, open, onClose, onSearchClick }: SidebarProps) {
+export function Sidebar({ user, open, onClose }: SidebarProps) {
   const pathname = usePathname();
-  const { signOut } = useAuthActions();
+  const rail = useSidebarRail();
   const role = user.role ?? "employee";
   const unreadDmCount = useQuery(api.dm.getUnreadTotal) ?? 0;
   const pendingDeliverableCount = useQuery(api.approvals.getPendingDeliverableCount) ?? 0;
@@ -317,7 +331,10 @@ export function Sidebar({ user, open, onClose, onSearchClick }: SidebarProps) {
         (i) =>
           (!i.superAdminOnly || user.isSuperAdmin === true) &&
           (!i.pettyCashOnly || canAccessPettyCash(user)) &&
-          (!i.recruitOnly || canRecruit) &&
+          // Recruitment is reached from the switch above the list, not from a row in it.
+          i.href !== "/recruitment" &&
+          // The profile is under the account menu at the top right.
+          i.href !== "/profile" &&
           (!i.recruitFullOnly || recruitFull)
       ),
     }))
@@ -351,20 +368,28 @@ export function Sidebar({ user, open, onClose, onSearchClick }: SidebarProps) {
 
       <aside
         className={`
-          fixed left-0 top-0 z-40 flex h-full w-60 flex-col border-r border-[var(--border)] bg-[var(--bg-primary)]
+          fixed left-0 top-0 z-40 flex h-full w-60 ${rail ? "md:w-14" : ""} flex-col border-r border-[var(--border)] bg-[var(--bg-frame)] md:border-r-0
           transition-transform duration-200 ease-in-out
           ${open ? "translate-x-0" : "-translate-x-full"}
           md:translate-x-0
         `}
       >
-        {/* The logo, with the bell beside it: there is no bar across the top on a wide screen. */}
-        <div className="flex shrink-0 items-center justify-between h-14 pl-5 pr-2.5">
-          <Link href="/dashboard" onClick={onClose} className="flex items-center flex-1 min-w-0">
+        {/* Logo, and the button that folds the sidebar to a rail of icons and opens it again. */}
+        <div className={`flex h-14 shrink-0 items-center justify-between gap-2 pl-5 pr-2.5 ${rail ? "md:justify-center md:px-0" : ""}`}>
+          <Link href="/dashboard" onClick={onClose} className={`flex min-w-0 flex-1 items-center ${rail ? "md:hidden" : ""}`}>
             <img src="/ecultify.png" alt="Ecultify" className="h-8 w-auto max-w-full object-contain" />
           </Link>
-          <span className="hidden md:block">
-            <NotificationsBell align="left" />
-          </span>
+          <button
+            onClick={() => setSidebarRail(!rail)}
+            aria-label={rail ? "Open the sidebar" : "Fold the sidebar"}
+            aria-pressed={rail}
+            title={rail ? "Open the sidebar" : "Fold the sidebar"}
+            // iconButtonClass's size and corners. Its grey hover is lighter than the frame and would not show
+            // here, so this one keeps darkening as the rows do.
+            className="hidden h-control w-control shrink-0 items-center justify-center rounded-control text-[var(--text-muted)] transition-colors hover:bg-black/[0.05] hover:text-[var(--text-primary)] md:inline-flex"
+          >
+            <PanelLeft className="h-4 w-4" />
+          </button>
           <button
             onClick={onClose}
             aria-label="Close menu"
@@ -374,44 +399,23 @@ export function Sidebar({ user, open, onClose, onSearchClick }: SidebarProps) {
           </button>
         </div>
 
-        {/* Search, and a running timer, where the top bar had them. */}
-        <div className="hidden md:block shrink-0 space-y-2 px-2.5 pb-2">
-          <button
-            onClick={onSearchClick}
-            className="flex h-9 w-full items-center gap-2 rounded-control border border-[var(--border)] bg-white px-3 text-[13px] text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-admin)]"
-          >
-            <Search className="h-3.5 w-3.5 shrink-0" />
-            <span className="flex-1 text-left">Search</span>
-            <kbd className="rounded-[5px] border border-b-[2px] border-[var(--border)] bg-[var(--bg-primary)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">⌘K</kbd>
-          </button>
-          <RunningTimerPill />
-        </div>
-
         {/* Nav with categories */}
-        <nav className="flex flex-1 flex-col py-1 overflow-y-auto px-2.5">
-          {/* Leaving the workspace has to be the first thing you see. */}
-          {inRecruitment && canRecruit && (
-            <Link
-              href="/dashboard"
-              onClick={onClose}
-              className="mb-2 flex items-center gap-2 rounded-md px-3 py-1.5 text-[12px] font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              Back to workspace
-            </Link>
-          )}
-          {nav.map((group) => {
+        <nav className={`flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-2.5 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${rail ? "md:px-2" : ""}`}>
+          {nav.map((group, gi) => {
             const isOpen = !collapsedCategories.has(group.category);
+            // The rail has no group names to fold by, so it shows every item.
+            const showItems = isOpen || rail;
             const hasActiveItem = group.items.some(
               (item) => isCurrent(item, pathname)
             );
 
             return (
-              <div key={group.category} className="mb-1">
+              <div key={group.category} className={`mb-1 ${gi > 0 ? "mt-2 border-t border-dashed border-[var(--border)]" : ""}`}>
                 {/* Category header */}
                 <button
                   onClick={() => toggleCategory(group.category)}
                   className={`
+                    ${rail ? "md:hidden" : ""}
                     w-full flex items-center justify-between px-2.5 pt-3 pb-1 rounded-md
                     text-[12px] font-medium
                     transition-colors duration-150
@@ -430,52 +434,47 @@ export function Sidebar({ user, open, onClose, onSearchClick }: SidebarProps) {
                 </button>
 
                 {/* Category items */}
-                {isOpen && (
-                  <div className="mt-0.5 space-y-0.5">
+                {showItems && (
+                  <div className={`mt-0.5 space-y-0.5 ${rail ? "md:mt-2" : ""}`}>
                     {group.items.map((item) => {
                       const isActive = isCurrent(item, pathname);
                       const Icon = getIconForRoute(item.href);
+                      const count =
+                        item.href === "/messages" ? unreadDmCount
+                        : item.href === "/deliverables" ? pendingDeliverableCount
+                        : item.href === "/hr-requests" ? pendingHrRequestCount
+                        : item.href === "/client-requests" ? pendingClientRequestCount
+                        : 0;
                       return (
                         <Link
                           key={item.href}
                           href={item.href}
                           onClick={onClose}
+                          title={rail ? item.label : undefined}
                           className={`
-                            group flex items-center gap-2.5 rounded-md h-8 px-2.5 relative
+                            ${rail ? "md:justify-center md:px-0" : ""}
+                            nav-row group flex items-center gap-2.5 rounded-md h-8 px-2.5 relative
                             text-[13px] transition-colors duration-150
                             ${
                               isActive
-                                ? "bg-black/[0.07] text-[var(--text-primary)] font-medium"
+                                ? "bg-white text-[var(--text-primary)] font-medium shadow-[0_0_0_1px_var(--border)]"
                                 : "text-[var(--text-secondary)] hover:bg-black/[0.04] hover:text-[var(--text-primary)]"
                             }
                           `}
                         >
-                          <Icon
+                          <NavIcon
+                            href={item.href}
+                            Icon={Icon}
                             className={`h-4 w-4 shrink-0 transition-colors duration-150 ${
                               isActive
-                                ? "text-[var(--text-primary)]"
+                                ? "text-[var(--accent-admin)]"
                                 : "text-[var(--text-muted)] group-hover:text-[var(--text-primary)]"
                             }`}
                           />
-                          <span className="flex-1">{item.label}</span>
-                          {item.href === "/messages" && unreadDmCount > 0 && (
-                            <span className="min-w-[18px] h-[18px] flex items-center justify-center rounded-full bg-[#c4242a] text-white text-[11px] font-semibold px-1 tabular-nums">
-                              {unreadDmCount}
-                            </span>
-                          )}
-                          {item.href === "/deliverables" && pendingDeliverableCount > 0 && (
-                            <span className="min-w-[18px] h-[18px] flex items-center justify-center rounded-full bg-[#c4242a] text-white text-[11px] font-semibold px-1 tabular-nums">
-                              {pendingDeliverableCount}
-                            </span>
-                          )}
-                          {item.href === "/hr-requests" && pendingHrRequestCount > 0 && (
-                            <span className="min-w-[18px] h-[18px] flex items-center justify-center rounded-full bg-[#c4242a] text-white text-[11px] font-semibold px-1 tabular-nums">
-                              {pendingHrRequestCount}
-                            </span>
-                          )}
-                          {item.href === "/client-requests" && pendingClientRequestCount > 0 && (
-                            <span className="min-w-[18px] h-[18px] flex items-center justify-center rounded-full bg-[#c4242a] text-white text-[11px] font-semibold px-1 tabular-nums">
-                              {pendingClientRequestCount}
+                          <span className={`flex-1 ${rail ? "md:hidden" : ""}`}>{item.label}</span>
+                          {count > 0 && (
+                            <span className={`min-w-[18px] h-[18px] flex items-center justify-center rounded-full bg-[var(--danger)] text-white text-[11px] font-semibold px-1 tabular-nums ${rail ? "md:absolute md:-right-0.5 md:-top-1 md:h-[15px] md:min-w-[15px] md:text-[10px]" : ""}`}>
+                              {count}
                             </span>
                           )}
                         </Link>
@@ -488,19 +487,28 @@ export function Sidebar({ user, open, onClose, onSearchClick }: SidebarProps) {
           })}
         </nav>
 
-        {/* Who is signed in, and the way out. */}
-        <div className="flex shrink-0 items-center gap-2 border-t border-[var(--border)] py-3 pl-5 pr-2.5">
-          <div className="min-w-0 flex-1">
+        {/* At the foot: which place you are in and who you are, with the way to another place for whoever has
+            more than one. Anyone else sees who is signed in. */}
+        {canRecruit ? (
+          <AreaSwitch
+            current={inRecruitment ? "recruitment" : "work"}
+            who={user.name ?? user.email ?? "User"}
+            role={getDisplayRole(user)}
+            rail={rail}
+            onNavigate={onClose}
+          />
+        ) : (
+        // The same card as the workspace switch (AreaSwitch): 14px corners, its tile 8px in at 6px.
+        <div title={rail ? (user.name ?? user.email ?? "User") : undefined} className={`m-2.5 flex shrink-0 items-center gap-2.5 rounded-xl border border-[var(--border)] bg-white px-2 py-2 ${rail ? "md:m-2 md:justify-center md:border-0 md:bg-transparent md:p-0 md:pb-1" : ""}`}>
+          <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-sm bg-[var(--accent-admin-dim)] text-[12px] font-semibold text-[var(--accent-admin-text)]" aria-hidden>
+            {(user.name ?? user.email ?? "U").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join("")}
+          </span>
+          <div className={`min-w-0 flex-1 ${rail ? "md:hidden" : ""}`}>
             <p className="truncate text-[13px] font-medium text-[var(--text-primary)]">{user.name ?? user.email ?? "User"}</p>
-            <p className="text-[12px] capitalize text-[var(--text-muted)]">{getDisplayRole(user)}</p>
+            <p className="truncate text-[12px] capitalize text-[var(--text-muted)]">{getDisplayRole(user)}</p>
           </div>
-          <button
-            onClick={() => signOut()}
-            className="h-control shrink-0 whitespace-nowrap rounded-control px-2.5 text-[13px] font-medium text-[var(--text-muted)] transition-colors hover:bg-black/[0.05] hover:text-[var(--text-primary)]"
-          >
-            Sign out
-          </button>
         </div>
+        )}
       </aside>
     </>
   );

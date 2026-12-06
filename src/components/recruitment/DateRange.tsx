@@ -1,6 +1,6 @@
 "use client";
 
-import { fieldClass } from "@/components/ui/classes";
+import { DatePicker } from "@/components/ui/DatePicker";
 
 /** Two dates as "YYYY-MM-DD", India time like the trackers. "" on either side means open-ended. */
 export type Range = { from: string; to: string };
@@ -30,22 +30,20 @@ const PRESETS: [string, () => Range][] = [
 export function DateRange({ value, onChange }: { value: Range; onChange: (r: Range) => void }) {
   return (
     <div className="flex flex-wrap items-center gap-1.5">
-      <input
-        type="date"
+      <DatePicker
         aria-label="From date"
-        className={`${fieldClass} w-[140px]`}
+        className="w-[140px]"
         value={value.from}
         max={value.to || undefined}
-        onChange={(e) => onChange({ ...value, from: e.target.value })}
+        onChange={(from) => onChange({ ...value, from })}
       />
       <span className="text-[12px] text-[var(--text-muted)]">to</span>
-      <input
-        type="date"
+      <DatePicker
         aria-label="To date"
-        className={`${fieldClass} w-[140px]`}
+        className="w-[140px]"
         value={value.to}
         min={value.from || undefined}
-        onChange={(e) => onChange({ ...value, to: e.target.value })}
+        onChange={(to) => onChange({ ...value, to })}
       />
       {PRESETS.map(([label, make]) => {
         const r = make();

@@ -5,7 +5,7 @@ import { useMutation } from "convex/react";
 import { Pencil, Plus, Trash2, X } from "lucide-react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
-import { Badge, Button, EmptyState, Modal, PageHeader, SkeletonPageHeader, SkeletonTable, useConfirm, useToast } from "@/components/ui";
+import { Badge, Button, DatePicker, EmptyState, Modal, PageHeader, SkeletonPageHeader, SkeletonTable, useConfirm, useToast } from "@/components/ui";
 import { fieldClass, iconButtonClass, iconButtonDangerClass } from "@/components/ui/classes";
 import { TRACKERS, type Field } from "@/convex/lib/hrTrackers";
 import type { Row } from "@/lib/hrHealth";
@@ -49,7 +49,7 @@ export function DailyLog() {
 
   if (!data) {
     return (
-      <div className="p-4 sm:p-8">
+      <div className="p-4 sm:p-6 lg:p-8">
         <SkeletonPageHeader />
         <SkeletonTable />
       </div>
@@ -57,7 +57,7 @@ export function DailyLog() {
   }
   if (!data.full) {
     return (
-      <div className="p-4 sm:p-8">
+      <div className="p-4 sm:p-6 lg:p-8">
         <EmptyState title={`${meta.label} is for HR`} description="Ask HR or a super admin if you need to see it." />
       </div>
     );
@@ -76,7 +76,7 @@ export function DailyLog() {
   const filtered = founderOnly || range.from !== "" || range.to !== "";
 
   return (
-    <div className="p-4 sm:p-8">
+    <div className="p-4 sm:p-6 lg:p-8">
       <PageHeader
         title={meta.label}
         subtitle="One log a day, written at the end of it: what was done in each workstream, and what the founder needs to see."
@@ -224,7 +224,7 @@ function LogForm({ row, data, onClose }: { row: Row | null; data: HrData; onClos
       title={row ? `Edit ${row.code}` : "Today's log"}
       footer={
         <>
-          <Button type="button" variant="secondary" onClick={onClose}>
+          <Button type="button" variant="ghost" onClick={onClose}>
             Cancel
           </Button>
           <Button type="submit" form="daily-log" loading={saving}>
@@ -237,7 +237,7 @@ function LogForm({ row, data, onClose }: { row: Row | null; data: HrData; onClos
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <label className="block">
             <span className="mb-1 block text-[12px] font-medium text-[var(--text-secondary)]">Date</span>
-            <input type="date" required className={`${fieldClass} w-full`} value={head.date} onChange={(e) => setHead((h) => ({ ...h, date: e.target.value }))} />
+            <DatePicker required className="w-full" value={head.date} onChange={(date) => setHead((h) => ({ ...h, date }))} />
           </label>
           <label className="block">
             <span className="mb-1 block text-[12px] font-medium text-[var(--text-secondary)]">HR team member</span>

@@ -22,10 +22,12 @@ export function TodayMeetings() {
   const calendar = useQuery(api.echo.calendarStatus, {});
   const load = useAction(api.echo.meetingsBetween);
   const day = todayIST();
-  const interviews = useQuery(api.hrOps.calendarInterviews, { from: day, to: day });
   const [result, setResult] = useState<{ connected: boolean; reconnect?: boolean; events: Meeting[] } | "failed" | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const connectedAs = calendar?.email ?? null;
+  // Only to leave their own interviews out of the meetings, which are fetched only once a calendar is connected.
+  // It reads every interview row, and every interview saved anywhere re-runs it.
+  const interviews = useQuery(api.hrOps.calendarInterviews, connectedAs ? { from: day, to: day } : "skip");
 
   useEffect(() => {
     if (!connectedAs) return;
