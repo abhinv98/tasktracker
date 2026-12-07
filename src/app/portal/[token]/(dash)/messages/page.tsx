@@ -193,7 +193,7 @@ export default function PortalMessagesPage() {
             <PortalButton
               onClick={() => void handleSend()}
               disabled={sending || !content.trim()}
-              className="shrink-0 w-11 sm:w-control !px-0"
+              className="shrink-0 w-[44px] sm:w-control !px-0"
               title="Send (Enter)"
               aria-label="Send message"
             >

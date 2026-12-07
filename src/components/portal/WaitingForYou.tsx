@@ -40,7 +40,7 @@ export function FilePreviews({ files, link }: { files?: PendingFile[]; link?: st
           href={link}
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex items-center gap-1.5 min-h-11 sm:min-h-0 text-[13px] font-medium text-[var(--p-text)] underline decoration-[var(--p-border-strong)] hover:decoration-[var(--p-text)] break-all"
+          className="inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-0 text-[13px] font-medium text-[var(--p-text)] underline decoration-[var(--p-border-strong)] hover:decoration-[var(--p-text)] break-all"
         >
           <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[var(--p-text-3)]" />
           {link}
@@ -73,7 +73,7 @@ export function FilePreviews({ files, link }: { files?: PendingFile[]; link?: st
             href={f.url}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 min-h-11 sm:min-h-0 px-3 py-2 mr-2 rounded-md bg-[var(--p-surface-2)] border border-[var(--p-border)] text-[12px] font-medium text-[var(--p-text-2)] hover:border-[var(--p-border-strong)] max-w-full"
+            className="inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-0 px-3 py-2 mr-2 rounded-md bg-[var(--p-surface-2)] border border-[var(--p-border)] text-[12px] font-medium text-[var(--p-text-2)] hover:border-[var(--p-border-strong)] max-w-full"
           >
             <FileDown className="h-3.5 w-3.5 shrink-0 text-[var(--p-text-3)]" />
             <span className="truncate">{f.name}</span>
@@ -207,7 +207,7 @@ export function WaitingForYou({
   return (
     <section aria-labelledby="waiting-title">
       <PortalCard>
-        <div className="flex items-center h-11 px-4 border-b border-[var(--p-border-subtle)]">
+        <div className="flex items-center h-[44px] px-4 border-b border-[var(--p-border-subtle)]">
           <h2 id="waiting-title" className="flex items-center gap-2 text-[14px] font-semibold text-[var(--p-text)]">
             {title}
             {count > 0 && <span className="font-normal tabular-nums text-[var(--p-text-3)]">{count}</span>}
@@ -226,7 +226,7 @@ export function WaitingForYou({
             <button
               onClick={() => setDone((all) => all.filter((x) => x.key !== d.key))}
               aria-label={`Hide the note about ${d.title}`}
-              className="shrink-0 w-11 h-11 sm:w-8 sm:h-8 flex items-center justify-center rounded-md text-[var(--p-text-3)] hover:bg-[var(--p-hover)]"
+              className="shrink-0 w-[44px] h-[44px] sm:w-8 sm:h-8 flex items-center justify-center rounded-md text-[var(--p-text-3)] hover:bg-[var(--p-hover)]"
             >
               <X className="h-4 w-4" />
             </button>
@@ -309,7 +309,7 @@ export function WaitingForYou({
                 )}
                 <Link
                   href={`/portal/${token}/messages`}
-                  className="mt-3 inline-flex items-center justify-center h-11 sm:h-control px-3 rounded-control border border-[var(--p-border)] bg-[var(--p-surface)] text-[13px] font-medium text-[var(--p-text)] hover:border-[var(--p-border-strong)] hover:bg-[var(--p-hover)] w-full sm:w-auto"
+                  className="mt-3 inline-flex items-center justify-center h-[44px] sm:h-control px-3 rounded-control border border-[var(--p-border)] bg-[var(--p-surface)] text-[13px] font-medium text-[var(--p-text)] hover:border-[var(--p-border-strong)] hover:bg-[var(--p-hover)] w-full sm:w-auto"
                 >
                   Reply in messages
                 </Link>
@@ -402,7 +402,7 @@ function ReviewPanel({
             ref={closeRef}
             onClick={onClose}
             aria-label="Close"
-            className="shrink-0 w-11 h-11 sm:w-8 sm:h-8 flex items-center justify-center rounded-md hover:bg-[var(--p-hover)] text-[var(--p-text-2)]"
+            className="shrink-0 w-[44px] h-[44px] sm:w-8 sm:h-8 flex items-center justify-center rounded-md hover:bg-[var(--p-hover)] text-[var(--p-text-2)]"
           >
             <X className="h-5 w-5" />
           </button>
@@ -463,7 +463,7 @@ function ReviewPanel({
           <button
             onClick={() => act("denied")}
             disabled={busy !== null}
-            className="w-full h-11 sm:h-control rounded-control text-[13px] font-medium text-[var(--p-danger)] hover:bg-[var(--p-danger-soft)] disabled:opacity-50"
+            className="w-full h-[44px] sm:h-control rounded-control text-[13px] font-medium text-[var(--p-danger)] hover:bg-[var(--p-danger-soft)] disabled:opacity-50"
           >
             Deny this work
           </button>

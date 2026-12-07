@@ -85,7 +85,7 @@ export default function PortalJsrPage() {
         action={
           <Link
             href={`/portal/${token}/new-task`}
-            className="inline-flex items-center justify-center gap-1.5 h-11 sm:h-control px-3 rounded-control text-[13px] font-medium text-white bg-[var(--p-ink)] hover:bg-[#2a2a2a]"
+            className="inline-flex items-center justify-center gap-1.5 h-[44px] sm:h-control px-3 rounded-control text-[13px] font-medium text-white bg-[var(--p-ink)] hover:bg-[#2a2a2a]"
           >
             <Plus className="h-3.5 w-3.5" /> New request
           </Link>
@@ -159,7 +159,7 @@ export default function PortalJsrPage() {
             {dashboard.rows.length === 0 && (
               <Link
                 href={`/portal/${token}/new-task`}
-                className="inline-flex items-center justify-center gap-1.5 h-11 sm:h-control px-3 rounded-control text-[13px] font-medium text-white bg-[var(--p-ink)] hover:bg-[#2a2a2a]"
+                className="inline-flex items-center justify-center gap-1.5 h-[44px] sm:h-control px-3 rounded-control text-[13px] font-medium text-white bg-[var(--p-ink)] hover:bg-[#2a2a2a]"
               >
                 <Plus className="h-3.5 w-3.5" /> Request your first task
               </Link>
@@ -186,7 +186,7 @@ export default function PortalJsrPage() {
 }
 
 function chipClass(active: boolean) {
-  return `px-3 h-11 sm:h-7 rounded-md text-[12px] font-medium border ${
+  return `px-3 h-[44px] sm:h-7 rounded-md text-[12px] font-medium border ${
     active
       ? "text-white border-transparent bg-[var(--p-ink)]"
       : "text-[var(--p-text-2)] border-[var(--p-border)] bg-[var(--p-surface)] hover:border-[var(--p-border-strong)] hover:text-[var(--p-text)]"

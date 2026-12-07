@@ -122,7 +122,7 @@ export default function PortalLayout({ children }: { children: React.ReactNode }
 
   return (
     <div
-      className="portal-root min-h-screen overflow-x-hidden md:h-screen md:overflow-hidden md:!bg-[var(--p-frame)]"
+      className="portal-root min-h-screen overflow-x-clip md:h-screen md:overflow-hidden md:!bg-[var(--p-frame)]"
       style={{ "--p-brand": bc } as React.CSSProperties}
     >
       <PortalSidebar
@@ -142,7 +142,7 @@ export default function PortalLayout({ children }: { children: React.ReactNode }
               onClick={() => setSidebarOpen(true)}
               aria-label="Open menu"
               aria-expanded={sidebarOpen}
-              className="w-11 h-11 shrink-0 flex items-center justify-center rounded-[var(--p-radius-sm)] hover:bg-[var(--p-surface-2)] text-[var(--p-text-2)]"
+              className="w-[44px] h-[44px] shrink-0 flex items-center justify-center rounded-[var(--p-radius-sm)] hover:bg-[var(--p-surface-2)] text-[var(--p-text-2)]"
             >
               <Menu className="h-5 w-5" />
             </button>
@@ -158,7 +158,7 @@ export default function PortalLayout({ children }: { children: React.ReactNode }
               <Link
                 href={`/portal/${portalToken}/pending-client`}
                 aria-label={`Waiting for you: ${waiting}`}
-                className="shrink-0 inline-flex items-center gap-1.5 h-11 px-3 rounded-[var(--p-radius-sm)] text-[12.5px] font-semibold"
+                className="shrink-0 inline-flex items-center gap-1.5 h-[44px] px-3 rounded-[var(--p-radius-sm)] text-[12.5px] font-semibold"
                 style={
                   waiting > 0
                     ? { backgroundColor: "var(--p-ink)", color: "white" }

@@ -198,7 +198,7 @@ export default function PortalDeckPage() {
                   className="p-input flex-1 disabled:opacity-50"
                 />
                 <label
-                  className={`inline-flex items-center justify-center gap-1.5 h-11 sm:h-control px-3 rounded-control border border-[var(--p-border)] bg-[var(--p-surface)] text-[13px] font-medium text-[var(--p-text)] hover:border-[var(--p-border-strong)] hover:bg-[var(--p-hover)] cursor-pointer ${
+                  className={`inline-flex items-center justify-center gap-1.5 h-[44px] sm:h-control px-3 rounded-control border border-[var(--p-border)] bg-[var(--p-surface)] text-[13px] font-medium text-[var(--p-text)] hover:border-[var(--p-border-strong)] hover:bg-[var(--p-hover)] cursor-pointer ${
                     addLink.trim() ? "opacity-50 pointer-events-none" : ""
                   }`}
                 >

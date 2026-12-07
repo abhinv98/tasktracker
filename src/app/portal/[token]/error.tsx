@@ -25,7 +25,7 @@ export default function PortalError({ reset }: { error: Error; reset: () => void
           <PortalButton onClick={() => reset()}>Try again</PortalButton>
           <Link
             href={`/portal/${token}/jsr`}
-            className="inline-flex items-center justify-center h-11 sm:h-9 px-3.5 rounded-[var(--p-radius-sm)] border border-[var(--p-border-strong)] bg-[var(--p-surface)] text-[12.5px] font-semibold text-[var(--p-text)] hover:bg-[var(--p-surface-2)]"
+            className="inline-flex items-center justify-center h-[44px] sm:h-9 px-3.5 rounded-[var(--p-radius-sm)] border border-[var(--p-border-strong)] bg-[var(--p-surface)] text-[12.5px] font-semibold text-[var(--p-text)] hover:bg-[var(--p-surface-2)]"
           >
             Go to portal home
           </Link>

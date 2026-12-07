@@ -33,9 +33,9 @@ export function PortalButton({
   size?: "md" | "sm";
   loading?: boolean;
 }) {
-  // 44px tall on phones (tap target); the dashboard's 32px control from the sm breakpoint up.
+  // 44px tall on phones (tap target; h-[44px] would be 39.6px with this app's spacing unit); the dashboard's 32px control from the sm breakpoint up.
   const height =
-    (size ?? (variant === "ghost" ? "sm" : "md")) === "sm" ? "h-11 sm:h-7 px-2.5" : "h-11 sm:h-control px-3";
+    (size ?? (variant === "ghost" ? "sm" : "md")) === "sm" ? "h-[44px] sm:h-7 px-2.5" : "h-[44px] sm:h-control px-3";
   return (
     <button
       disabled={disabled || loading}

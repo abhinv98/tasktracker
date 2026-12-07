@@ -161,13 +161,13 @@ export default function PortalLoginPage() {
                   type={showPassword ? "text" : "password"}
                   placeholder="Your password"
                   required
-                  className="p-input pr-12"
+                  className="p-input pr-[48px]"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
                   aria-label={showPassword ? "Hide password" : "Show password"}
-                  className="absolute right-0.5 top-1/2 -translate-y-1/2 w-11 h-11 sm:w-9 sm:h-9 flex items-center justify-center text-[var(--p-text-3)] hover:text-[var(--p-text)] rounded-[var(--p-radius-sm)]"
+                  className="absolute right-0.5 top-1/2 -translate-y-1/2 w-[44px] h-[44px] sm:w-9 sm:h-9 flex items-center justify-center text-[var(--p-text-3)] hover:text-[var(--p-text)] rounded-[var(--p-radius-sm)]"
                 >
                   {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>

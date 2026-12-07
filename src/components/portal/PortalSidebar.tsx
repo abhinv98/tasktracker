@@ -121,7 +121,7 @@ export function PortalSidebar({
         <button
           onClick={onClose}
           aria-label="Close menu"
-          className="md:hidden w-11 h-11 flex items-center justify-center rounded-md text-[var(--p-text-3)] hover:text-[var(--p-text)]"
+          className="md:hidden w-[44px] h-[44px] flex items-center justify-center rounded-md text-[var(--p-text-3)] hover:text-[var(--p-text)]"
         >
           <X className="h-5 w-5" />
         </button>
@@ -142,7 +142,7 @@ export function PortalSidebar({
               href={`/portal/${token}/${tab.key}`}
               onClick={onClose}
               aria-current={active ? "page" : undefined}
-              className={`group flex items-center gap-2.5 rounded-md h-11 md:h-8 px-2.5 text-[14px] md:text-[13px] min-w-0 ${
+              className={`group flex items-center gap-2.5 rounded-md h-[44px] md:h-8 px-2.5 text-[14px] md:text-[13px] min-w-0 ${
                 active
                   ? "bg-white text-[var(--p-text)] font-medium shadow-[0_0_0_1px_var(--p-border)]"
                   : "text-[var(--p-text-2)] hover:bg-black/[0.04] hover:text-[var(--p-text)]"
@@ -183,7 +183,7 @@ export function PortalSidebar({
           onClick={() => void signOut()}
           title="Sign out"
           aria-label="Sign out"
-          className="w-11 h-11 md:w-control md:h-control flex items-center justify-center rounded-control hover:bg-[var(--p-hover)] text-[var(--p-text-3)] hover:text-[var(--p-text)]"
+          className="w-[44px] h-[44px] md:w-control md:h-control flex items-center justify-center rounded-control hover:bg-[var(--p-hover)] text-[var(--p-text-3)] hover:text-[var(--p-text)]"
         >
           <LogOut className="h-4 w-4" />
         </button>

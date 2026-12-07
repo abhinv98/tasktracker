@@ -99,7 +99,7 @@ export default function PortalCalendarPage() {
                 key={key}
                 onClick={() => setView(key)}
                 aria-pressed={view === key}
-                className={`inline-flex items-center gap-1.5 px-3 h-10 sm:h-[26.4px] rounded-[7px] text-[12px] font-medium border ${
+                className={`inline-flex items-center gap-1.5 px-3 h-[44px] sm:h-[26.4px] rounded-[7px] text-[12px] font-medium border ${
                   view === key
                     ? "bg-white text-[var(--p-text)] border-[var(--p-border)]"
                     : "text-[var(--p-text-3)] border-transparent hover:text-[var(--p-text)]"
@@ -118,7 +118,7 @@ export default function PortalCalendarPage() {
           <button
             onClick={() => setSelectedMonth(shiftMonth(month, -1))}
             aria-label="Previous month"
-            className="w-10 h-10 sm:w-6 sm:h-6 flex items-center justify-center rounded-md hover:bg-[var(--p-hover)] text-[var(--p-text-2)]"
+            className="w-[44px] h-[44px] sm:w-6 sm:h-6 flex items-center justify-center rounded-md hover:bg-[var(--p-hover)] text-[var(--p-text-2)]"
           >
             <ChevronLeft className="h-4 w-4" />
           </button>
@@ -128,7 +128,7 @@ export default function PortalCalendarPage() {
           <button
             onClick={() => setSelectedMonth(shiftMonth(month, 1))}
             aria-label="Next month"
-            className="w-10 h-10 sm:w-6 sm:h-6 flex items-center justify-center rounded-md hover:bg-[var(--p-hover)] text-[var(--p-text-2)]"
+            className="w-[44px] h-[44px] sm:w-6 sm:h-6 flex items-center justify-center rounded-md hover:bg-[var(--p-hover)] text-[var(--p-text-2)]"
           >
             <ChevronRight className="h-4 w-4" />
           </button>

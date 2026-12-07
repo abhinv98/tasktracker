@@ -96,7 +96,7 @@ export function MonthChips({
 }) {
   if (months.length === 0) return null;
   const chipClass = (active: boolean) =>
-    `px-3 h-11 sm:h-7 rounded-md text-[12px] font-medium border ${
+    `px-3 h-[44px] sm:h-7 rounded-md text-[12px] font-medium border ${
       active
         ? "text-white border-transparent bg-[var(--p-ink)]"
         : "text-[var(--p-text-2)] border-[var(--p-border)] bg-[var(--p-surface)] hover:border-[var(--p-border-strong)] hover:text-[var(--p-text)]"
@@ -156,7 +156,7 @@ export function PortalCardHeader({
 }) {
   return (
     // The dashboard's Panel title bar: 44px, title with a plain grey count, hairline below.
-    <div className="flex items-center gap-2 h-11 px-4 border-b border-[var(--p-border-subtle)]">
+    <div className="flex items-center gap-2 h-[44px] px-4 border-b border-[var(--p-border-subtle)]">
       {icon && <span className="flex shrink-0 text-[var(--p-text-3)] [&_svg]:h-4 [&_svg]:w-4">{icon}</span>}
       <h2 className="flex items-center gap-2 text-[14px] font-semibold text-[var(--p-text)]">
         {title}

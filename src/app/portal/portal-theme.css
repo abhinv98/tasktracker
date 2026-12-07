@@ -2,6 +2,12 @@
    Anti-slop rules: no gradients, no backdrop-blur, one shadow level,
    radius <= 14px, 150ms ease-out motion, brand color only in sanctioned slots. */
 
+/* Same layer order Tailwind declares, so this file is safe whichever stylesheet loads first. */
+@layer theme, base, components, utilities;
+
+/* In the components layer so utility classes beside these (pr-12, font-medium, a text colour)
+   win over them, as they do everywhere else in the app. */
+@layer components {
 .portal-root {
   /* Same values as the internal dashboard (globals.css), so the portal reads as one product. */
   --p-bg: #f6f6f5; /* page panel (--bg-primary) */
@@ -46,12 +52,6 @@
     border-color 150ms ease-out,
     color 150ms ease-out,
     opacity 150ms ease-out;
-}
-
-/* Keyboard focus ring — brand, the sanctioned accent slot. */
-.portal-root :is(a, button, input, textarea, select, [tabindex]):focus-visible {
-  outline: 2px solid var(--p-brand);
-  outline-offset: 2px;
 }
 
 /* Type scale — the dashboard's sizes, five steps. */
@@ -143,4 +143,13 @@ textarea.p-input {
   background: var(--p-surface-2);
   border-radius: var(--p-radius-sm);
   animation: p-pulse 1.6s ease-in-out infinite;
+}
+}
+
+/* Outside the layer on purpose: the app's unlayered focus rule in globals.css would beat a
+   layered one and turn the portal's focus ring from the client's colour to our orange. */
+/* Keyboard focus ring — brand, the sanctioned accent slot. */
+.portal-root :is(a, button, input, textarea, select, [tabindex]):focus-visible {
+  outline: 2px solid var(--p-brand);
+  outline-offset: 2px;
 }

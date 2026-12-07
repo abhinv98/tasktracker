@@ -176,7 +176,7 @@ export default function PortalNewTaskPage() {
             key={t.key}
             onClick={() => setTab(t.key)}
             aria-pressed={tab === t.key}
-            className={`px-3 h-11 sm:h-7 rounded-md text-[12px] font-medium border transition-colors ${
+            className={`px-3 h-[44px] sm:h-7 rounded-md text-[12px] font-medium border transition-colors ${
               tab === t.key
                 ? "text-white border-transparent bg-[var(--p-ink)]"
                 : "text-[var(--p-text-2)] border-[var(--p-border)] bg-[var(--p-surface)] hover:border-[var(--p-border-strong)] hover:text-[var(--p-text)]"
@@ -202,7 +202,7 @@ export default function PortalNewTaskPage() {
               </PortalButton>
               <Link
                 href={`/portal/${token}/jsr`}
-                className="inline-flex items-center justify-center gap-1.5 h-11 sm:h-control px-3 rounded-control text-[13px] font-medium text-white bg-[var(--p-ink)] hover:bg-[#2a2a2a]"
+                className="inline-flex items-center justify-center gap-1.5 h-[44px] sm:h-control px-3 rounded-control text-[13px] font-medium text-white bg-[var(--p-ink)] hover:bg-[#2a2a2a]"
               >
                 Track it under JSR
               </Link>
@@ -319,7 +319,7 @@ export default function PortalNewTaskPage() {
                       <button
                         onClick={() => setRefs((prev) => prev.filter((_, i) => i !== idx))}
                         aria-label={`Remove ${r.name || r.url}`}
-                        className="w-11 h-11 sm:w-7 sm:h-7 flex items-center justify-center rounded-control hover:bg-[var(--p-hover)] text-[var(--p-text-3)]"
+                        className="w-[44px] h-[44px] sm:w-7 sm:h-7 flex items-center justify-center rounded-control hover:bg-[var(--p-hover)] text-[var(--p-text-3)]"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
