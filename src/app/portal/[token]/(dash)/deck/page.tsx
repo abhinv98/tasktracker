@@ -64,7 +64,7 @@ export default function PortalDeckPage() {
 
   if (!session || items === undefined) {
     return (
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-6 sm:py-8 space-y-4">
+      <div className="p-4 sm:p-6 lg:p-8 space-y-4">
         <div className="p-shimmer h-6 w-48" />
         <PortalSkeleton rows={4} variant="cards" />
       </div>
@@ -156,7 +156,7 @@ export default function PortalDeckPage() {
   }
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-6 sm:py-8 space-y-5">
+    <div className="p-4 sm:p-6 lg:p-8 space-y-5">
       <PortalPageHeader
         title="Client deck"
         count={items.length}
@@ -172,9 +172,9 @@ export default function PortalDeckPage() {
       {/* Client add form */}
       {showAdd && (
         <PortalCard>
-          <div className="p-5 space-y-3">
+          <div className="p-4 space-y-3">
             {addError && (
-              <p className="text-[12.5px] font-medium text-[var(--p-danger)] bg-[var(--p-danger-soft)] rounded-[var(--p-radius-sm)] px-3 py-2">
+              <p className="text-[12px] font-medium text-[var(--p-danger)] bg-[var(--p-danger-soft)] rounded-md px-3 py-2">
                 {addError}
               </p>
             )}
@@ -198,7 +198,7 @@ export default function PortalDeckPage() {
                   className="p-input flex-1 disabled:opacity-50"
                 />
                 <label
-                  className={`inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-[var(--p-radius-sm)] border border-[var(--p-border-strong)] bg-[var(--p-surface)] text-[12.5px] font-semibold text-[var(--p-text)] hover:bg-[var(--p-surface-2)] cursor-pointer ${
+                  className={`inline-flex items-center justify-center gap-1.5 h-11 sm:h-control px-3 rounded-control border border-[var(--p-border)] bg-[var(--p-surface)] text-[13px] font-medium text-[var(--p-text)] hover:border-[var(--p-border-strong)] hover:bg-[var(--p-hover)] cursor-pointer ${
                     addLink.trim() ? "opacity-50 pointer-events-none" : ""
                   }`}
                 >
@@ -218,7 +218,7 @@ export default function PortalDeckPage() {
                   <button
                     onClick={() => setAddFile(null)}
                     aria-label="Remove the file"
-                    className="p-3 sm:p-2 rounded-[var(--p-radius-sm)] hover:bg-[var(--p-surface-2)] text-[var(--p-text-3)] self-center"
+                    className="p-3 sm:p-2 rounded-md hover:bg-[var(--p-hover)] text-[var(--p-text-3)] self-center"
                   >
                     <X className="h-4 w-4" />
                   </button>
@@ -262,19 +262,19 @@ export default function PortalDeckPage() {
             const Icon = CATEGORY_ICON[item.category ?? ""] ?? FileText;
             const pending = item.requiresApproval && item.approvalStatus === "pending_client";
             return (
-              <PortalCard key={item._id}>
+              <PortalCard key={item._id} className="hover:border-[var(--p-border-strong)]">
                 {/* 16:9 preview */}
                 <a
                   href={item.url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="group relative block aspect-[3/1] sm:aspect-video bg-[var(--p-surface-2)] border-b border-[var(--p-border)]"
+                  className="group relative block aspect-[3/1] sm:aspect-video bg-[var(--p-bg)] border-b border-[var(--p-border-subtle)]"
                 >
                   <span className="absolute inset-0 flex items-center justify-center">
                     <Icon className="h-8 w-8 text-[var(--p-text-3)]" />
                   </span>
-                  <span className="absolute inset-0 flex items-center justify-center bg-[var(--p-surface-2)] opacity-0 group-hover:opacity-100 transition-opacity duration-150 ease-out">
-                    <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--p-text)]">
+                  <span className="absolute inset-0 flex items-center justify-center bg-[var(--p-bg)] opacity-0 group-hover:opacity-100 transition-opacity duration-150 ease-out">
+                    <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[var(--p-text)]">
                       Open <ExternalLink className="h-3.5 w-3.5" />
                     </span>
                   </span>
@@ -298,7 +298,7 @@ export default function PortalDeckPage() {
                       <PortalStatusChip label="Changes asked for" dotColor="var(--p-warning)" className="shrink-0" />
                     ) : null}
                   </div>
-                  <p className="text-[11px] text-[var(--p-text-3)] mt-1">
+                  <p className="text-[12px] text-[var(--p-text-3)] mt-1 tabular-nums">
                     {formatDate(item.createdAt)}
                     {item.category ? ` · ${item.category}` : ""}
                     {item.addedByClient ? " · Shared by you" : ""}
@@ -306,7 +306,7 @@ export default function PortalDeckPage() {
                   </p>
                   {item.description && <p className="p-secondary mt-1.5">{item.description}</p>}
                   {item.approvalStatus === "client_changes_requested" && item.approvalNote && (
-                    <p className="p-secondary bg-[var(--p-surface-2)] rounded-[var(--p-radius-sm)] px-3 py-2 mt-2">
+                    <p className="p-secondary bg-[var(--p-bg)] rounded-md px-3 py-2 mt-2">
                       Your note: {item.approvalNote}
                     </p>
                   )}
@@ -374,9 +374,9 @@ export default function PortalDeckPage() {
 
                   {/* Comment thread */}
                   {(item.remarks.length > 0 || commentFor === item._id) && (
-                    <div className="mt-3 rounded-[var(--p-radius-sm)] border border-[var(--p-border)] bg-[var(--p-surface-2)] overflow-hidden">
+                    <div className="mt-3 rounded-md border border-[var(--p-border-subtle)] bg-[var(--p-bg)] overflow-hidden">
                       {item.remarks.length > 0 && (
-                        <div className="px-3 py-2 border-b border-[var(--p-border)]">
+                        <div className="px-3 py-2 border-b border-[var(--p-border-subtle)]">
                           <RemarkThread remarks={item.remarks} brandColor={bc} />
                         </div>
                       )}

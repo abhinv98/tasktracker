@@ -17,6 +17,7 @@ import {
   formatDate,
 } from "@/components/portal/shared";
 import {
+  PortalListRow,
   PortalPageHeader,
   PortalSkeleton,
   PortalStatusChip,
@@ -41,7 +42,7 @@ export default function PortalPendingAgencyPage() {
 
   if (!session || pending === undefined) {
     return (
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-6 sm:py-8 space-y-4">
+      <div className="p-4 sm:p-6 lg:p-8 space-y-4">
         <div className="p-shimmer h-6 w-56" />
         <PortalSkeleton rows={4} />
       </div>
@@ -52,14 +53,14 @@ export default function PortalPendingAgencyPage() {
   const bc = session.brand.color;
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-6 sm:py-8 space-y-5">
+    <div className="p-4 sm:p-6 lg:p-8 space-y-5">
       <PortalPageHeader
         title="With the Ecultify team"
         description="Your accepted requests that the team is currently working on."
       />
 
       {pending.months.length > 1 && (
-        <MonthChips months={pending.months} selected={selectedMonth} onSelect={setSelectedMonth} brandColor={bc} />
+        <MonthChips months={pending.months} selected={selectedMonth} onSelect={setSelectedMonth} />
       )}
 
       {requests.length === 0 ? (
@@ -82,14 +83,12 @@ export default function PortalPendingAgencyPage() {
               const info = TASK_STATUS[r.status] ?? { label: "Accepted", color: "var(--p-info)" };
               const due = r.finalDeadline ? daysUntil(r.finalDeadline) : null;
               return (
-                <div
+                <PortalListRow
                   key={r._id}
-                  className="flex items-center gap-3 px-5 py-3 border-b border-[var(--p-border)] last:border-b-0"
-                >
-                  <StatusIcon status={r.status} brandColor={bc} />
-                  <div className="flex-1 min-w-0">
-                    <p className="p-body font-medium truncate">{r.title}</p>
-                    <p className="text-[11px] mt-0.5 text-[var(--p-text-3)]">
+                  icon={<StatusIcon status={r.status} brandColor={bc} />}
+                  title={r.title}
+                  meta={
+                    <>
                       {r.finalDeadline ? (
                         <>
                           Committed for {formatDate(r.finalDeadline)}
@@ -112,18 +111,20 @@ export default function PortalPendingAgencyPage() {
                         "No committed date yet"
                       )}
                       {r.tag ? ` · ${r.tag}` : ""}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <PortalStatusChip label={info.label} dotColor={info.color} overdue={due?.overdue} />
-                    <Link
-                      href={`/portal/${token}/jsr`}
-                      className="hidden sm:inline-flex items-center h-8 px-3 rounded-[var(--p-radius-sm)] text-[12px] font-semibold text-[var(--p-text-2)] hover:bg-[var(--p-surface-2)] hover:text-[var(--p-text)]"
-                    >
-                      View in JSR
-                    </Link>
-                  </div>
-                </div>
+                    </>
+                  }
+                  right={
+                    <>
+                      <PortalStatusChip label={info.label} dotColor={info.color} overdue={due?.overdue} />
+                      <Link
+                        href={`/portal/${token}/jsr`}
+                        className="hidden sm:inline-flex items-center text-[12px] font-medium text-[var(--p-ink)] hover:underline"
+                      >
+                        View in JSR
+                      </Link>
+                    </>
+                  }
+                />
               );
             })}
           </div>

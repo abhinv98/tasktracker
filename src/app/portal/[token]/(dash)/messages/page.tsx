@@ -4,8 +4,9 @@ import { useMutation, useQuery } from "convex/react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/convex/_generated/api";
 import { MessageCircle, Send } from "lucide-react";
-import { PortalCard } from "@/components/portal/shared";
-import { PortalSkeleton } from "@/components/portal/ui";
+import { EmptyState, PortalCard } from "@/components/portal/shared";
+import { PortalButton, PortalPageHeader, PortalSkeleton } from "@/components/portal/ui";
+import { pageClass } from "@/components/ui/classes";
 import { useToast } from "@/components/ui/Toast";
 
 type Message = {
@@ -78,14 +79,13 @@ export default function PortalMessagesPage() {
 
   if (!session || messages === undefined) {
     return (
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-6 sm:py-8 space-y-4">
+      <div className={`${pageClass} space-y-4`}>
         <div className="p-shimmer h-6 w-40" />
         <PortalSkeleton rows={4} />
       </div>
     );
   }
 
-  const bc = session.brand.color;
   const days = groupMessages(messages as Message[]);
 
   async function handleSend() {
@@ -105,58 +105,57 @@ export default function PortalMessagesPage() {
   }
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-6 sm:py-8 flex flex-col" style={{ height: "calc(100dvh - 48px)" }}>
-      <h1 className="p-title mb-1">Messages</h1>
-      <p className="p-secondary mb-4">
-        A direct line to your Ecultify team. They see your messages right away.
-      </p>
+    // Fills the visible panel: phones lose the 56px top bar; md+ loses the frame's 16px margin and 2px border.
+    <div className={`${pageClass} flex flex-col gap-4 h-[calc(100dvh-56px)] md:h-[calc(100dvh-18px)]`}>
+      <div className="shrink-0">
+        <PortalPageHeader
+          title="Messages"
+          description="A direct line to your Ecultify team. They see your messages right away."
+        />
+      </div>
 
       <PortalCard className="flex-1 flex flex-col min-h-0">
-        <div className="flex-1 overflow-y-auto px-5 py-4">
+        <div className="flex-1 overflow-y-auto px-4 py-3">
           {days.length === 0 && (
-            <div className="h-full flex flex-col items-center justify-center text-center">
-              <div className="w-12 h-12 rounded-[var(--p-radius-md)] flex items-center justify-center mb-3 bg-[var(--p-surface-2)]">
-                <MessageCircle className="h-6 w-6 text-[var(--p-text-3)]" />
-              </div>
-              <p className="p-body text-[var(--p-text-2)]">No messages yet.</p>
-              <p className="p-secondary text-[var(--p-text-3)] mt-0.5">Say hello to the team to get started.</p>
-            </div>
+            <EmptyState
+              icon={<MessageCircle />}
+              title="No messages yet."
+              hint="Say hello to the team to get started."
+            />
           )}
           {days.map((day) => (
             <div key={day.label}>
               {/* Day divider */}
               <div className="flex items-center gap-3 my-4">
-                <div className="flex-1 h-px bg-[var(--p-border)]" />
-                <span className="text-[11px] font-semibold text-[var(--p-text-2)] bg-[var(--p-surface)] border border-[var(--p-border)] rounded-full px-3 py-1">
-                  {day.label}
-                </span>
-                <div className="flex-1 h-px bg-[var(--p-border)]" />
+                <div className="flex-1 h-px bg-[var(--p-border-subtle)]" />
+                <span className="text-[12px] font-medium text-[var(--p-text-3)]">{day.label}</span>
+                <div className="flex-1 h-px bg-[var(--p-border-subtle)]" />
               </div>
-              {/* Message groups */}
+              {/* Message groups: yours in ink on the right, the team's in grey on the left */}
               {day.groups.map((group) => {
                 const isClient = group.first.senderType === "client";
                 const name = group.first.senderName || (isClient ? "You" : "Ecultify Team");
                 return (
                   <div
                     key={group.first._id}
-                    className="flex gap-3 px-1 py-1.5 rounded-[var(--p-radius-sm)] hover:bg-[var(--p-surface-2)]"
+                    className={`flex flex-col mb-3 ${isClient ? "items-end" : "items-start"}`}
                   >
-                    <div
-                      className={`w-8 h-8 rounded-full flex items-center justify-center text-[12px] font-bold shrink-0 mt-0.5 text-white ${
-                        isClient ? "" : "bg-[var(--p-text)]"
-                      }`}
-                      style={isClient ? { backgroundColor: bc } : {}}
-                    >
-                      {name[0].toUpperCase()}
+                    <div className="flex items-baseline gap-2 mb-1">
+                      <span className="text-[12px] font-medium text-[var(--p-text-2)]">{name}</span>
+                      <span className="text-[12px] text-[var(--p-text-3)] tabular-nums">
+                        {timeLabel(group.first.createdAt)}
+                      </span>
                     </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-baseline gap-2">
-                        <span className="text-[13px] font-bold text-[var(--p-text)]">{name}</span>
-                        <span className="text-[11px] text-[var(--p-text-3)]">{timeLabel(group.first.createdAt)}</span>
-                      </div>
-                      <p className="p-body break-words whitespace-pre-wrap">{group.first.content}</p>
-                      {group.rest.map((m) => (
-                        <p key={m._id} className="p-body break-words whitespace-pre-wrap mt-1">
+                    <div className={`flex flex-col gap-1 max-w-[85%] sm:max-w-[70%] ${isClient ? "items-end" : "items-start"}`}>
+                      {[group.first, ...group.rest].map((m) => (
+                        <p
+                          key={m._id}
+                          className={`px-3 py-2 rounded-2xl text-[13px] leading-relaxed break-words whitespace-pre-wrap ${
+                            isClient
+                              ? "bg-[var(--p-ink)] text-white rounded-br-md"
+                              : "bg-[var(--p-hover)] text-[var(--p-text)] rounded-bl-md"
+                          }`}
+                        >
                           {m.content}
                         </p>
                       ))}
@@ -170,18 +169,15 @@ export default function PortalMessagesPage() {
         </div>
 
         {/* Composer */}
-        <div className="border-t border-[var(--p-border)] px-4 py-3">
-          <div
-            className="flex items-end gap-2 rounded-[var(--p-radius-md)] border border-[var(--p-border)] bg-[var(--p-surface-2)] px-3 py-2 focus-within:border-[var(--p-brand)] focus-within:bg-[var(--p-surface)]"
-            style={{ transition: "border-color 150ms ease-out, background-color 150ms ease-out" }}
-          >
+        <div className="border-t border-[var(--p-border-subtle)] px-4 py-3">
+          <div className="flex items-end gap-2">
             <textarea
               ref={textareaRef}
               value={content}
               onChange={(e) => {
                 setContent(e.target.value);
                 e.target.style.height = "auto";
-                e.target.style.height = Math.min(e.target.scrollHeight, 120) + "px";
+                e.target.style.height = Math.min(e.target.scrollHeight + 2, 120) /* + the 1px border top and bottom */ + "px";
               }}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey) {
@@ -192,20 +188,19 @@ export default function PortalMessagesPage() {
               rows={1}
               aria-label={`Message the ${session.brand.name} team`}
               placeholder={`Message the ${session.brand.name} team`}
-              className="flex-1 resize-none text-[16px] sm:text-[13.5px] text-[var(--p-text)] placeholder-[var(--p-text-3)] focus:outline-none bg-transparent leading-relaxed max-h-[120px]"
+              className="p-input flex-1 resize-none max-h-[120px]"
             />
-            <button
+            <PortalButton
               onClick={() => void handleSend()}
               disabled={sending || !content.trim()}
-              className="shrink-0 w-11 h-11 sm:w-8 sm:h-8 rounded-[var(--p-radius-sm)] flex items-center justify-center text-white disabled:opacity-40 hover:opacity-90"
-              style={{ backgroundColor: bc }}
+              className="shrink-0 w-11 sm:w-control !px-0"
               title="Send (Enter)"
               aria-label="Send message"
             >
               <Send className="h-4 w-4" />
-            </button>
+            </PortalButton>
           </div>
-          <p className="text-[11px] text-[var(--p-text-3)] mt-1.5 px-1">
+          <p className="text-[12px] text-[var(--p-text-3)] mt-1.5">
             Enter to send, Shift+Enter for a new line
           </p>
         </div>

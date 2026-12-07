@@ -27,7 +27,7 @@ export default function PortalFeedbackPage() {
 
   if (!session || log === undefined) {
     return (
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-6 sm:py-8 space-y-4">
+      <div className="p-4 sm:p-6 lg:p-8 space-y-4">
         <div className="p-shimmer h-6 w-48" />
         <PortalSkeleton rows={4} />
       </div>
@@ -50,7 +50,7 @@ export default function PortalFeedbackPage() {
   }
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-6 sm:py-8 space-y-5">
+    <div className="p-4 sm:p-6 lg:p-8 space-y-5">
       <PortalPageHeader
         title="Feedback log"
         description="A history of your feedback: comments, change requests and general notes to the team."
@@ -58,9 +58,9 @@ export default function PortalFeedbackPage() {
 
       {/* Compose */}
       <PortalCard>
-        <div className="p-5">
+        <div className="p-4">
           {justSubmitted && (
-            <p role="status" className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--p-success)] bg-[var(--p-surface-2)] rounded-[var(--p-radius-sm)] px-3 py-2 mb-3">
+            <p role="status" className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[var(--p-success)] bg-[var(--p-surface-2)] rounded-md px-3 py-2 mb-3">
               <CheckCircle2 className="h-3.5 w-3.5" /> Feedback sent. The team has been notified.
             </p>
           )}
@@ -104,17 +104,17 @@ export default function PortalFeedbackPage() {
               const meta = KIND_META[entry.kind] ?? KIND_META.feedback;
               const Icon = meta.icon;
               return (
-                <div key={i} className="flex items-start gap-3 px-5 py-4 border-b border-[var(--p-border)] last:border-b-0">
-                  <div className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 bg-[var(--p-surface-2)]">
-                    <Icon className="h-4 w-4 text-[var(--p-text-2)]" />
-                  </div>
+                <div key={i} className="flex items-start gap-3 px-4 py-3 border-b border-[var(--p-border-subtle)] last:border-b-0">
+                  <Icon className="h-4 w-4 shrink-0 mt-0.5 text-[var(--p-text-3)]" />
                   <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="p-overline">{meta.label}</span>
-                      <span className="text-[11px] text-[var(--p-text-3)]">{entry.context}</span>
-                    </div>
-                    <p className="p-body mt-1">{entry.content}</p>
-                    <p className="text-[11px] text-[var(--p-text-3)] mt-1">
+                    <p className="p-body font-medium">
+                      {meta.label}
+                      {entry.context && (
+                        <span className="p-secondary font-normal text-[var(--p-text-3)]"> · {entry.context}</span>
+                      )}
+                    </p>
+                    <p className="p-body mt-0.5 text-[var(--p-text-2)]">{entry.content}</p>
+                    <p className="p-secondary text-[var(--p-text-3)] mt-1">
                       {entry.authorName} · {timeAgo(entry.createdAt)}
                     </p>
                   </div>

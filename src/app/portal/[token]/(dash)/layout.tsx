@@ -122,7 +122,7 @@ export default function PortalLayout({ children }: { children: React.ReactNode }
 
   return (
     <div
-      className="portal-root min-h-screen overflow-x-hidden"
+      className="portal-root min-h-screen overflow-x-hidden md:h-screen md:overflow-hidden md:!bg-[var(--p-frame)]"
       style={{ "--p-brand": bc } as React.CSSProperties}
     >
       <PortalSidebar
@@ -134,7 +134,7 @@ export default function PortalLayout({ children }: { children: React.ReactNode }
         open={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
       />
-      <div className="md:ml-64 flex flex-col min-h-screen">
+      <div className="md:ml-60 flex flex-col min-h-screen md:h-screen">
         {/* Mobile top bar */}
         <header className="md:hidden sticky top-0 z-20 bg-[var(--p-surface)] border-b border-[var(--p-border)]">
           <div className="flex items-center gap-2 px-2 py-1.5">
@@ -161,7 +161,7 @@ export default function PortalLayout({ children }: { children: React.ReactNode }
                 className="shrink-0 inline-flex items-center gap-1.5 h-11 px-3 rounded-[var(--p-radius-sm)] text-[12.5px] font-semibold"
                 style={
                   waiting > 0
-                    ? { backgroundColor: bc, color: "white" }
+                    ? { backgroundColor: "var(--p-ink)", color: "white" }
                     : { backgroundColor: "var(--p-surface-2)", color: "var(--p-text-2)" }
                 }
               >
@@ -171,10 +171,14 @@ export default function PortalLayout({ children }: { children: React.ReactNode }
             )}
           </div>
         </header>
-        <main className="flex-1 min-h-0">{children}</main>
-        <footer className="text-center py-6">
-          <p className="text-[11px] text-[var(--p-text-3)]">Powered by Ecultify</p>
-        </footer>
+        {/* On a wide screen the page is a panel set into the frame, and scrolls inside it, as on the dashboard. */}
+        <main className="flex-1 min-h-0 flex flex-col md:overflow-auto md:my-2 md:mr-2 md:rounded-xl md:border md:border-[var(--p-border)] md:bg-[var(--p-bg)]">
+          <div className="flex-1">{children}</div>
+          {/* Messages fills the panel; a footer under it would make the panel scroll. */}
+          <footer className={`text-center py-6 ${tab === "messages" ? "hidden" : ""}`}>
+            <p className="text-[11px] text-[var(--p-text-3)]">Powered by Ecultify</p>
+          </footer>
+        </main>
       </div>
     </div>
   );

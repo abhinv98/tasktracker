@@ -6,15 +6,17 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
-import { ArrowRight, Calendar, ChevronDown, ChevronUp, Plus } from "lucide-react";
+import { Calendar, ChevronDown, ChevronUp, Plus } from "lucide-react";
+import { StatStrip, StatTile } from "@/components/ui/StatTile";
 import {
   PortalCard,
+  PortalCardHeader,
   REQUEST_STATUS,
   daysUntil,
   formatDate,
   monthLabel,
 } from "@/components/portal/shared";
-import { PortalSkeleton, PortalStatusChip } from "@/components/portal/ui";
+import { PortalPageHeader, PortalSkeleton, PortalStatusChip } from "@/components/portal/ui";
 import { DeliverableCard, RemarkComposer, RemarkThread } from "@/components/portal/DeliverableCard";
 import { WaitingForYou } from "@/components/portal/WaitingForYou";
 
@@ -52,7 +54,7 @@ export default function PortalJsrPage() {
 
   if (!session || dashboard === undefined) {
     return (
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-6 sm:py-8 space-y-4">
+      <div className="p-4 sm:p-6 lg:p-8 space-y-4">
         <div className="p-shimmer h-6 w-64" />
         <div className="p-shimmer h-4 w-80" />
         <PortalSkeleton rows={5} />
@@ -75,58 +77,33 @@ export default function PortalJsrPage() {
   const awaitingInput = session.pendingCounts.clientPending;
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-6 sm:py-8 space-y-5">
+    <div className="p-4 sm:p-6 lg:p-8 space-y-5">
       {/* Greeting header */}
-      <div className="flex items-start justify-between gap-4 flex-wrap">
-        <div>
-          <h1 className="p-title">
-            {greeting()}
-            {userName ? `, ${userName}` : ""}
-          </h1>
-          <p className="p-secondary mt-1">
-            Here&apos;s where {session.brand.name}&apos;s work stands.
-          </p>
-        </div>
-        <Link
-          href={`/portal/${token}/new-task`}
-          className="inline-flex items-center justify-center gap-1.5 h-11 sm:h-9 px-3.5 rounded-[var(--p-radius-sm)] text-[12.5px] font-semibold text-white hover:opacity-90"
-          style={{ backgroundColor: "var(--p-brand)" }}
-        >
-          <Plus className="h-3.5 w-3.5" /> New request
-        </Link>
-      </div>
+      <PortalPageHeader
+        title={`${greeting()}${userName ? `, ${userName}` : ""}`}
+        description={`Here's where ${session.brand.name}'s work stands.`}
+        action={
+          <Link
+            href={`/portal/${token}/new-task`}
+            className="inline-flex items-center justify-center gap-1.5 h-11 sm:h-control px-3 rounded-control text-[13px] font-medium text-white bg-[var(--p-ink)] hover:bg-[#2a2a2a]"
+          >
+            <Plus className="h-3.5 w-3.5" /> New request
+          </Link>
+        }
+      />
 
       {/* What the client came to do comes first, unless the team hid that tab. */}
       {!session.hiddenTabs.includes("pending-client") && (
         <WaitingForYou token={token} hiddenTabs={session.hiddenTabs} />
       )}
 
-      <h2 className="p-section pt-2">All your requests</h2>
-
-      {/* Summary chips */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <SummaryChip label="In progress" value={inProgress} dot="var(--p-brand)" />
-        <SummaryChip label="In review" value={inReview} dot="var(--p-info)" />
-        <SummaryChip label="Completed this month" value={completedThisMonth} dot="var(--p-success)" />
-        <Link
-          href={`/portal/${token}/pending-client`}
-          className="bg-[var(--p-surface)] rounded-[var(--p-radius-md)] border border-[var(--p-border)] p-4 hover:bg-[var(--p-surface-2)]"
-          style={{ boxShadow: "var(--p-shadow)" }}
-        >
-          <div className="flex items-center gap-1.5">
-            <span
-              className="w-1.5 h-1.5 rounded-full shrink-0"
-              style={{ backgroundColor: awaitingInput > 0 ? "var(--p-warning)" : "var(--p-text-3)" }}
-            />
-            <p className="p-secondary text-[var(--p-text-3)] flex items-center gap-1">
-              Awaiting your input <ArrowRight className="h-3 w-3" />
-            </p>
-          </div>
-          <p className="text-[20px] font-semibold tabular-nums mt-1 text-[var(--p-text)]">
-            {awaitingInput}
-          </p>
-        </Link>
-      </div>
+      {/* Summary numbers */}
+      <StatStrip>
+        <StatTile label="In progress" value={inProgress} />
+        <StatTile label="In review" value={inReview} />
+        <StatTile label="Completed this month" value={completedThisMonth} />
+        <StatTile label="Awaiting your input" value={awaitingInput} href={`/portal/${token}/pending-client`} />
+      </StatStrip>
 
       {/* Filters */}
       <div className="flex flex-wrap items-center gap-2">
@@ -134,7 +111,7 @@ export default function PortalJsrPage() {
           value={monthFilter}
           onChange={(e) => setMonthFilter(e.target.value)}
           aria-label="Month"
-          className="p-input !w-auto text-[12px]"
+          className="p-input !w-auto"
         >
           <option value="">All months</option>
           {dashboard.months.map((m: string) => (
@@ -148,12 +125,7 @@ export default function PortalJsrPage() {
             <button
               onClick={() => setTagFilter("")}
               aria-pressed={tagFilter === ""}
-              className={`px-3 h-11 sm:h-8 rounded-[var(--p-radius-sm)] text-[12px] font-medium border ${
-                tagFilter === ""
-                  ? "text-white border-transparent"
-                  : "text-[var(--p-text-2)] border-[var(--p-border)] bg-[var(--p-surface)] hover:border-[var(--p-border-strong)]"
-              }`}
-              style={tagFilter === "" ? { backgroundColor: bc } : {}}
+              className={chipClass(tagFilter === "")}
             >
               All categories
             </button>
@@ -162,28 +134,24 @@ export default function PortalJsrPage() {
                 key={t}
                 onClick={() => setTagFilter(tagFilter === t ? "" : t)}
                 aria-pressed={tagFilter === t}
-              className={`px-3 h-11 sm:h-8 rounded-[var(--p-radius-sm)] text-[12px] font-medium border ${
-                  tagFilter === t
-                    ? "text-white border-transparent"
-                    : "text-[var(--p-text-2)] border-[var(--p-border)] bg-[var(--p-surface)] hover:border-[var(--p-border-strong)]"
-                }`}
-                style={tagFilter === t ? { backgroundColor: bc } : {}}
+                className={chipClass(tagFilter === t)}
               >
                 {t}
               </button>
             ))}
           </div>
         )}
-        <span className="text-[11px] text-[var(--p-text-3)] ml-auto">
+        <span className="text-[12px] tabular-nums text-[var(--p-text-3)] ml-auto">
           {rows.length} task{rows.length !== 1 ? "s" : ""}
         </span>
       </div>
 
       {/* Request list */}
       <PortalCard>
+        <PortalCardHeader title="All your requests" />
         {rows.length === 0 ? (
-          <div className="px-6 py-12 text-center">
-            <p className="p-body text-[var(--p-text-2)]">
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+            <p className="text-[13px] text-[var(--p-text-2)]">
               {dashboard.rows.length === 0
                 ? "No task requests yet."
                 : "Nothing matches the current filters."}
@@ -191,8 +159,7 @@ export default function PortalJsrPage() {
             {dashboard.rows.length === 0 && (
               <Link
                 href={`/portal/${token}/new-task`}
-                className="inline-flex items-center justify-center gap-1.5 mt-3 h-9 px-3.5 rounded-[var(--p-radius-sm)] text-[12.5px] font-semibold text-white hover:opacity-90"
-                style={{ backgroundColor: "var(--p-brand)" }}
+                className="inline-flex items-center justify-center gap-1.5 h-11 sm:h-control px-3 rounded-control text-[13px] font-medium text-white bg-[var(--p-ink)] hover:bg-[#2a2a2a]"
               >
                 <Plus className="h-3.5 w-3.5" /> Request your first task
               </Link>
@@ -218,19 +185,12 @@ export default function PortalJsrPage() {
   );
 }
 
-function SummaryChip({ label, value, dot }: { label: string; value: number; dot: string }) {
-  return (
-    <div
-      className="bg-[var(--p-surface)] rounded-[var(--p-radius-md)] border border-[var(--p-border)] p-4"
-      style={{ boxShadow: "var(--p-shadow)" }}
-    >
-      <div className="flex items-center gap-1.5">
-        <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: dot }} />
-        <p className="p-secondary text-[var(--p-text-3)]">{label}</p>
-      </div>
-      <p className="text-[20px] font-semibold tabular-nums mt-1 text-[var(--p-text)]">{value}</p>
-    </div>
-  );
+function chipClass(active: boolean) {
+  return `px-3 h-11 sm:h-7 rounded-md text-[12px] font-medium border ${
+    active
+      ? "text-white border-transparent bg-[var(--p-ink)]"
+      : "text-[var(--p-text-2)] border-[var(--p-border)] bg-[var(--p-surface)] hover:border-[var(--p-border-strong)] hover:text-[var(--p-text)]"
+  }`;
 }
 
 function RequestRow({
@@ -254,11 +214,11 @@ function RequestRow({
       : null;
 
   return (
-    <div className="border-b border-[var(--p-border)] last:border-b-0">
+    <div className="border-b border-[var(--p-border-subtle)] last:border-b-0">
       <button
         onClick={onToggle}
         aria-expanded={open}
-        className="flex items-center gap-3 w-full text-left px-5 py-3 hover:bg-[var(--p-surface-2)]"
+        className="flex items-center gap-3 w-full text-left px-4 py-3 hover:bg-[var(--p-bg)]"
       >
         <div className="flex-1 min-w-0">
           <p className="p-body font-medium truncate">{row.title}</p>
@@ -276,7 +236,7 @@ function RequestRow({
         <span className="shrink-0 flex items-center gap-2">
           {due && (
             <span
-              className={`hidden sm:inline text-[11px] font-medium ${
+              className={`hidden sm:inline text-[12px] font-medium ${
                 due.overdue
                   ? "text-[var(--p-danger)]"
                   : due.urgent
@@ -297,18 +257,18 @@ function RequestRow({
       </button>
 
       {open && (
-        <div className="px-5 pb-4 bg-[var(--p-surface)]">
+        <div className="px-4 pb-4">
           {row.description && (
             <p className="p-secondary leading-relaxed mb-3 max-w-2xl">{row.description}</p>
           )}
           <div className="flex flex-wrap items-center gap-4 mb-3">
             {row.proposedDeadline && (
-              <p className="text-[11px] text-[var(--p-text-3)] inline-flex items-center gap-1">
+              <p className="text-[12px] text-[var(--p-text-3)] inline-flex items-center gap-1">
                 <Calendar className="h-3 w-3" /> You requested this for {formatDate(row.proposedDeadline)}
               </p>
             )}
             {row.finalDeadline && (
-              <p className="text-[11px] text-[var(--p-text-3)] inline-flex items-center gap-1">
+              <p className="text-[12px] text-[var(--p-text-3)] inline-flex items-center gap-1">
                 <Calendar className="h-3 w-3" /> Delivery date {formatDate(row.finalDeadline)}
               </p>
             )}
@@ -321,9 +281,9 @@ function RequestRow({
             </div>
           )}
           {row.taskId ? (
-            <div className="rounded-[var(--p-radius-md)] border border-[var(--p-border)] bg-[var(--p-surface)] overflow-hidden max-w-2xl">
+            <div className="rounded-lg border border-[var(--p-border)] bg-[var(--p-surface)] overflow-hidden max-w-2xl">
               {row.remarks.length > 0 && (
-                <div className="px-4 py-2 border-b border-[var(--p-border)]">
+                <div className="px-4 py-2 border-b border-[var(--p-border-subtle)]">
                   <RemarkThread remarks={row.remarks} brandColor={brandColor} />
                 </div>
               )}
@@ -338,7 +298,7 @@ function RequestRow({
               </div>
             </div>
           ) : (
-            <p className="text-[11px] text-[var(--p-text-3)]">
+            <p className="text-[12px] text-[var(--p-text-3)]">
               You can comment here once the team accepts this request.
             </p>
           )}

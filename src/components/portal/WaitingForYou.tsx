@@ -54,7 +54,7 @@ export function FilePreviews({ files, link }: { files?: PendingFile[]; link?: st
               src={f.url}
               alt={f.name}
               loading="lazy"
-              className="max-w-full max-h-72 w-auto rounded-[var(--p-radius-sm)] border border-[var(--p-border)] bg-[var(--p-surface-2)] object-contain"
+              className="max-w-full max-h-72 w-auto rounded-md border border-[var(--p-border)] bg-[var(--p-surface-2)] object-contain"
             />
           </a>
         ) : /\.(mp4|webm|mov|m4v)$/i.test(f.name) ? (
@@ -65,7 +65,7 @@ export function FilePreviews({ files, link }: { files?: PendingFile[]; link?: st
             playsInline
             preload="metadata"
             aria-label={f.name}
-            className="w-full max-h-80 rounded-[var(--p-radius-sm)] bg-black"
+            className="w-full max-h-80 rounded-md bg-black"
           />
         ) : (
           <a
@@ -73,7 +73,7 @@ export function FilePreviews({ files, link }: { files?: PendingFile[]; link?: st
             href={f.url}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 min-h-11 sm:min-h-0 px-3 py-2 mr-2 rounded-[var(--p-radius-sm)] bg-[var(--p-surface-2)] border border-[var(--p-border)] text-[12.5px] font-medium text-[var(--p-text-2)] hover:border-[var(--p-border-strong)] max-w-full"
+            className="inline-flex items-center gap-1.5 min-h-11 sm:min-h-0 px-3 py-2 mr-2 rounded-md bg-[var(--p-surface-2)] border border-[var(--p-border)] text-[12px] font-medium text-[var(--p-text-2)] hover:border-[var(--p-border-strong)] max-w-full"
           >
             <FileDown className="h-3.5 w-3.5 shrink-0 text-[var(--p-text-3)]" />
             <span className="truncate">{f.name}</span>
@@ -205,17 +205,18 @@ export function WaitingForYou({
     );
 
   return (
-    <section aria-labelledby="waiting-title" className="space-y-3">
-      <h2 id="waiting-title" className="p-section">
-        {title}
-        <span className="font-normal text-[var(--p-text-3)]"> · {count}</span>
-      </h2>
-
+    <section aria-labelledby="waiting-title">
       <PortalCard>
+        <div className="flex items-center h-11 px-4 border-b border-[var(--p-border-subtle)]">
+          <h2 id="waiting-title" className="flex items-center gap-2 text-[14px] font-semibold text-[var(--p-text)]">
+            {title}
+            {count > 0 && <span className="font-normal tabular-nums text-[var(--p-text-3)]">{count}</span>}
+          </h2>
+        </div>
         {done.map((d) => (
           <div
             key={d.key}
-            className="flex items-center gap-3 px-5 py-3 border-b border-[var(--p-border)] bg-[var(--p-surface-2)]"
+            className="flex items-center gap-3 px-4 py-3 border-b border-[var(--p-border-subtle)] bg-[var(--p-bg)]"
           >
             <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--p-success)]" />
             <p className="flex-1 min-w-0 p-secondary">
@@ -225,7 +226,7 @@ export function WaitingForYou({
             <button
               onClick={() => setDone((all) => all.filter((x) => x.key !== d.key))}
               aria-label={`Hide the note about ${d.title}`}
-              className="shrink-0 w-11 h-11 sm:w-8 sm:h-8 flex items-center justify-center rounded-[var(--p-radius-sm)] text-[var(--p-text-3)] hover:bg-[var(--p-surface)]"
+              className="shrink-0 w-11 h-11 sm:w-8 sm:h-8 flex items-center justify-center rounded-md text-[var(--p-text-3)] hover:bg-[var(--p-hover)]"
             >
               <X className="h-4 w-4" />
             </button>
@@ -244,7 +245,7 @@ export function WaitingForYou({
               const key = `d:${item.deliverableId}`;
               const deliverableId = item.deliverableId as Id<"deliverables">;
               return (
-                <li key={key} className="px-5 py-4 border-b border-[var(--p-border)] last:border-b-0">
+                <li key={key} className="px-4 py-4 border-b border-[var(--p-border-subtle)] last:border-b-0">
                   <p className="p-overline">Work to approve</p>
                   <h3 className="p-body font-semibold mt-0.5">{item.taskTitle}</h3>
                   <p className="p-secondary text-[var(--p-text-3)]">
@@ -276,7 +277,7 @@ export function WaitingForYou({
               const key = `k:${item._id}`;
               const deckItemId = item._id as Id<"clientDeckItems">;
               return (
-                <li key={key} className="px-5 py-4 border-b border-[var(--p-border)] last:border-b-0">
+                <li key={key} className="px-4 py-4 border-b border-[var(--p-border-subtle)] last:border-b-0">
                   <p className="p-overline">Document to approve</p>
                   <h3 className="p-body font-semibold mt-0.5">{item.title}</h3>
                   {item.category && <p className="p-secondary text-[var(--p-text-3)] capitalize">{item.category}</p>}
@@ -297,18 +298,18 @@ export function WaitingForYou({
             })}
 
             {pending.inputRequests.map((req) => (
-              <li key={req._id} className="px-5 py-4 border-b border-[var(--p-border)] last:border-b-0">
+              <li key={req._id} className="px-4 py-4 border-b border-[var(--p-border-subtle)] last:border-b-0">
                 <p className="p-overline">The team needs your answer</p>
                 <h3 className="p-body font-semibold mt-0.5">{req.title}</h3>
                 {req.briefTitle && <p className="p-secondary text-[var(--p-text-3)]">{req.briefTitle}</p>}
                 {req.clientInputMessage && (
-                  <p className="p-body mt-2 p-3 rounded-[var(--p-radius-sm)] bg-[var(--p-surface-2)]">
+                  <p className="p-body mt-2 p-3 rounded-md bg-[var(--p-bg)]">
                     {req.clientInputMessage}
                   </p>
                 )}
                 <Link
                   href={`/portal/${token}/messages`}
-                  className="mt-3 inline-flex items-center justify-center h-11 sm:h-9 px-3.5 rounded-[var(--p-radius-sm)] border border-[var(--p-border-strong)] bg-[var(--p-surface)] text-[12.5px] font-semibold text-[var(--p-text)] hover:bg-[var(--p-surface-2)] w-full sm:w-auto"
+                  className="mt-3 inline-flex items-center justify-center h-11 sm:h-control px-3 rounded-control border border-[var(--p-border)] bg-[var(--p-surface)] text-[13px] font-medium text-[var(--p-text)] hover:border-[var(--p-border-strong)] hover:bg-[var(--p-hover)] w-full sm:w-auto"
                 >
                   Reply in messages
                 </Link>
@@ -393,7 +394,7 @@ function ReviewPanel({
         className="fixed top-0 right-0 h-full w-full sm:w-[520px] bg-[var(--p-surface)] border-l border-[var(--p-border)] z-50 flex flex-col"
         style={{ boxShadow: "var(--p-shadow)" }}
       >
-        <div className="flex items-center justify-between gap-3 pl-5 pr-2 py-2 border-b border-[var(--p-border)]">
+        <div className="flex items-center justify-between gap-3 pl-5 pr-2 py-2 border-b border-[var(--p-border-subtle)]">
           <h2 id="review-title" className="p-section truncate">
             {item.taskTitle}
           </h2>
@@ -401,7 +402,7 @@ function ReviewPanel({
             ref={closeRef}
             onClick={onClose}
             aria-label="Close"
-            className="shrink-0 w-11 h-11 flex items-center justify-center rounded-[var(--p-radius-sm)] hover:bg-[var(--p-surface-2)] text-[var(--p-text-2)]"
+            className="shrink-0 w-11 h-11 sm:w-8 sm:h-8 flex items-center justify-center rounded-md hover:bg-[var(--p-hover)] text-[var(--p-text-2)]"
           >
             <X className="h-5 w-5" />
           </button>
@@ -413,7 +414,7 @@ function ReviewPanel({
             )}
             {item.taskDescription && <p className="p-secondary leading-relaxed">{item.taskDescription}</p>}
           </div>
-          <div className="border-t border-[var(--p-border)] pt-4">
+          <div className="border-t border-[var(--p-border-subtle)] pt-4">
             <h3 className="p-overline mb-3">The work</h3>
             {item.message && <p className="p-body text-[var(--p-text-2)] mb-3">{item.message}</p>}
             <FilePreviews files={item.files} link={item.link} />
@@ -421,7 +422,7 @@ function ReviewPanel({
               <p className="p-secondary text-[var(--p-text-3)] mt-3">Sent {timeAgo(item.sentToClientAt)}</p>
             )}
           </div>
-          <div className="border-t border-[var(--p-border)] pt-4">
+          <div className="border-t border-[var(--p-border-subtle)] pt-4">
             <label htmlFor="review-note" className="p-overline block mb-2">
               Your note
             </label>
@@ -436,14 +437,14 @@ function ReviewPanel({
               className="p-input resize-none"
             />
             {needsNote && !note.trim() && (
-              <p id="review-note-error" role="alert" className="text-[12.5px] font-medium text-[var(--p-danger)] mt-2">
+              <p id="review-note-error" role="alert" className="text-[12px] font-medium text-[var(--p-danger)] mt-2">
                 Add a note before {needsNote === "changes" ? "asking for changes" : "denying"}.
               </p>
             )}
           </div>
         </div>
         <div
-          className="border-t border-[var(--p-border)] px-5 pt-3 space-y-2"
+          className="border-t border-[var(--p-border-subtle)] px-5 pt-3 space-y-2"
           style={{ paddingBottom: "max(12px, env(safe-area-inset-bottom))" }}
         >
           <div className="flex gap-2">
@@ -462,7 +463,7 @@ function ReviewPanel({
           <button
             onClick={() => act("denied")}
             disabled={busy !== null}
-            className="w-full h-11 sm:h-9 rounded-[var(--p-radius-sm)] text-[12.5px] font-semibold text-[var(--p-danger)] hover:bg-[var(--p-danger-soft)] disabled:opacity-50"
+            className="w-full h-11 sm:h-control rounded-control text-[13px] font-medium text-[var(--p-danger)] hover:bg-[var(--p-danger-soft)] disabled:opacity-50"
           >
             Deny this work
           </button>

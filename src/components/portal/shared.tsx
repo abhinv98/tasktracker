@@ -85,21 +85,21 @@ export function MonthChips({
   months,
   selected,
   onSelect,
-  brandColor,
   showAll = true,
 }: {
   months: string[];
   selected: string;
   onSelect: (m: string) => void;
-  brandColor: string;
+  /** Unused since chips went ink like the dashboard's; kept so call sites compile. */
+  brandColor?: string;
   showAll?: boolean;
 }) {
   if (months.length === 0) return null;
   const chipClass = (active: boolean) =>
-    `px-3 h-11 sm:h-8 rounded-[var(--p-radius-sm)] text-[12px] font-medium border ${
+    `px-3 h-11 sm:h-7 rounded-md text-[12px] font-medium border ${
       active
-        ? "text-white border-transparent"
-        : "text-[var(--p-text-2)] border-[var(--p-border)] bg-[var(--p-surface)] hover:border-[var(--p-border-strong)]"
+        ? "text-white border-transparent bg-[var(--p-ink)]"
+        : "text-[var(--p-text-2)] border-[var(--p-border)] bg-[var(--p-surface)] hover:border-[var(--p-border-strong)] hover:text-[var(--p-text)]"
     }`;
   return (
     <div className="flex flex-wrap items-center gap-1.5">
@@ -108,7 +108,6 @@ export function MonthChips({
           onClick={() => onSelect("")}
           aria-pressed={selected === ""}
           className={chipClass(selected === "")}
-          style={selected === "" ? { backgroundColor: brandColor } : {}}
         >
           All months
         </button>
@@ -119,7 +118,6 @@ export function MonthChips({
           onClick={() => onSelect(m)}
           aria-pressed={selected === m}
           className={chipClass(selected === m)}
-          style={selected === m ? { backgroundColor: brandColor } : {}}
         >
           {monthLabel(m)}
         </button>
@@ -138,8 +136,7 @@ export function PortalCard({
 }) {
   return (
     <section
-      className={`bg-[var(--p-surface)] rounded-[var(--p-radius-lg)] border border-[var(--p-border)] overflow-hidden ${className}`}
-      style={{ boxShadow: "var(--p-shadow)" }}
+      className={`bg-[var(--p-surface)] rounded-lg border border-[var(--p-border)] overflow-hidden ${className}`}
     >
       {children}
     </section>
@@ -158,16 +155,13 @@ export function PortalCardHeader({
   brandColor?: string;
 }) {
   return (
-    <div className="flex items-center gap-2.5 px-5 py-3.5 border-b border-[var(--p-border)]">
-      {icon && (
-        <div className="w-7 h-7 rounded-[var(--p-radius-sm)] flex items-center justify-center bg-[var(--p-surface-2)] text-[var(--p-text-2)]">
-          {icon}
-        </div>
-      )}
-      <h2 className="p-section">
+    // The dashboard's Panel title bar: 44px, title with a plain grey count, hairline below.
+    <div className="flex items-center gap-2 h-11 px-4 border-b border-[var(--p-border-subtle)]">
+      {icon && <span className="flex shrink-0 text-[var(--p-text-3)] [&_svg]:h-4 [&_svg]:w-4">{icon}</span>}
+      <h2 className="flex items-center gap-2 text-[14px] font-semibold text-[var(--p-text)]">
         {title}
-        {count !== undefined && (
-          <span className="font-normal text-[var(--p-text-3)]"> · {count}</span>
+        {count !== undefined && count > 0 && (
+          <span className="font-normal tabular-nums text-[var(--p-text-3)]">{count}</span>
         )}
       </h2>
     </div>
@@ -176,12 +170,13 @@ export function PortalCardHeader({
 
 export function EmptyState({ icon, title, hint }: { icon: React.ReactNode; title: string; hint?: string }) {
   return (
-    <div className="px-6 py-12 text-center">
-      <div className="w-12 h-12 rounded-[var(--p-radius-md)] bg-[var(--p-surface-2)] flex items-center justify-center mx-auto mb-3 text-[var(--p-text-3)]">
-        {icon}
+    // Quiet, as the dashboard's empty panels: a line of text, no big icon well.
+    <div className="flex items-start gap-2.5 px-4 py-3.5">
+      <span className="flex shrink-0 mt-0.5 text-[var(--p-text-3)] [&_svg]:h-4 [&_svg]:w-4">{icon}</span>
+      <div className="min-w-0">
+        <p className="text-[13px] text-[var(--p-text-2)]">{title}</p>
+        {hint && <p className="text-[12px] text-[var(--p-text-3)] mt-0.5">{hint}</p>}
       </div>
-      <p className="p-body text-[var(--p-text-2)]">{title}</p>
-      {hint && <p className="p-secondary text-[var(--p-text-3)] mt-0.5">{hint}</p>}
     </div>
   );
 }

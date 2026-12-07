@@ -8,6 +8,7 @@ import {
   TASK_STATUS,
   MonthChips,
   PortalCard,
+  PortalCardHeader,
   EmptyState,
   monthLabel,
 } from "@/components/portal/shared";
@@ -62,7 +63,7 @@ export default function PortalCalendarPage() {
 
   if (!session || calendar === undefined) {
     return (
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-6 sm:py-8 space-y-4">
+      <div className="p-4 sm:p-6 lg:p-8 space-y-4">
         <div className="p-shimmer h-6 w-56" />
         <PortalSkeleton rows={5} />
       </div>
@@ -70,7 +71,6 @@ export default function PortalCalendarPage() {
   }
   if (!calendar) return null;
 
-  const bc = session.brand.color;
   const [year, monthNum] = month.split("-").map(Number);
   const daysInMonth = new Date(year, monthNum, 0).getDate();
   const firstDay = new Date(year, monthNum - 1, 1).getDay();
@@ -83,58 +83,57 @@ export default function PortalCalendarPage() {
   );
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-6 sm:py-8 space-y-4">
+    <div className="p-4 sm:p-6 lg:p-8 space-y-4">
       <PortalPageHeader
         title="Content calendar"
         description="What's planned and published for your channels, month by month."
         action={
-          <div className="flex items-center gap-1 bg-[var(--p-surface)] rounded-[var(--p-radius-sm)] border border-[var(--p-border)] p-0.5">
-            <button
-              onClick={() => setView("grid")}
-              aria-pressed={view === "grid"}
-              className={`inline-flex items-center gap-1 px-2.5 h-10 sm:h-7 rounded-[var(--p-radius-sm)] text-[12px] font-medium ${
-                view === "grid" ? "text-white" : "text-[var(--p-text-2)] hover:bg-[var(--p-surface-2)]"
-              }`}
-              style={view === "grid" ? { backgroundColor: bc } : {}}
-            >
-              <LayoutGrid className="h-3.5 w-3.5" /> Grid
-            </button>
-            <button
-              onClick={() => setView("list")}
-              aria-pressed={view === "list"}
-              className={`inline-flex items-center gap-1 px-2.5 h-10 sm:h-7 rounded-[var(--p-radius-sm)] text-[12px] font-medium ${
-                view === "list" ? "text-white" : "text-[var(--p-text-2)] hover:bg-[var(--p-surface-2)]"
-              }`}
-              style={view === "list" ? { backgroundColor: bc } : {}}
-            >
-              <List className="h-3.5 w-3.5" /> List
-            </button>
+          <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg border border-[var(--p-border)] bg-[var(--p-hover)]">
+            {(
+              [
+                { key: "grid", label: "Grid", Icon: LayoutGrid },
+                { key: "list", label: "List", Icon: List },
+              ] as const
+            ).map(({ key, label, Icon }) => (
+              <button
+                key={key}
+                onClick={() => setView(key)}
+                aria-pressed={view === key}
+                className={`inline-flex items-center gap-1.5 px-3 h-10 sm:h-[26.4px] rounded-[7px] text-[12px] font-medium border ${
+                  view === key
+                    ? "bg-white text-[var(--p-text)] border-[var(--p-border)]"
+                    : "text-[var(--p-text-3)] border-transparent hover:text-[var(--p-text)]"
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" /> {label}
+              </button>
+            ))}
           </div>
         }
       />
 
       {/* Month navigation */}
       <div className="flex flex-wrap items-center gap-2">
-        <div className="flex items-center gap-1 bg-[var(--p-surface)] rounded-[var(--p-radius-sm)] border border-[var(--p-border)] p-1">
+        <div className="flex items-center gap-1 bg-[var(--p-surface)] rounded-lg border border-[var(--p-border)] p-1">
           <button
             onClick={() => setSelectedMonth(shiftMonth(month, -1))}
             aria-label="Previous month"
-            className="w-10 h-10 sm:w-7 sm:h-7 flex items-center justify-center rounded-[var(--p-radius-sm)] hover:bg-[var(--p-surface-2)] text-[var(--p-text-2)]"
+            className="w-10 h-10 sm:w-6 sm:h-6 flex items-center justify-center rounded-md hover:bg-[var(--p-hover)] text-[var(--p-text-2)]"
           >
             <ChevronLeft className="h-4 w-4" />
           </button>
-          <span aria-live="polite" className="px-2 min-w-[140px] text-center text-[13px] font-semibold text-[var(--p-text)]">
+          <span aria-live="polite" className="px-2 min-w-[140px] text-center text-[13px] font-medium text-[var(--p-text)]">
             {monthLabel(month)}
           </span>
           <button
             onClick={() => setSelectedMonth(shiftMonth(month, 1))}
             aria-label="Next month"
-            className="w-10 h-10 sm:w-7 sm:h-7 flex items-center justify-center rounded-[var(--p-radius-sm)] hover:bg-[var(--p-surface-2)] text-[var(--p-text-2)]"
+            className="w-10 h-10 sm:w-6 sm:h-6 flex items-center justify-center rounded-md hover:bg-[var(--p-hover)] text-[var(--p-text-2)]"
           >
             <ChevronRight className="h-4 w-4" />
           </button>
         </div>
-        <span className="text-[11px] text-[var(--p-text-3)] ml-auto">
+        <span className="text-[12px] tabular-nums text-[var(--p-text-3)] ml-auto">
           {monthEntries.length} post{monthEntries.length !== 1 ? "s" : ""} this month
         </span>
       </div>
@@ -144,7 +143,6 @@ export default function PortalCalendarPage() {
           months={monthOptions}
           selected={month}
           onSelect={(m) => m && setSelectedMonth(m)}
-          brandColor={bc}
           showAll={false}
         />
       )}
@@ -153,85 +151,79 @@ export default function PortalCalendarPage() {
         <>
           {/* Month grid */}
           <PortalCard>
-            <div className="p-3 md:p-4">
-              <div className="grid grid-cols-7 gap-px mb-px">
-                {WEEKDAYS.map((d) => (
-                  <div key={d} className="text-center py-2 p-overline bg-[var(--p-surface-2)]">
-                    {d}
-                  </div>
-                ))}
-              </div>
-              <div className="grid grid-cols-7 gap-px bg-[var(--p-border)] rounded-[var(--p-radius-md)] border border-[var(--p-border)] overflow-hidden">
-                {Array.from({ length: firstDay }).map((_, i) => (
-                  <div key={`e-${i}`} className="bg-[var(--p-surface-2)] min-h-[96px] md:min-h-[116px] p-1.5 opacity-50" />
-                ))}
-                {Array.from({ length: daysInMonth }).map((_, i) => {
-                  const day = i + 1;
-                  const dateStr = `${month}-${String(day).padStart(2, "0")}`;
-                  const dayEntries = entriesByDay[day] ?? [];
-                  const isToday = dateStr === todayStr;
-                  const dow = new Date(year, monthNum - 1, day).getDay();
-                  const isWeekend = dow === 0 || dow === 6;
-                  return (
-                    <div
-                      key={day}
-                      className={`min-h-[96px] md:min-h-[116px] p-1.5 flex flex-col gap-1 ${
-                        isWeekend ? "bg-[var(--p-surface-2)]" : "bg-[var(--p-surface)]"
+            <div className="grid grid-cols-7 gap-px bg-[var(--p-border-subtle)]">
+              {WEEKDAYS.map((d) => (
+                <div key={d} className="text-center py-2 p-overline bg-[var(--p-surface)]">
+                  {d}
+                </div>
+              ))}
+              {Array.from({ length: firstDay }).map((_, i) => (
+                <div key={`e-${i}`} className="bg-[var(--p-bg)] min-h-[96px] md:min-h-[116px] p-1.5" />
+              ))}
+              {Array.from({ length: daysInMonth }).map((_, i) => {
+                const day = i + 1;
+                const dateStr = `${month}-${String(day).padStart(2, "0")}`;
+                const dayEntries = entriesByDay[day] ?? [];
+                const isToday = dateStr === todayStr;
+                const dow = new Date(year, monthNum - 1, day).getDay();
+                const isWeekend = dow === 0 || dow === 6;
+                return (
+                  <div
+                    key={day}
+                    className={`min-h-[96px] md:min-h-[116px] p-1.5 flex flex-col gap-1 ${
+                      isWeekend ? "bg-[var(--p-bg)]" : "bg-[var(--p-surface)]"
+                    }`}
+                  >
+                    <span
+                      className={`self-start text-[12px] font-medium tabular-nums px-1.5 py-0.5 rounded-md ${
+                        isToday ? "text-white bg-[var(--p-ink)]" : "text-[var(--p-text-2)]"
                       }`}
-                      style={isToday ? { outline: `2px solid ${bc}`, outlineOffset: "-2px" } : {}}
                     >
-                      <span
-                        className={`self-start text-[11px] font-semibold tabular-nums px-1.5 py-0.5 rounded-[var(--p-radius-sm)] ${
-                          isToday ? "text-white" : "text-[var(--p-text-2)]"
-                        }`}
-                        style={isToday ? { backgroundColor: bc } : {}}
-                      >
-                        {day}
-                      </span>
-                      {dayEntries.slice(0, 3).map((e: any) => {
-                        const dot = TASK_STATUS[e.status]?.color ?? TASK_STATUS.pending.color;
-                        return (
-                          <div
-                            key={e._id}
-                            title={`${e.title}${e.platform ? ` (${e.platform})` : ""}`}
-                            className={`px-1.5 py-1 rounded-[var(--p-radius-sm)] border border-[var(--p-border)] bg-[var(--p-surface)] ${
-                              e.status === "done" ? "opacity-60" : ""
+                      {day}
+                    </span>
+                    {dayEntries.slice(0, 3).map((e: any) => {
+                      const dot = TASK_STATUS[e.status]?.color ?? TASK_STATUS.pending.color;
+                      return (
+                        <div
+                          key={e._id}
+                          title={`${e.title}${e.platform ? ` (${e.platform})` : ""}`}
+                          className={`px-1.5 py-1 rounded-md border border-[var(--p-border)] bg-[var(--p-surface)] hover:border-[var(--p-border-strong)] ${
+                            e.status === "done" ? "opacity-60" : ""
+                          }`}
+                        >
+                          <div className="flex items-center gap-1">
+                            <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: dot }} />
+                            {e.platform && (
+                              <span className="text-[11px] font-medium uppercase truncate text-[var(--p-text-3)]">
+                                {e.platform}
+                              </span>
+                            )}
+                          </div>
+                          <p
+                            className={`text-[12px] text-[var(--p-text)] leading-tight truncate ${
+                              e.status === "done" ? "line-through" : ""
                             }`}
                           >
-                            <div className="flex items-center gap-1">
-                              <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: dot }} />
-                              {e.platform && (
-                                <span className="text-[11px] font-semibold uppercase truncate text-[var(--p-text-3)]">
-                                  {e.platform}
-                                </span>
-                              )}
-                            </div>
-                            <p
-                              className={`text-[11px] text-[var(--p-text)] leading-tight truncate ${
-                                e.status === "done" ? "line-through" : ""
-                              }`}
-                            >
-                              {e.title}
-                            </p>
-                          </div>
-                        );
-                      })}
-                      {dayEntries.length > 3 && (
-                        <span className="text-[11px] font-medium text-[var(--p-text-2)]">
-                          +{dayEntries.length - 3} more
-                        </span>
-                      )}
-                    </div>
-                  );
-                })}
-                {(() => {
-                  const total = firstDay + daysInMonth;
-                  const rest = total % 7 === 0 ? 0 : 7 - (total % 7);
-                  return Array.from({ length: rest }).map((_, i) => (
-                    <div key={`t-${i}`} className="bg-[var(--p-surface-2)] min-h-[96px] md:min-h-[116px] p-1.5 opacity-50" />
-                  ));
-                })()}
-              </div>
+                            {e.title}
+                          </p>
+                        </div>
+                      );
+                    })}
+                    {dayEntries.length > 3 && (
+                      <span className="text-[11px] font-medium tabular-nums text-[var(--p-text-2)]">
+                        +{dayEntries.length - 3} more
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+              {(() => {
+                const total = firstDay + daysInMonth;
+                const rest = total % 7 === 0 ? 0 : 7 - (total % 7);
+                return Array.from({ length: rest }).map((_, i) => (
+                  <div key={`t-${i}`} className="bg-[var(--p-bg)] min-h-[96px] md:min-h-[116px] p-1.5" />
+                ));
+              })()}
             </div>
           </PortalCard>
 
@@ -258,17 +250,18 @@ export default function PortalCalendarPage() {
                   : [{ label: null, entries: sorted }];
               return (
                 <PortalCard>
+                  <PortalCardHeader title={monthLabel(month)} count={monthEntries.length} />
                   {groups.map((group, gi) => (
                     <div key={group.label ?? "all"}>
                       {group.label && (
                         <div
-                          className={`flex items-center gap-1.5 px-5 py-2 bg-[var(--p-surface-2)] ${
-                            gi > 0 ? "border-t border-[var(--p-border)]" : ""
-                          } border-b border-[var(--p-border)]`}
+                          className={`flex items-center gap-1.5 px-4 py-2 bg-[var(--p-bg)] ${
+                            gi > 0 ? "border-t border-[var(--p-border-subtle)]" : ""
+                          } border-b border-[var(--p-border-subtle)]`}
                         >
                           <TagIcon className="h-3 w-3 text-[var(--p-text-3)]" />
                           <span className="text-[12px] font-semibold text-[var(--p-text-2)]">{group.label}</span>
-                          <span className="text-[11px] text-[var(--p-text-3)]">{group.entries.length}</span>
+                          <span className="text-[12px] tabular-nums text-[var(--p-text-3)]">{group.entries.length}</span>
                         </div>
                       )}
                       <div>
@@ -286,6 +279,7 @@ export default function PortalCalendarPage() {
       ) : (
         /* List view — date-grouped rows, easier on mobile */
         <PortalCard>
+          <PortalCardHeader title={monthLabel(month)} count={monthEntries.length} />
           {monthEntries.length === 0 ? (
             <EmptyState
               icon={<CalendarDays className="h-6 w-6" />}
@@ -304,8 +298,8 @@ export default function PortalCalendarPage() {
               return byDate.map((group) => (
                 <div key={group.date}>
                   <div
-                    className="px-5 py-2 bg-[var(--p-surface-2)] border-b border-[var(--p-border)] p-overline"
-                    style={group.date === todayStr ? { color: bc } : {}}
+                    className="px-4 py-2 bg-[var(--p-bg)] border-b border-[var(--p-border-subtle)] p-overline"
+                    style={group.date === todayStr ? { color: "var(--p-text)" } : {}}
                   >
                     {group.date === "Unscheduled"
                       ? "Unscheduled"
@@ -333,19 +327,19 @@ function EntryRow({ entry, month, hideDate = false }: { entry: any; month: strin
   const info = TASK_STATUS[entry.status] ?? { label: entry.status, color: "var(--p-text-3)" };
   return (
     <div
-      className={`flex items-center gap-3 px-5 py-2.5 border-b border-[var(--p-border)] last:border-b-0 ${
+      className={`flex items-center gap-3 px-4 py-2.5 border-b border-[var(--p-border-subtle)] last:border-b-0 hover:bg-[var(--p-bg)] ${
         entry.status === "done" ? "opacity-55" : ""
       }`}
     >
       {!hideDate && (
-        <span className="text-[11px] text-[var(--p-text-2)] tabular-nums w-14 shrink-0">
+        <span className="text-[12px] text-[var(--p-text-2)] tabular-nums w-14 shrink-0">
           {entry.postDate ? entry.postDate.slice(8, 10) + " " + monthLabel(month).slice(0, 3) : "TBD"}
         </span>
       )}
       <div className="flex-1 min-w-0">
         <p className={`p-body truncate ${entry.status === "done" ? "line-through" : ""}`}>{entry.title}</p>
         {entry.postDescription && (
-          <p className="text-[11px] text-[var(--p-text-3)] truncate mt-0.5">
+          <p className="text-[12px] text-[var(--p-text-3)] truncate mt-0.5">
             {entry.postDescription}
           </p>
         )}
@@ -354,7 +348,7 @@ function EntryRow({ entry, month, hideDate = false }: { entry: any; month: strin
         <span className="p-overline shrink-0 hidden sm:inline">{entry.platform}</span>
       )}
       {entry.contentType && (
-        <span className="text-[11px] text-[var(--p-text-3)] shrink-0 hidden sm:inline">{entry.contentType}</span>
+        <span className="text-[12px] text-[var(--p-text-3)] shrink-0 hidden sm:inline">{entry.contentType}</span>
       )}
       <PortalStatusChip label={info.label} dotColor={info.color} className="shrink-0" />
     </div>

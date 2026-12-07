@@ -3,33 +3,40 @@
    radius <= 14px, 150ms ease-out motion, brand color only in sanctioned slots. */
 
 .portal-root {
-  /* neutrals — warm stone ramp (matches internal identity family, cleaner white base) */
-  --p-bg: #fafaf9; /* page */
-  --p-surface: #ffffff; /* cards, sidebar */
-  --p-surface-2: #f5f5f4; /* input bg, hover, empty-state icon well */
-  --p-border: #e7e5e4;
-  --p-border-strong: #d6d3d1;
-  --p-text: #1c1917;
-  --p-text-2: #57534e;
-  --p-text-3: #78716c; /* 4.5:1 on white; the lighter #a8a29e failed contrast */
-  /* brand — set inline per portal: style={{ "--p-brand": brand.color }} */
-  --p-brand: #1c1917;
-  --p-brand-soft: color-mix(in srgb, var(--p-brand) 10%, white);
+  /* Same values as the internal dashboard (globals.css), so the portal reads as one product. */
+  --p-bg: #f6f6f5; /* page panel (--bg-primary) */
+  --p-frame: #ecebe8; /* ground the sidebar sits on (--bg-frame) */
+  --p-surface: #ffffff; /* cards */
+  --p-surface-2: #f3f3f2; /* input bg, empty-state icon well (--bg-input) */
+  --p-hover: #efefed; /* row hover (--bg-hover) */
+  --p-border: #e3e3e0;
+  --p-border-subtle: #ececea;
+  --p-border-strong: #cfcfcb;
+  --p-text: #171717;
+  --p-text-2: #4e4e4b;
+  --p-text-3: #6a6a66;
+  /* Primary actions are ink, as on the dashboard. */
+  --p-ink: #171717;
+  /* brand — set inline per portal: style={{ "--p-brand": brand.color }}. Accent only:
+     active nav icon, focus ring, links, small dots. Never a filled button. */
+  --p-brand: #fb7e00;
+  --p-brand-soft: color-mix(in srgb, var(--p-brand) 12%, white);
   --p-brand-border: color-mix(in srgb, var(--p-brand) 25%, white);
   /* semantic (fixed, not brand-derived) */
-  --p-success: #15803d;
+  --p-success: #0c7a44;
   --p-warning: #b45309;
-  --p-danger: #b91c1c;
+  --p-danger: #c0392b;
   --p-info: #6d28d9;
-  --p-danger-soft: color-mix(in srgb, var(--p-danger) 8%, white);
-  /* shape + elevation — ONE shadow, THREE radii */
+  --p-danger-soft: rgba(192, 57, 43, 0.12);
+  /* shape: dashboard scale; cards are flat (border, no shadow) */
   --p-radius-sm: 6px;
   --p-radius-md: 10px;
-  --p-radius-lg: 14px;
-  --p-shadow: 0 1px 2px rgba(28, 25, 23, 0.05);
+  --p-radius-lg: 10px;
+  --p-shadow: none;
 
   background-color: var(--p-bg);
   color: var(--p-text);
+  font-family: var(--font-body);
 }
 
 /* Motion: 150ms ease-out on interactive elements, color/opacity only. */
@@ -47,49 +54,47 @@
   outline-offset: 2px;
 }
 
-/* Type scale — exactly five steps. */
+/* Type scale — the dashboard's sizes, five steps. */
 .p-title {
-  font-size: 20px;
-  font-weight: 650;
-  letter-spacing: -0.01em;
-  line-height: 1.3;
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
   color: var(--p-text);
 }
 .p-section {
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 600;
   line-height: 1.4;
   color: var(--p-text);
 }
 .p-body {
-  font-size: 13.5px;
-  font-weight: 450;
-  line-height: 1.55;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.5;
   color: var(--p-text);
 }
 .p-secondary {
-  font-size: 12.5px;
-  font-weight: 450;
+  font-size: 12px;
+  font-weight: 400;
   line-height: 1.5;
   color: var(--p-text-2);
 }
 .p-overline {
-  font-size: 11px;
-  font-weight: 550;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
+  font-size: 12px;
+  font-weight: 500;
   color: var(--p-text-3);
 }
 
-/* Form fields — 36px inputs, surface-2 bg, brand focus ring. */
+/* Form fields — 32px inputs like the dashboard's, input bg, brand focus ring. */
 .p-input {
   width: 100%;
-  height: 36px;
-  padding: 0 12px;
+  height: 2rem;
+  padding: 0 10px;
   border-radius: var(--p-radius-md);
   border: 1px solid var(--p-border);
   background: var(--p-surface-2);
-  font-size: 13.5px;
+  font-size: 13px;
   color: var(--p-text);
   outline: none;
   transition:
@@ -104,13 +109,13 @@
 .p-input:focus-visible {
   outline: none;
   background: var(--p-surface);
-  border-color: var(--p-brand);
-  box-shadow: 0 0 0 3px var(--p-brand-soft);
+  border-color: var(--p-border-strong);
+  box-shadow: 0 0 0 2px var(--p-brand);
 }
 textarea.p-input {
   height: auto;
-  min-height: 36px;
-  padding: 8px 12px;
+  min-height: 2rem;
+  padding: 6px 10px;
 }
 /* Phones: 16px stops iOS zooming into a field on focus; 44px is a tap target. */
 @media (max-width: 639px) {

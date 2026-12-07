@@ -10,11 +10,12 @@ import { Loader2 } from "lucide-react";
 type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
 
 const BUTTON_VARIANT_CLASS: Record<ButtonVariant, string> = {
-  primary: "text-white border border-transparent hover:opacity-90",
+  // Ink, as on the dashboard: the primary action is the darkest thing on the page.
+  primary: "bg-[var(--p-ink)] text-white border border-transparent hover:bg-[#2a2a2a]",
   secondary:
-    "bg-[var(--p-surface)] text-[var(--p-text)] border border-[var(--p-border-strong)] hover:bg-[var(--p-surface-2)]",
+    "bg-[var(--p-surface)] text-[var(--p-text)] border border-[var(--p-border)] hover:border-[var(--p-border-strong)] hover:bg-[var(--p-hover)]",
   ghost:
-    "bg-transparent text-[var(--p-text-2)] border border-transparent hover:bg-[var(--p-surface-2)] hover:text-[var(--p-text)]",
+    "bg-transparent text-[var(--p-text-2)] border border-transparent hover:bg-[var(--p-hover)] hover:text-[var(--p-text)]",
   danger: "bg-[var(--p-danger)] text-white border border-transparent hover:opacity-90",
 };
 
@@ -32,14 +33,14 @@ export function PortalButton({
   size?: "md" | "sm";
   loading?: boolean;
 }) {
-  // 44px tall on phones (tap target), compact from the sm breakpoint up.
+  // 44px tall on phones (tap target); the dashboard's 32px control from the sm breakpoint up.
   const height =
-    (size ?? (variant === "ghost" ? "sm" : "md")) === "sm" ? "h-11 sm:h-8 px-3" : "h-11 sm:h-9 px-3.5";
+    (size ?? (variant === "ghost" ? "sm" : "md")) === "sm" ? "h-11 sm:h-7 px-2.5" : "h-11 sm:h-control px-3";
   return (
     <button
       disabled={disabled || loading}
-      className={`relative inline-flex items-center justify-center gap-1.5 ${height} rounded-[var(--p-radius-sm)] text-[12.5px] font-semibold whitespace-nowrap disabled:opacity-50 disabled:pointer-events-none ${BUTTON_VARIANT_CLASS[variant]} ${className}`}
-      style={variant === "primary" ? { backgroundColor: "var(--p-brand)", ...style } : style}
+      className={`relative inline-flex items-center justify-center gap-1.5 ${height} rounded-control text-[13px] font-medium whitespace-nowrap disabled:opacity-50 disabled:pointer-events-none ${BUTTON_VARIANT_CLASS[variant]} ${className}`}
+      style={style}
       {...props}
     >
       <span className={`inline-flex items-center gap-1.5 ${loading ? "invisible" : ""}`}>
@@ -104,7 +105,7 @@ export function PortalPageHeader({
   action?: React.ReactNode;
 }) {
   return (
-    <div className="flex items-start justify-between gap-4 flex-wrap">
+    <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
       <div className="min-w-0">
         <h1 className="p-title">
           {title}
@@ -112,7 +113,7 @@ export function PortalPageHeader({
             <span className="font-normal text-[var(--p-text-3)]"> · {count}</span>
           )}
         </h1>
-        {description && <p className="p-secondary mt-1">{description}</p>}
+        {description && <p className="mt-1 text-[13px] text-[var(--p-text-2)]">{description}</p>}
       </div>
       {action && <div className="shrink-0">{action}</div>}
     </div>
@@ -151,18 +152,18 @@ export function PortalListRow({
       {icon && <span className="shrink-0 flex items-center">{icon}</span>}
       <span className="flex-1 min-w-0">
         <span className="block p-body font-medium truncate">{title}</span>
-        {meta && <span className="block p-secondary text-[var(--p-text-3)] truncate mt-0.5">{meta}</span>}
+        {meta && <span className="block p-secondary text-[var(--p-text-3)] mt-0.5">{meta}</span>}
       </span>
       {right && <span className="shrink-0 flex items-center gap-2">{right}</span>}
     </>
   );
 
-  const rowClass = `flex items-center gap-3 w-full text-left px-5 py-3 ${
-    interactive ? "hover:bg-[var(--p-surface-2)] cursor-pointer" : ""
+  const rowClass = `flex items-center gap-3 w-full text-left px-4 py-3 ${
+    interactive ? "hover:bg-[var(--p-bg)] cursor-pointer" : ""
   }`;
 
   return (
-    <div className={`${divider ? "border-b border-[var(--p-border)] last:border-b-0" : ""} ${className}`}>
+    <div className={`${divider ? "border-b border-[var(--p-border-subtle)] last:border-b-0" : ""} ${className}`}>
       {href ? (
         <Link href={href} className={rowClass}>
           {inner}
@@ -213,7 +214,7 @@ export function PortalSkeleton({
       {Array.from({ length: rows }).map((_, i) => (
         <div
           key={i}
-          className="flex items-center gap-3 px-5 py-3.5 border-b border-[var(--p-border)] last:border-b-0"
+          className="flex items-center gap-3 px-4 py-3.5 border-b border-[var(--p-border-subtle)] last:border-b-0"
         >
           <div className="p-shimmer w-8 h-8 rounded-full" />
           <div className="flex-1 space-y-1.5">
