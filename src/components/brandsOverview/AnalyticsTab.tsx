@@ -46,7 +46,7 @@ function statusSegments(
   return keys.map((k) => ({ label: label(k), value: counts[k] ?? 0, color: color(k) }));
 }
 
-const TASK_ORDER = ["pending", "in-progress", "review", "on-hold", "done"];
+const TASK_ORDER = ["pending", "in-progress", "review", "client-approved", "on-hold", "done"];
 const BRIEF_ORDER = [
   "draft", "active", "in-progress", "review", "sent_to_client",
   "on_hold", "rejected", "completed", "archived",

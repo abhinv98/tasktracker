@@ -2499,7 +2499,7 @@ export const rejectDeliverable = mutation({
       const updates: Record<string, any> = {
         changesCount: (task.changesCount ?? 0) + 1,
       };
-      if (task.status === "review" || task.status === "done") {
+      if (task.status === "review" || task.status === "client-approved" || task.status === "done") {
         updates.status = "in-progress";
         if (task.status === "done") updates.completedAt = undefined;
       }

@@ -1553,9 +1553,9 @@ function DroppableDayCell({
     <div
       ref={setNodeRef}
       className={`min-h-[120px] p-2 flex flex-col transition-colors group relative ${
-        // A break is a quiet tint with a label; red stays for overdue.
+        // A break day is tinted light red, with a label.
         isBreakDay
-          ? "bg-[var(--bg-hover)]"
+          ? "bg-[#fdecec]"
           : isWeekend
             ? "bg-[var(--bg-primary)]"
             : "bg-white"
@@ -1569,7 +1569,7 @@ function DroppableDayCell({
               isToday
                 ? "bg-[var(--text-primary)] text-white w-6 h-6 rounded-full flex items-center justify-center"
                 : isBreakDay
-                  ? "text-[var(--text-muted)]"
+                  ? "text-[var(--danger)]"
                   : "text-[var(--text-secondary)]"
             }`}
             aria-current={isToday ? "date" : undefined}
@@ -1577,7 +1577,7 @@ function DroppableDayCell({
             {day}
           </span>
           {isBreakDay && (
-            <span className="text-[11px] font-medium text-[var(--text-muted)]">Break</span>
+            <span className="text-[11px] font-medium text-[var(--danger)]">Break</span>
           )}
         </span>
         {isEditable && (

@@ -213,7 +213,9 @@ export default defineSchema({
       v.literal("in-progress"),
       v.literal("review"),
       v.literal("done"),
-      v.literal("on-hold")
+      v.literal("on-hold"),
+      // The client has signed it off; not live yet, so not Done. Out of the assignee's hands, like review.
+      v.literal("client-approved")
     ),
     sortOrder: v.number(),
     duration: v.optional(v.string()),

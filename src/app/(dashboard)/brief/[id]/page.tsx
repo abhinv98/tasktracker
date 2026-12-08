@@ -1248,7 +1248,7 @@ export default function BriefPage() {
                     <tbody>
                       {[...filteredTasks]
                         .sort((a, b) => {
-                          const order: Record<string, number> = { pending: 0, "in-progress": 1, review: 2, "on-hold": 3, done: 4 };
+                          const order: Record<string, number> = { pending: 0, "in-progress": 1, review: 2, "client-approved": 3, "on-hold": 4, done: 5 };
                           const d = (order[a.status] ?? 9) - (order[b.status] ?? 9);
                           if (d !== 0) return d;
                           return (a.deadline ?? Infinity) - (b.deadline ?? Infinity);
@@ -1258,7 +1258,7 @@ export default function BriefPage() {
                             .flatMap((g) => g.members)
                             .find((m) => m.user._id === t.assigneeId)?.user;
                           const sm = taskStatusMeta(t.status);
-                          const overdue = t.deadline && t.deadline < Date.now() && t.status !== "done" && t.status !== "review";
+                          const overdue = t.deadline && t.deadline < Date.now() && t.status !== "done" && t.status !== "review" && t.status !== "client-approved";
                           return (
                             <tr
                               key={t._id}

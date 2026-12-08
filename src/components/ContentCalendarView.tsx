@@ -55,6 +55,7 @@ const STATUS_OPTIONS: { value: string; label: string }[] = [
   "in-progress",
   "on-hold",
   "review",
+  "client-approved",
   "done",
 ].map((value) => ({ value, label: TASK_STATUS_META[value].label }));
 
@@ -74,7 +75,7 @@ const ICON_BTN_SM =
 function statusOptionsFor(user: { role?: string } | null | undefined, current: string) {
   if (user?.role === "admin") return STATUS_OPTIONS;
   return STATUS_OPTIONS.filter(
-    (s) => (s.value !== "review" && s.value !== "done") || s.value === current
+    (s) => !["review", "client-approved", "done"].includes(s.value) || s.value === current
   );
 }
 
@@ -1563,6 +1564,7 @@ export function ContentCalendarEntrySidebar({
       pending: { label: "Pending", variant: "neutral" },
       "in-progress": { label: "In Progress", variant: "neutral" },
       review: { label: "Review", variant: "neutral" },
+      "client-approved": { label: "Client approved", variant: "employee" },
       done: { label: "Approved", variant: "employee" },
       "on-hold": { label: "On Hold", variant: "neutral" },
     };

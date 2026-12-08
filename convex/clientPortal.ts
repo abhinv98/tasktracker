@@ -704,7 +704,9 @@ export const getPortalDashboard = query({
                     ? "in_progress"
                     : taskStatus === "review"
                       ? "in_review"
-                      : "accepted";
+                      : taskStatus === "client-approved"
+                        ? "approved"
+                        : "accepted";
           return {
             _id: r._id,
             taskId: r.linkedTaskId ?? null,
@@ -730,7 +732,7 @@ export const getPortalDashboard = query({
       total: rows.length,
       pendingReview: rows.filter((r) => r.displayStatus === "pending_review").length,
       inProgress: rows.filter(
-        (r) => r.displayStatus === "in_progress" || r.displayStatus === "accepted" || r.displayStatus === "in_review"
+        (r) => r.displayStatus === "in_progress" || r.displayStatus === "accepted" || r.displayStatus === "in_review" || r.displayStatus === "approved"
       ).length,
       completed: rows.filter((r) => r.displayStatus === "completed").length,
     };

@@ -32,7 +32,7 @@ export async function syncSingleTaskBriefStatus(
   let next: Doc<"briefs">["status"];
   if (done === tasks.length) next = "completed";
   else if (tasks.some((t) => t.status === "review")) next = "review";
-  else if (done > 0 || tasks.some((t) => t.status === "in-progress")) next = "in-progress";
+  else if (done > 0 || tasks.some((t) => t.status === "in-progress" || t.status === "client-approved")) next = "in-progress";
   else next = "active";
 
   if (brief.status !== next) {
@@ -120,7 +120,8 @@ export async function syncBriefStatusFromTasks(
 
   const total = tasks.length;
   const done = tasks.filter((t) => t.status === "done").length;
-  const inProgress = tasks.filter((t) => t.status === "in-progress").length;
+  // Client approved is still on its way to Done: the brief is in progress.
+  const inProgress = tasks.filter((t) => t.status === "in-progress" || t.status === "client-approved").length;
   const review = tasks.filter((t) => t.status === "review").length;
 
   // Respect a manually-set "on_hold" brief status until everything is

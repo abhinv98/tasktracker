@@ -370,7 +370,7 @@ export function MasterBriefBoard({
                           {task.deadline && (
                             <span
                               className={`text-[11px] font-medium tabular-nums shrink-0 ${
-                                task.status !== "done" && task.status !== "review" && task.deadline < Date.now()
+                                task.status !== "done" && task.status !== "review" && task.status !== "client-approved" && task.deadline < Date.now()
                                   ? "text-[var(--danger)]"
                                   : "text-[var(--text-muted)]"
                               }`}

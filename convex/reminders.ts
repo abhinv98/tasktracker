@@ -22,7 +22,7 @@ export const checkDeadlines = internalMutation({
       // Overdue applies to pending / in-progress / on-hold only, and not to
       // tasks inside completed or archived briefs (see STATUSES.txt). A brief
       // on hold is paused: no "due soon" or "overdue" nudges until it resumes.
-      if (!task.deadline || task.status === "done" || task.status === "review") continue;
+      if (!task.deadline || task.status === "done" || task.status === "review" || task.status === "client-approved") continue;
       const brief = briefById.get(task.briefId);
       if (!brief || ["completed", "archived", "on_hold"].includes(brief.status)) continue;
 

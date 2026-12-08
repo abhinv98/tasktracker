@@ -58,7 +58,8 @@ export const getDashboardAnalytics = query({
         !closedBriefIds.has(t.briefId) &&
         t.deadline < Date.now() &&
         t.status !== "done" &&
-        t.status !== "review"
+        t.status !== "review" &&
+        t.status !== "client-approved"
     );
 
     // Avg completion time (for done tasks with completedAt)

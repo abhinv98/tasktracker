@@ -724,7 +724,8 @@ export const updateTaskStatus = mutation({
       v.literal("in-progress"),
       v.literal("review"),
       v.literal("done"),
-      v.literal("on-hold")
+      v.literal("on-hold"),
+      v.literal("client-approved")
     ),
   },
   handler: async (ctx, { taskId, newStatus }) => {
@@ -755,6 +756,10 @@ export const updateTaskStatus = mutation({
     // reviewer had been told about.
     if (newStatus === "review" && user?.role !== "admin" && task.status !== "review") {
       throw new Error("Send it for review with a deliverable, so your team lead and brand manager are notified.");
+    }
+    // The client's sign-off is recorded by whoever manages the work, as Done is.
+    if (newStatus === "client-approved" && user?.role !== "admin" && task.status !== "client-approved") {
+      throw new Error("Only a manager can mark it as client approved.");
     }
 
     // A brief on hold freezes its tasks for employees. Admins can still move
@@ -1184,7 +1189,8 @@ export const bulkUpdateStatus = mutation({
       v.literal("in-progress"),
       v.literal("review"),
       v.literal("done"),
-      v.literal("on-hold")
+      v.literal("on-hold"),
+      v.literal("client-approved")
     ),
   },
   handler: async (ctx, { taskIds, newStatus }) => {
@@ -1201,7 +1207,7 @@ export const bulkUpdateStatus = mutation({
       if (!canUpdate) continue;
       if (brief?.briefType === "recruitment" && task.assigneeId !== userId && (!user || !(await canViewTask(ctx, user, task)))) continue;
 
-      if (newStatus === "done" && user?.role !== "admin") {
+      if ((newStatus === "done" || newStatus === "client-approved") && user?.role !== "admin") {
         continue;
       }
       // Same on-hold freeze as updateTaskStatus.
@@ -1528,6 +1534,7 @@ export const getOverdueHaltStatus = query({
         t.deadline < now &&
         t.status !== "done" &&
         t.status !== "review" &&
+        t.status !== "client-approved" &&
         // Paused work can't be acted on (updateTaskStatus rejects on-hold briefs).
         t.status !== "on-hold" &&
         t.overdueAcknowledged !== true
@@ -1676,7 +1683,7 @@ export const extendTaskDeadline = mutation({
  *  answered; its brief not completed, archived or on hold. */
 export function overdueForManager(t: Doc<"tasks">, brief: Doc<"briefs"> | null | undefined, now: number) {
   if (!t.deadline || t.deadline >= now || t.overdueAcknowledged === true) return false;
-  if (t.status === "done" || t.status === "review" || t.status === "on-hold") return false;
+  if (t.status === "done" || t.status === "review" || t.status === "client-approved" || t.status === "on-hold") return false;
   return brief?.status !== "completed" && brief?.status !== "archived" && brief?.status !== "on_hold";
 }
 

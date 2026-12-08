@@ -10,6 +10,7 @@ export const TASK_STATUS: Record<
   pending: { label: "Pending", color: "var(--p-text-3)", icon: "pending" },
   "in-progress": { label: "In progress", color: "var(--p-warning)", icon: "progress" },
   review: { label: "In review", color: "var(--p-info)", icon: "review" },
+  "client-approved": { label: "Approved", color: "var(--p-success)", icon: "done" },
   done: { label: "Completed", color: "var(--p-success)", icon: "done" },
   "on-hold": { label: "On hold", color: "var(--p-text-3)", icon: "hold" },
 };
@@ -20,6 +21,7 @@ export const REQUEST_STATUS: Record<string, { label: string; dot: string }> = {
   accepted: { label: "Accepted", dot: "var(--p-info)" },
   in_progress: { label: "In progress", dot: "var(--p-brand)" },
   in_review: { label: "In review", dot: "var(--p-info)" },
+  approved: { label: "Approved", dot: "var(--p-success)" },
   completed: { label: "Completed", dot: "var(--p-success)" },
   declined: { label: "Declined", dot: "var(--p-danger)" },
   on_hold: { label: "Under review", dot: "var(--p-text-3)" },

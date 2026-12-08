@@ -586,7 +586,7 @@ export const getManagerWorklogDay = query({
     // responsibility): pending / in-progress / review, non-archived brief.
     const allUsers = await ctx.db.query("users").collect();
     const userMap = new Map(allUsers.map((u) => [u._id, u]));
-    const OPEN = new Set(["pending", "in-progress", "review"]);
+    const OPEN = new Set(["pending", "in-progress", "review", "client-approved"]);
     const supervising = allTasks
       .filter(
         (t) =>

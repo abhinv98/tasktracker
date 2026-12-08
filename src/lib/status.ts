@@ -10,6 +10,7 @@ export const TASK_STATUS_META: Record<string, { label: string; dot: string; bg: 
   pending:       { label: "Pending",     dot: "#6b7280", bg: "#f3f4f6" },
   "in-progress": { label: "In Progress", dot: "#f59e0b", bg: "#fef3c7" },
   review:        { label: "Review",      dot: "#8b5cf6", bg: "#ede9fe" },
+  "client-approved": { label: "Client Approved", dot: "#0ea5e9", bg: "#e0f2fe" },
   done:          { label: "Done",        dot: "#10b981", bg: "#d1fae5" },
   "on-hold":     { label: "On Hold",     dot: "#78716c", bg: "#f5f5f4" },
 };
@@ -23,5 +24,5 @@ export function taskStatusMeta(status: string): { label: string; dot: string; bg
  *  (pending / in progress / on hold). Review and Done never count — see
  *  STATUSES.txt. */
 export function isTaskOverdue(t: { deadline?: number | null; status: string }, now = Date.now()) {
-  return !!t.deadline && t.deadline < now && t.status !== "done" && t.status !== "review";
+  return !!t.deadline && t.deadline < now && t.status !== "done" && t.status !== "review" && t.status !== "client-approved";
 }

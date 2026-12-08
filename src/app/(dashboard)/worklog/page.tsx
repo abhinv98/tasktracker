@@ -325,7 +325,7 @@ function WorkLogPageInner() {
                       .map((task: any) => {
                       const statusInfo = taskStatusMeta(task.status);
                       const deadlineDate = task.deadline ? new Date(task.deadline) : null;
-                      const isTaskOverdue = deadlineDate && deadlineDate.getTime() < Date.now() && task.status !== "done" && task.status !== "review";
+                      const isTaskOverdue = deadlineDate && deadlineDate.getTime() < Date.now() && task.status !== "done" && task.status !== "review" && task.status !== "client-approved";
                       return (
                         <div
                           key={task._id}
@@ -569,7 +569,7 @@ function WorkLogPageInner() {
                                 if (!ts) return "-";
                                 return new Date(ts).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
                               };
-                              const isOverdue = task.deadline && task.deadline < Date.now() && task.status !== "done" && task.status !== "review";
+                              const isOverdue = task.deadline && task.deadline < Date.now() && task.status !== "done" && task.status !== "review" && task.status !== "client-approved";
                               return (
                                 <tr
                                   key={task._id}

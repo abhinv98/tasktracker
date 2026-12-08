@@ -262,7 +262,7 @@ export const getTeamMemberTasks = query({
     // Tasks this member delegated to others that they must supervise:
     // pending / in-progress / review, in a live brief (not on hold, completed
     // or archived), the same set the Team Load badge counts.
-    const OPEN = new Set(["pending", "in-progress", "review"]);
+    const OPEN = new Set(["pending", "in-progress", "review", "client-approved"]);
     const delegated = await ctx.db
       .query("tasks")
       .withIndex("by_assigned_by", (q) => q.eq("assignedBy", targetUserId))

@@ -33,6 +33,7 @@ const TASK_STATUS: Record<string, { label: string; color: string; icon: "pending
   pending: { label: "Pending", color: "#a3a3a3", icon: "pending" },
   "in-progress": { label: "In Progress", color: "#f59e0b", icon: "progress" },
   review: { label: "In Review", color: "#8b5cf6", icon: "review" },
+  "client-approved": { label: "Client Approved", color: "#0ea5e9", icon: "done" },
   done: { label: "Completed", color: "#10b981", icon: "done" },
 };
 

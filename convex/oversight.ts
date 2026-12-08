@@ -208,6 +208,7 @@ export const getOversightBoard = query({
           t.deadline < now &&
           t.status !== "done" &&
           t.status !== "review" &&
+          t.status !== "client-approved" &&
           brief?.status !== "completed" &&
           brief?.status !== "archived",
         briefId: t.briefId,

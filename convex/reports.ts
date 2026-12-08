@@ -104,7 +104,8 @@ export const getEmployeeReport = query({
       !closedBriefIds.has(t.briefId) &&
       t.deadline < Date.now() &&
       t.status !== "done" &&
-      t.status !== "review";
+      t.status !== "review" &&
+      t.status !== "client-approved";
 
     // The rows: tasks assigned, due or done in the range, and tasks the person logged time on in it (as the
     // Work Log does), so the Time column adds up to the Time Spent tile. Only from briefs the viewer may open.
