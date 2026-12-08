@@ -17,6 +17,8 @@ export const RECRUIT_SECTIONS: Section[] = [
     ],
     also: /^\/recruitment\/\d+$/,
   },
+  // The interviews someone takes and the assignments they review: for anyone named on one.
+  { label: "Interviews & assignments", href: "/recruitment/mine" },
   {
     // Hiring rounds and the candidates in them, on one screen.
     label: "Candidates",
@@ -60,8 +62,9 @@ const under = (path: string, href: string) => path === href || path.startsWith(`
 export const inSection = (s: Section, path: string) =>
   under(path, s.href) || !!s.tabs?.some((t) => under(path, t.href)) || !!s.also?.test(path);
 
-/** All that someone given a few positions has in Recruitment: the list of them, and each one's applicants. */
-export const forEveryone = (path: string) => /^\/recruitment\/(applicants|\d+)$/.test(path);
+/** All that someone given a few positions has in Recruitment: the list of them, each one's applicants, and
+ *  what they are named on (also open to staff with no positions, who reach it from their own sidebar). */
+export const forEveryone = (path: string) => /^\/recruitment\/(applicants|mine|\d+)$/.test(path);
 
 /** The tabs to show on this page: its section's, when it is one of them. */
 export function tabsFor(path: string, full: boolean): Tab[] {

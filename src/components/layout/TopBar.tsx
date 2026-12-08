@@ -45,6 +45,7 @@ const PATH_TO_TITLE: Record<string, string> = {
   "/recruitment/setup": "Recruitment Setup",
   "/recruitment/templates": "Templates",
   "/recruitment/activity": "Email Activity",
+  "/recruitment/mine": "Interviews & Assignments",
   "/my-requests": "My Requests",
   "/petty-cash": "Petty Cash",
   "/content-calendar": "Content Calendar",

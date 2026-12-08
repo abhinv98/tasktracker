@@ -20,6 +20,7 @@ import {
   cleanFields,
   hrOrFounder,
   isTracker,
+  reviewerOf,
   type Field,
   type Fields,
   type TrackerKey,
@@ -229,6 +230,12 @@ export const save = mutation({
     if (tracker === "rounds" && !full) fields.approvalStatus = existing?.fields.approvalStatus ?? "Pending";
     // What came back says it came back.
     if (tracker === "assignments" && fields.submission && !fields.receivedDate) fields.receivedDate = today();
+    // And is to be reviewed within two days of coming in, unless this save says when.
+    if (tracker === "assignments" && fields.submission && !existing?.fields.submission && !("reviewDue" in args.fields) && !fields.reviewedDate) {
+      fields.reviewDue = today(Date.now() + 2 * 86_400_000);
+    }
+    // A decision saved from here (HR deciding, or filling it in for the reviewer) is the review, so it stops being asked for.
+    if (tracker === "assignments" && !fields.reviewedDate && fields.decision && fields.decision !== "Pending") fields.reviewedDate = today();
     // The same for an interview: a verdict or written feedback saved from here (HR filling it in for the
     // interviewer) is the feedback, so it stops being asked for.
     if (tracker === "interviews" && !fields.feedbackReceived && (fields.feedback || ["Proceed", "Hold", "Reject"].includes(String(fields.recommendation)))) {
@@ -510,11 +517,15 @@ async function offNote(ctx: MutationCtx, fields: Fields, by: Id<"users">, what: 
   });
 }
 
-/** An assignment's reviewer hears in the app when it is given to them, and when the candidate's work comes in, unless they did it themselves. */
+/**
+ * An assignment's reviewer (reviewerOf: the reviewer, else the next step owner) hears in the app when it is
+ * given to them, and when the candidate's work comes in, unless they did it themselves. The note opens their
+ * Interviews & assignments page on it, where they give their decision.
+ */
 async function tellReviewer(ctx: MutationCtx, id: Id<"hrRecords">, before: Fields, after: Fields, by: Id<"users">) {
-  const reviewer = ctx.db.normalizeId("users", text(after, "reviewer"));
+  const reviewer = ctx.db.normalizeId("users", reviewerOf(after));
   const arrived = !!text(after, "submission") && !text(before, "submission");
-  if (!reviewer || reviewer === by || !(arrived || text(after, "reviewer") !== text(before, "reviewer"))) return;
+  if (!reviewer || reviewer === by || !(arrived || reviewerOf(after) !== reviewerOf(before))) return;
   const candidateId = ctx.db.normalizeId("hrRecords", text(after, "candidateId"));
   const candidate = candidateId ? await ctx.db.get(candidateId) : null;
   const name = (candidate && text(candidate.fields, "name")) || "a candidate";
@@ -527,8 +538,7 @@ async function tellReviewer(ctx: MutationCtx, id: Id<"hrRecords">, before: Field
     message: text(after, "submission")
       ? `${task} is in.${day("reviewDue") ? ` Review it by ${day("reviewDue")}.` : ""} Their work: ${text(after, "submission")}`
       : `${task} is with them${day("submissionDue") ? `, due back by ${day("submissionDue")}` : ""}. You will hear here when it comes in.`,
-    // Assignments open only for HR and super admins; anyone else has no page that shows one.
-    link: (await ctx.db.get(reviewer).then((u) => u?.isHR === true || u?.isSuperAdmin === true)) ? `/recruitment/t/assignments?open=${id}` : undefined,
+    link: `/recruitment/mine?open=${id}`,
     triggeredBy: by,
     read: false,
     createdAt: Date.now(),
@@ -850,7 +860,7 @@ export async function addInterview(ctx: MutationCtx, given: Fields, by: Id<"user
 }
 
 /** What the interviewer needs about one interview. Null when it is not theirs to see. */
-async function interviewCard(ctx: QueryCtx, row: { _id: Id<"hrRecords">; code: string; fields: Fields }) {
+export async function interviewCard(ctx: QueryCtx, row: { _id: Id<"hrRecords">; code: string; fields: Fields }) {
   const candidateId = ctx.db.normalizeId("hrRecords", text(row.fields, "candidateId"));
   const candidate = candidateId ? await ctx.db.get(candidateId) : null;
   const roundId = candidate ? ctx.db.normalizeId("hrRecords", text(candidate.fields, "reqId")) : null;
@@ -929,14 +939,14 @@ const whenOf = (r: { fields: Fields }) => `${text(r.fields, "date")} ${text(r.fi
 /** The line the candidate's row shows. Short enough to stay a valid value of its field, whatever the round is called. */
 const outcomeLine = (said: string, round: string, by: string) => [said, round.slice(0, 60), by.slice(0, 60)].filter(Boolean).join(" · ");
 /** What an interview row ended in, as the candidate's row puts it: a verdict, a no show, or nothing yet. */
-function saidOn(fields: Fields) {
+export function saidOn(fields: Fields) {
   if (text(fields, "status") === "No Show") return NO_SHOW;
   const rec = text(fields, "recommendation");
   return (fields.feedbackReceived || fields.feedback) && rec in VERDICT ? VERDICT[rec as keyof typeof VERDICT] : "";
 }
 
 /** Feedback is for HR to act on: the candidate's row says the latest, and HR is told (once, not for a correction). */
-async function feedbackGiven(ctx: MutationCtx, me: Doc<"users">, candidateId: unknown, round: string, said: string, tell = true, by = byName(me)) {
+export async function feedbackGiven(ctx: MutationCtx, me: Doc<"users">, candidateId: unknown, round: string, said: string, tell = true, by = byName(me)) {
   const id = ctx.db.normalizeId("hrRecords", String(candidateId ?? ""));
   const candidate = id ? await ctx.db.get(id) : null;
   if (!candidate || candidate.tracker !== "pipeline") return;

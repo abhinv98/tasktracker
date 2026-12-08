@@ -16,6 +16,7 @@ import { Badge, Button, Card, EmptyState, Panel, PanelEmpty, SectionHeader, Segm
 import { TodayList } from "@/components/dashboard/TodayList";
 import { TodayMeetings } from "@/components/dashboard/TodayMeetings";
 import { MyInterviews } from "@/components/dashboard/MyInterviews";
+import { MyReviews } from "@/components/dashboard/MyReviews";
 import { EchoNudge } from "@/components/dashboard/EchoNudge";
 import { TaskNavigator } from "@/components/TaskNavigator";
 import { X, ArrowRight, ChevronDown, ChevronRight, ClipboardCheck, AlertTriangle, Phone, Clock, Play, CalendarClock, UserX, CalendarOff, Trash2, Calendar, LayoutGrid, List as ListIcon, Inbox, Plus, RotateCcw, type LucideIcon } from "lucide-react";
@@ -1315,6 +1316,7 @@ function AdminDashboard() {
 
       <aside className="min-w-0 flex flex-col gap-4">
       <MyInterviews />
+      <MyReviews />
       <TodayMeetings />
       {/* My Tasks lives on its own page (/my-tasks); this is the way in */}
       {showMyTasks && (
@@ -1630,6 +1632,7 @@ function EmployeeDashboard() {
 
       <div className="mb-4 flex flex-col gap-4 empty:hidden">
         <MyInterviews />
+        <MyReviews />
         <TodayMeetings />
       </div>
       <TodayList tasks={tasks as any} onOpen={setSelectedTaskId} />

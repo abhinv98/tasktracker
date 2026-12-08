@@ -113,6 +113,7 @@ import type * as pettyCash from "../pettyCash.js";
 import type * as quotations from "../quotations.js";
 import type * as recruitBank from "../recruitBank.js";
 import type * as recruitOverview from "../recruitOverview.js";
+import type * as recruitReview from "../recruitReview.js";
 import type * as recruitSetup from "../recruitSetup.js";
 import type * as recruitTasks from "../recruitTasks.js";
 import type * as recruitment from "../recruitment.js";
@@ -242,6 +243,7 @@ declare const fullApi: ApiFromModules<{
   quotations: typeof quotations;
   recruitBank: typeof recruitBank;
   recruitOverview: typeof recruitOverview;
+  recruitReview: typeof recruitReview;
   recruitSetup: typeof recruitSetup;
   recruitTasks: typeof recruitTasks;
   recruitment: typeof recruitment;

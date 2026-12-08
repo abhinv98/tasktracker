@@ -41,6 +41,7 @@ import {
   Megaphone,
   Wallet,
   Users2,
+  ClipboardCheck,
   type LucideIcon,
 } from "lucide-react";
 import { Doc } from "@/convex/_generated/dataModel";
@@ -104,6 +105,7 @@ const ROUTE_ICONS: Record<string, LucideIcon> = {
   "/recruitment": UserSearch,
   "/recruitment/overview": BarChart3,
   "/recruitment/applicants": Inbox,
+  "/recruitment/mine": ClipboardCheck,
   "/recruitment/t/pipeline": Users2,
   "/recruitment/templates": Megaphone,
   "/recruitment/t/projects": FileBarChart,
@@ -311,6 +313,8 @@ export function Sidebar({ user, open, onClose }: SidebarProps) {
   const pendingDeliverableCount = useQuery(api.approvals.getPendingDeliverableCount) ?? 0;
   const pendingClientRequestCount = useQuery(api.jsr.countPendingClientRequests) ?? 0;
   const pendingHrRequestCount = useQuery(api.hr.countPending) ?? 0;
+  // Interviews they take and assignments they review: anyone named on one gets the way to them.
+  const recruitWork = useQuery(api.recruitReview.myCount);
 
   const inRecruitment = pathname.startsWith("/recruitment");
   // HR and super admins see all of recruitment; anyone they gave positions to
@@ -324,7 +328,11 @@ export function Sidebar({ user, open, onClose }: SidebarProps) {
       : user.isReviewer === true
         ? REVIEWER_NAV
         : user.isHR === true ? HR_NAV : role === "admin" ? ADMIN_NAV : EMPLOYEE_NAV;
-  const nav: NavCategory[] = baseNav
+  const withWork: NavCategory[] =
+    recruitWork?.any && baseNav !== RECRUITMENT_NAV && baseNav !== REVIEWER_NAV
+      ? baseNav.map((cat, i) => (i === 0 ? { ...cat, items: [...cat.items, { href: "/recruitment/mine", label: "Interviews & assignments" }] } : cat))
+      : baseNav;
+  const nav: NavCategory[] = withWork
     .map((cat) => ({
       ...cat,
       items: cat.items.filter(
@@ -444,6 +452,7 @@ export function Sidebar({ user, open, onClose }: SidebarProps) {
                         : item.href === "/deliverables" ? pendingDeliverableCount
                         : item.href === "/hr-requests" ? pendingHrRequestCount
                         : item.href === "/client-requests" ? pendingClientRequestCount
+                        : item.href === "/recruitment/mine" ? (recruitWork?.open ?? 0)
                         : 0;
                       return (
                         <Link

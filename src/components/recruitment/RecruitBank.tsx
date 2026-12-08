@@ -42,11 +42,15 @@ export function JdPicker({ onPick }: { onPick: (text: string) => void }) {
 /** Sends a candidate an assignment from the bank: adds the row and emails it, in one click. */
 export function BankAssignment({
   candidateId,
-  reviewer,
+  reviewer: usual,
+  people,
   onSent,
 }: {
   candidateId: string;
+  /** Who reviews it unless HR picks someone else: the person on the pipeline's assignment step. */
   reviewer?: string;
+  /** Who can be picked as the reviewer. */
+  people: { _id: string; name: string }[];
   /** With the due date, once the row is added. */
   onSent: (due: string) => void;
 }) {
@@ -54,6 +58,7 @@ export function BankAssignment({
   const send = useAction(api.recruitBank.sendAssignment);
   const { toast } = useToast();
   const [picked, setPicked] = useState("");
+  const [reviewer, setReviewer] = useState(usual ?? "");
   const [busy, setBusy] = useState(false);
   if (!items?.length) return null;
 
@@ -77,6 +82,14 @@ export function BankAssignment({
         {items.map((a) => (
           <option key={a._id} value={a._id}>
             {a.code} {a.title} ({a.days} {a.days === 1 ? "day" : "days"})
+          </option>
+        ))}
+      </select>
+      <select value={reviewer} onChange={(e) => setReviewer(e.target.value)} aria-label="Who reviews it" className={`${fieldClass} w-[180px]`}>
+        <option value="">Reviewer: nobody yet</option>
+        {people.map((p) => (
+          <option key={p._id} value={p._id}>
+            Reviewer: {p.name}
           </option>
         ))}
       </select>

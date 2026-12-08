@@ -43,12 +43,14 @@ function redirectFor(user: Doc<"users">, pathname: string): string | null {
   // alone would still leave the URL open.
   if (!canAccessPettyCash(user) && pathname.startsWith("/petty-cash")) return "/dashboard";
   // Recruitment holds candidate PII — salaries, phone numbers, CVs. HR,
-  // super-admins, and anyone they have given positions to.
+  // super-admins, and anyone they have given positions to. Interviews & assignments is anyone's: it shows only
+  // what they are named on (recruitReview.mine).
   if (
     user.isHR !== true &&
     user.isSuperAdmin !== true &&
     !user.recruitJobs?.length &&
-    pathname.startsWith("/recruitment")
+    pathname.startsWith("/recruitment") &&
+    pathname !== "/recruitment/mine"
   ) {
     return "/dashboard";
   }

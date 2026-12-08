@@ -424,6 +424,7 @@ export function CandidateWorkspace({ row, data, onClose }: { row: Row; data: HrD
                     <BankAssignment
                       candidateId={row._id}
                       reviewer={assignmentStep?.owner}
+                      people={data.people}
                       onSent={(due) => {
                         plan("Assignment due back", due, assignmentStep?.owner ?? "");
                         setAdding(null);
@@ -555,7 +556,7 @@ export function CandidateWorkspace({ row, data, onClose }: { row: Row; data: HrD
               data={data}
               onOpen={openRow}
               line={lineOf}
-              detail={(r) => (text(r, "decision") !== "Pending" ? text(r, "decision") : "")}
+              detail={(r) => [text(r, "decision") !== "Pending" && text(r, "decision"), text(r, "feedback")].filter(Boolean).join(": ")}
               top={form && <LinkOut href={form} label={`Submission form for ${round!.code}`} />}
               under={(r) => <AssignmentLinks row={r} />}
             />

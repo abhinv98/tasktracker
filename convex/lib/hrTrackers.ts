@@ -227,6 +227,8 @@ export const TRACKERS = {
         initial: "Pending",
         ...col,
       }),
+      // What the reviewer wrote with their decision (recruitReview.review).
+      f("feedback", "Reviewer feedback", "long"),
       f("nextStep", "Next step", "text"),
       f("nextStepOwner", "Next step owner", "user"),
       f("nextDue", "Next due", "date"),
@@ -605,3 +607,16 @@ export function standing(fields: Fields): string {
  */
 export const hrOrFounder = (user: { isHR?: boolean; isSuperAdmin?: boolean; designation?: string }) =>
   user.isHR === true || (user.isSuperAdmin === true && /founder/i.test(user.designation ?? ""));
+
+/**
+ * Who reviews an assignment: its reviewer, or with none picked, its next step owner (HR has named the
+ * person who looks at the work there). "" with neither.
+ */
+export function reviewerOf(fields: Fields): string {
+  const pick = (key: string) => (typeof fields[key] === "string" ? (fields[key] as string) : "");
+  return pick("reviewer") || pick("nextStepOwner");
+}
+
+/** What a reviewer can decide on an assignment, as the decision field stores it. */
+export const REVIEW_DECISIONS = ["Shortlisted", "Rework", "Rejected"] as const;
+export type ReviewDecision = (typeof REVIEW_DECISIONS)[number];

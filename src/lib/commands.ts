@@ -68,6 +68,7 @@ const RECRUIT_WORDS: Record<string, string[]> = {
   "/recruitment/t/pipeline": ["shortlist", "hiring round", "pipeline"],
   "/recruitment/t/interviews": ["interview", "schedule"],
   "/recruitment/t/assignments": ["test", "task"],
+  "/recruitment/mine": ["review", "assignment", "interview", "feedback", "mine"],
   "/recruitment/t/offers": ["offer letter", "joining", "ctc", "salary"],
   "/recruitment/t/onboarding": ["joining", "documents", "new joiner"],
   "/recruitment/meetings": ["echo", "notes"],
