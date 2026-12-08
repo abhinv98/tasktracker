@@ -1,8 +1,9 @@
 // Recruitment's places. The sidebar shows one line per section; a section with
 // several screens shows them as tabs across the top (recruitment/layout.tsx).
-// `fullOnly` is HR and super admins; the backend checks the same.
+// `fullOnly` is HR and super admins; the backend checks the same. `notFull` is everyone else: HR and
+// super admins work from the full lists instead.
 
-type Tab = { label: string; href: string; fullOnly?: boolean };
+type Tab = { label: string; href: string; fullOnly?: boolean; notFull?: boolean };
 export type Section = Tab & { tabs?: Tab[]; also?: RegExp };
 
 export const RECRUIT_SECTIONS: Section[] = [
@@ -17,8 +18,8 @@ export const RECRUIT_SECTIONS: Section[] = [
     ],
     also: /^\/recruitment\/\d+$/,
   },
-  // The interviews someone takes and the assignments they review: for anyone named on one.
-  { label: "Interviews & assignments", href: "/recruitment/mine" },
+  // The interviews someone takes and the assignments they review, for those who do not see the full lists.
+  { label: "Assigned to me", href: "/recruitment/mine", notFull: true },
   {
     // Hiring rounds and the candidates in them, on one screen.
     label: "Candidates",

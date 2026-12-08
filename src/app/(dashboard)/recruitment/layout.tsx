@@ -16,10 +16,13 @@ export default function RecruitmentLayout({ children }: { children: React.ReactN
   // Someone hiring for a few positions has those positions and nothing else here: any other address lands on them.
   const router = useRouter();
   const away = !forEveryone(pathname) && !full;
+  // Assigned to me is for those without the full lists; HR and super admins have them.
+  const listed = full && pathname === "/recruitment/mine";
   useEffect(() => {
     if (away && me) router.replace("/recruitment/applicants");
-  }, [away, me, router]);
-  if (away) return null;
+    if (listed) router.replace("/recruitment/t/assignments");
+  }, [away, listed, me, router]);
+  if (away || listed) return null;
   return (
     <>
       {/* Its line is drawn inside the bar, under the tabs, so the current tab's underline covers it and nothing reaches past the bar's edge: a bar that scrolls sideways would otherwise scroll up and down by that pixel too. */}

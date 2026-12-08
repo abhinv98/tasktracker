@@ -10,7 +10,7 @@ import { todayIST } from "@/lib/hrHealth";
 /**
  * Candidates' assignments that are in and wait for this person's review, beside Your interviews. Shown to
  * any staff member HR makes a reviewer, whether or not they can open Recruitment; hidden when none wait.
- * Review opens the assignment on Interviews & assignments with the form ready.
+ * Review opens the assignment on Assigned to me with the form ready.
  */
 export function MyReviews() {
   const data = useQuery(api.recruitReview.mine);

@@ -280,7 +280,7 @@ export const NAV_COMMANDS: NavCommand[] = [
       icon: UserSearch,
       keywords: ["recruitment", "hiring", ...(RECRUIT_WORDS[t.href] ?? [])],
       hint: "Recruitment",
-      visible: (u: CommandUser) => (runsRecruitment(u) ? true : canRecruit(u) && forEveryone(t.href)),
+      visible: (u: CommandUser) => (runsRecruitment(u) ? !t.notFull : canRecruit(u) && forEveryone(t.href)),
     }))
   ),
 ];

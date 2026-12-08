@@ -519,8 +519,8 @@ async function offNote(ctx: MutationCtx, fields: Fields, by: Id<"users">, what: 
 
 /**
  * An assignment's reviewer (reviewerOf: the reviewer, else the next step owner) hears in the app when it is
- * given to them, and when the candidate's work comes in, unless they did it themselves. The note opens their
- * Interviews & assignments page on it, where they give their decision.
+ * given to them, and when the candidate's work comes in, unless they did it themselves. The note opens the
+ * assignment where they give their decision: Assigned to me, or the Assignments list for HR.
  */
 async function tellReviewer(ctx: MutationCtx, id: Id<"hrRecords">, before: Fields, after: Fields, by: Id<"users">) {
   const reviewer = ctx.db.normalizeId("users", reviewerOf(after));
@@ -538,7 +538,8 @@ async function tellReviewer(ctx: MutationCtx, id: Id<"hrRecords">, before: Field
     message: text(after, "submission")
       ? `${task} is in.${day("reviewDue") ? ` Review it by ${day("reviewDue")}.` : ""} Their work: ${text(after, "submission")}`
       : `${task} is with them${day("submissionDue") ? `, due back by ${day("submissionDue")}` : ""}. You will hear here when it comes in.`,
-    link: `/recruitment/mine?open=${id}`,
+    // HR and super admins review from the Assignments list; anyone else from Assigned to me.
+    link: (await ctx.db.get(reviewer).then((u) => u?.isHR === true || u?.isSuperAdmin === true)) ? `/recruitment/t/assignments?open=${id}` : `/recruitment/mine?open=${id}`,
     triggeredBy: by,
     read: false,
     createdAt: Date.now(),

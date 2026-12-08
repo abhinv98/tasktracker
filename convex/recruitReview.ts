@@ -7,10 +7,11 @@ import { today } from "./lib/candidates";
 import { REVIEW_DECISIONS, reviewerOf, type Fields } from "./lib/hrTrackers";
 import { feedbackGiven, interviewCard, saidOn } from "./hrOps";
 
-// Interviews & assignments (/recruitment/mine): what one staff member has been
-// named on in recruitment. The interviews they take and the assignments they
-// review, whether or not they can open the rest of Recruitment, and their
-// decision on an assignment, which goes to HR.
+// Assigned to me (/recruitment/mine): what one staff member has been named on
+// in recruitment. The interviews they take and the assignments they review,
+// whether or not they can open the rest of Recruitment, and their decision on an
+// assignment, which goes to HR. HR and super admins work from the full
+// Interviews and Assignments lists instead, so it is not theirs.
 
 const text = (fields: Fields, key: string) => (typeof fields[key] === "string" ? (fields[key] as string) : "");
 
@@ -20,6 +21,8 @@ async function staff(ctx: QueryCtx): Promise<Doc<"users"> | null> {
   const me = id ? await ctx.db.get(id) : null;
   return me && me.role !== "client" && me.isReviewer !== true ? me : null;
 }
+/** HR or a super admin: they see every interview and assignment on the full lists. */
+const runsRecruitment = (me: Doc<"users">) => me.isHR === true || me.isSuperAdmin === true;
 
 const rows = (ctx: QueryCtx, tracker: "interviews" | "assignments") =>
   ctx.db
@@ -75,7 +78,7 @@ export const mine = query({
   args: {},
   handler: async (ctx) => {
     const me = await staff(ctx);
-    if (!me) return null;
+    if (!me || runsRecruitment(me)) return null;
     const interviews = (await rows(ctx, "interviews")).filter((r) => r.fields.interviewer === me._id && text(r.fields, "status") !== "Cancelled");
     const assignments = (await rows(ctx, "assignments")).filter((r) => reviewerOf(r.fields) === me._id);
     const when = (f: Fields) => `${text(f, "date")} ${text(f, "time")}`;
@@ -111,7 +114,7 @@ export const myCount = query({
   args: {},
   handler: async (ctx) => {
     const me = await staff(ctx);
-    if (!me) return { any: false, open: 0 };
+    if (!me || runsRecruitment(me)) return { any: false, open: 0 };
     const interviews = (await rows(ctx, "interviews")).filter((r) => r.fields.interviewer === me._id);
     const assignments = (await rows(ctx, "assignments")).filter((r) => reviewerOf(r.fields) === me._id);
     return {

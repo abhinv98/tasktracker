@@ -127,6 +127,8 @@ interface NavCategory {
     recruitOnly?: boolean;
     /** Inside recruitment: HR and super admins only, not delegates. */
     recruitFullOnly?: boolean;
+    /** Inside recruitment: everyone but HR and super admins. */
+    recruitNotFull?: boolean;
     /** Is this the current place? For an item that stands for several pages (its tabs). */
     active?: (path: string) => boolean;
     /** Active on its own address only, not on the pages beneath it. */
@@ -293,6 +295,7 @@ const RECRUITMENT_NAV: NavCategory[] = [
       href: s.href,
       label: s.label,
       recruitFullOnly: s.fullOnly,
+      recruitNotFull: s.notFull,
       active: (path: string) => inSection(s, path),
     })),
   },
@@ -329,8 +332,8 @@ export function Sidebar({ user, open, onClose }: SidebarProps) {
         ? REVIEWER_NAV
         : user.isHR === true ? HR_NAV : role === "admin" ? ADMIN_NAV : EMPLOYEE_NAV;
   const withWork: NavCategory[] =
-    recruitWork?.any && baseNav !== RECRUITMENT_NAV && baseNav !== REVIEWER_NAV
-      ? baseNav.map((cat, i) => (i === 0 ? { ...cat, items: [...cat.items, { href: "/recruitment/mine", label: "Interviews & assignments" }] } : cat))
+    recruitWork?.any && !recruitFull && baseNav !== RECRUITMENT_NAV && baseNav !== REVIEWER_NAV
+      ? baseNav.map((cat, i) => (i === 0 ? { ...cat, items: [...cat.items, { href: "/recruitment/mine", label: "Assigned to me" }] } : cat))
       : baseNav;
   const nav: NavCategory[] = withWork
     .map((cat) => ({
@@ -343,7 +346,8 @@ export function Sidebar({ user, open, onClose }: SidebarProps) {
           i.href !== "/recruitment" &&
           // The profile is under the account menu at the top right.
           i.href !== "/profile" &&
-          (!i.recruitFullOnly || recruitFull)
+          (!i.recruitFullOnly || recruitFull) &&
+          (!i.recruitNotFull || !recruitFull)
       ),
     }))
     .filter((cat) => cat.items.length > 0);

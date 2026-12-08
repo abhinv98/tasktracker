@@ -15,7 +15,7 @@ import { webLink } from "@/convex/lib/links";
 import { todayIST } from "@/lib/hrHealth";
 
 /**
- * Interviews & assignments: what HR has named this person on. The assignments they review (the work, the
+ * Assigned to me: what HR has named this person on, for anyone without the full Interviews and Assignments lists. The assignments they review (the work, the
  * brief, and their decision, which goes to HR) and the interviews they take (the way in, and the feedback
  * page). Anyone on staff can open it; it shows only their own. A notification about an assignment opens it
  * here with ?open=<id>, the review form ready.
@@ -65,8 +65,8 @@ function MyRecruitWork() {
   if (data === undefined) {
     return (
       <div className="p-4 sm:p-6 lg:p-8">
-        <PageHeader title="Interviews & assignments" />
-        <SkeletonList rows={4} what="your interviews and assignments" />
+        <PageHeader title="Assigned to me" />
+        <SkeletonList rows={4} what="what is assigned to you" />
       </div>
     );
   }
@@ -77,8 +77,8 @@ function MyRecruitWork() {
 
   return (
     <div className="p-4 sm:p-6 lg:p-8">
-      <PageHeader title="Interviews & assignments" subtitle="The assignments you review and the interviews you take. What you decide goes straight to HR." />
-      <div className="flex max-w-4xl flex-col gap-4">
+      <PageHeader title="Assigned to me" subtitle="The assignments you review and the interviews you take. What you decide goes straight to HR." />
+      <div className="flex flex-col gap-4">
         <Panel title="Assignments to review" count={toReview || undefined}>
           {assignments.length === 0 ? (
             <PanelEmpty>No assignments yet. When HR makes you the reviewer of one, it shows here and you get a notification.</PanelEmpty>
@@ -153,25 +153,27 @@ function AssignmentRow({ a, today, start }: { a: Assignment; today: string; star
   }
 
   return (
-    <li ref={here} className={`px-4 py-3 ${start ? "bg-[var(--bg-primary)]" : ""}`}>
-      <div className="flex flex-wrap items-start gap-x-3 gap-y-1">
+    <li ref={here} className={`px-4 py-2.5 ${start ? "bg-[var(--bg-primary)]" : ""}`}>
+      <div className="flex items-center gap-3">
         <div className="min-w-0 flex-1">
-          <p className="text-[14px] font-medium text-[var(--text-primary)]">
+          <p className="truncate text-[14px] font-medium text-[var(--text-primary)]">
             {a.candidate}
             {a.role && <span className="font-normal text-[var(--text-muted)]"> · {a.role}</span>}
           </p>
-          <p className="text-[12px] tabular-nums text-[var(--text-muted)]">{when.join(" · ")}</p>
+          <p className="truncate text-[12px] tabular-nums text-[var(--text-muted)]">{when.join(" · ")}</p>
+          <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1">
+            {a.submission ? <Out href={a.submission} label="Their work" /> : a.form && <Out href={a.form} label="Submissions sheet" />}
+            {a.link && <Out href={a.link} label="The assignment" />}
+            {a.resume && <Out href={a.resume} label="Resume" />}
+          </div>
         </div>
         <HealthBadge label={status} />
+        {!open && (
+          <button type="button" onClick={edit} className={`${BUTTON} ${!a.decided && a.submission ? PRIMARY : QUIET}`}>
+            {a.decided ? "Change" : "Review"}
+          </button>
+        )}
       </div>
-
-      <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1">
-        {a.submission ? <Out href={a.submission} label="Their work" /> : a.form && <Out href={a.form} label="Submissions sheet" />}
-        {a.link && <Out href={a.link} label="The assignment" />}
-        {a.resume && <Out href={a.resume} label="Resume" />}
-      </div>
-
-      {a.notes && <p className="mt-1.5 whitespace-pre-wrap text-[12px] text-[var(--text-secondary)]">HR notes: {a.notes}</p>}
 
       {a.decided && !open && (
         <div className="mt-2 rounded-control bg-[var(--bg-primary)] px-3 py-2 text-[13px] text-[var(--text-primary)]">
@@ -181,19 +183,13 @@ function AssignmentRow({ a, today, start }: { a: Assignment; today: string; star
             {a.reviewedDate && <span className="text-[var(--text-muted)]"> · {fmtDate(a.reviewedDate, today)}</span>}
           </p>
           {a.feedback && <p className="mt-1 whitespace-pre-wrap">{a.feedback}</p>}
-          <button type="button" onClick={edit} className="mt-1 text-[12px] font-medium text-[var(--text-muted)] underline-offset-2 hover:text-[var(--text-primary)] hover:underline">
-            Change it
-          </button>
         </div>
       )}
 
-      {!a.decided && !open && (
-        <div className="mt-2 flex flex-wrap items-center gap-2">
-          <button type="button" onClick={edit} className={`${BUTTON} ${a.submission ? PRIMARY : QUIET}`}>
-            Review
-          </button>
-          {!a.submission && <span className="text-[12px] text-[var(--text-muted)]">Their work is not in yet. You will get a notification when HR adds it.</span>}
-        </div>
+      {a.notes && <p className="mt-2 whitespace-pre-wrap text-[12px] text-[var(--text-secondary)]">HR notes: {a.notes}</p>}
+
+      {!a.decided && !a.submission && !open && (
+        <p className="mt-1 text-[12px] text-[var(--text-muted)]">Their work is not in yet. You will get a notification when HR adds it.</p>
       )}
 
       {open && (
