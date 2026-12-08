@@ -13,6 +13,7 @@ import {
   Eye,
   X,
 } from "lucide-react";
+import { isFinished } from "@/convex/lib/taskDone";
 const TH = "px-4 py-2.5 text-left font-medium text-[12px] text-[var(--text-muted)]";
 
 function fmt(ts: number | null): string {
@@ -107,7 +108,7 @@ export default function MyTasksPage() {
   const matches = (t: any) => {
     if (statusFilter && t.status !== statusFilter) return false;
     if (brandFilter && t.brandId !== brandFilter) return false;
-    if (hidingDone && t.status === "done") return false;
+    if (hidingDone && isFinished(t.status)) return false;
     if (scope === "changes" && !changes.has(t._id)) return false;
     if (scope === "review" && !t.needsReview) return false;
     if (s) {
@@ -145,7 +146,7 @@ export default function MyTasksPage() {
   // "of N" is for rows the filters removed. Finished tasks tucked away by
   // "Hide done" don't count: "12 of 211" read as 199 open tasks gone missing.
   const countLabel = (shown: number, all: { status: string }[]) => {
-    const total = hidingDone ? all.filter((t) => t.status !== "done").length : all.length;
+    const total = hidingDone ? all.filter((t) => !isFinished(t.status)).length : all.length;
     return shown !== total ? `${shown} of ${total}` : `${shown}`;
   };
 

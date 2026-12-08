@@ -4,6 +4,7 @@ import { v } from "convex/values";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { canViewTask } from "./lib/guards";
+import { isFinished } from "./lib/taskDone";
 
 /** A task's time is read only by someone who may open the task: an HR task's is HR's. */
 async function mayReadTask(ctx: QueryCtx, taskId: Id<"tasks">) {
@@ -17,7 +18,7 @@ async function mayReadTask(ctx: QueryCtx, taskId: Id<"tasks">) {
 async function assertCanLogTime(ctx: MutationCtx, userId: Id<"users">, taskId: Id<"tasks">) {
   const task = await ctx.db.get(taskId);
   if (!task) throw new Error("Task not found");
-  if (task.status === "done") throw new Error("This task is already done");
+  if (isFinished(task.status)) throw new Error("This task is already done");
   // A brief on hold has its timers stopped and takes no submissions; it takes no new time either.
   const brief = await ctx.db.get(task.briefId);
   if (brief?.status === "on_hold" || brief?.status === "archived") throw new Error("This brief is on hold");

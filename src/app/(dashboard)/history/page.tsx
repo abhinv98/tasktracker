@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { flushSync } from "react-dom";
 import { briefTypeLabel } from "@/lib/briefTypes";
+import { isFinished } from "@/convex/lib/taskDone";
 
 const DELIVERABLE_STATUS: Record<string, { label: string; variant: "neutral" | "employee" | "danger" }> = {
   pending: { label: "Pending", variant: "neutral" },
@@ -139,7 +140,7 @@ export default function HistoryPage() {
   const totalBriefs = history?.reduce((s, g) => s + g.briefs.length, 0) ?? 0;
   const totalTasks = history?.reduce((s, g) => s + g.briefs.reduce((bs, b) => bs + b.tasks.length, 0), 0) ?? 0;
   const completedTasks = history?.reduce(
-    (s, g) => s + g.briefs.reduce((bs, b) => bs + b.tasks.filter((t) => t.status === "done").length, 0),
+    (s, g) => s + g.briefs.reduce((bs, b) => bs + b.tasks.filter((t) => isFinished(t.status)).length, 0),
     0
   ) ?? 0;
   const totalDeliverables = history?.reduce(
@@ -208,7 +209,7 @@ export default function HistoryPage() {
         {(history ?? []).map((brandGroup) => {
           const isBrandOpen = expandedBrands.has(brandGroup.brand._id);
           const brandTasks = brandGroup.briefs.reduce((s, b) => s + b.tasks.length, 0);
-          const brandDone = brandGroup.briefs.reduce((s, b) => s + b.tasks.filter((t) => t.status === "done").length, 0);
+          const brandDone = brandGroup.briefs.reduce((s, b) => s + b.tasks.filter((t) => isFinished(t.status)).length, 0);
 
           return (
             <div key={brandGroup.brand._id}>
@@ -241,7 +242,7 @@ export default function HistoryPage() {
                 <div className="border-t border-[var(--border-subtle)]">
                   {brandGroup.briefs.map((brief) => {
                     const isBriefOpen = expandedBriefs.has(brief._id);
-                    const briefDone = brief.tasks.filter((t) => t.status === "done").length;
+                    const briefDone = brief.tasks.filter((t) => isFinished(t.status)).length;
 
                     return (
                       <div key={brief._id} className="border-b border-[var(--border-subtle)] last:border-b-0">

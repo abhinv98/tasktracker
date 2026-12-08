@@ -58,7 +58,10 @@ export async function applyClientApproval(
   const task = await ctx.db.get(deliverable.taskId);
   if (!task) return null;
 
-  await ctx.db.patch(task._id, { status: "done", completedAt: Date.now() });
+  // On a content calendar the client's yes is Client approved: Done is when the post goes live.
+  // Elsewhere their yes closes the task.
+  const calendar = (await ctx.db.get(task.briefId))?.briefType === "content_calendar";
+  await ctx.db.patch(task._id, { status: calendar ? "client-approved" : "done", completedAt: task.completedAt ?? Date.now() });
   await stopTaskTimers(ctx, task._id);
   await syncSingleTaskBriefStatus(ctx, task.briefId, "done");
   // Client-facing tasks skip the cascade in finalizeApprovedDeliverable, so
@@ -131,7 +134,7 @@ export async function applyClientChangesRequested(
   const task = await ctx.db.get(deliverable.taskId);
   if (!task) return null;
 
-  await ctx.db.patch(task._id, { status: "in-progress" });
+  await ctx.db.patch(task._id, { status: "in-progress", completedAt: undefined });
   await syncSingleTaskBriefStatus(ctx, task.briefId);
   await syncBriefStatusFromTasks(ctx, task.briefId);
 

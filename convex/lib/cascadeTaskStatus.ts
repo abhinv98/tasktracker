@@ -34,14 +34,16 @@ export async function cascadeDoneToChildren(
 
   for (const child of children) {
     if (child.status !== "done") {
+      // Client approved was already finished for its assignee: it keeps its date and is not told again.
+      const finished = child.status === "client-approved";
       await ctx.db.patch(child._id, {
         status: "done",
-        completedAt: now,
+        completedAt: finished ? (child.completedAt ?? now) : now,
       });
       await stopTaskTimers(ctx, child._id);
       cascaded.push(child._id);
 
-      if (triggeredByUserId && child.assigneeId !== triggeredByUserId) {
+      if (!finished && triggeredByUserId && child.assigneeId !== triggeredByUserId) {
         await ctx.db.insert("notifications", {
           recipientId: child.assigneeId,
           type: "task_status_changed",

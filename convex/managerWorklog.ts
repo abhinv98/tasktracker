@@ -6,6 +6,7 @@ import { Id } from "./_generated/dataModel";
 import { tagForOversight } from "./lib/tagForOversight";
 import { stopTaskTimers } from "./lib/stopTaskTimers";
 import { istDate } from "./lib/slots";
+import { isFinished } from "./lib/taskDone";
 
 // ── Manager Worklog ────────────────────────────────────────────
 // A brand/account manager logs, per brand per day, what they did.
@@ -422,7 +423,7 @@ export const rollWorklogDeadlines = internalMutation({
       }
       const task = await ctx.db.get(e.linkedTaskId);
       if (!task) continue;
-      if (task.status === "done") continue;
+      if (isFinished(task.status)) continue;
       if (task.deadline == null) continue;
       // Only roll if the deadline has actually elapsed.
       if (task.deadline >= todayStart) continue;
@@ -586,7 +587,7 @@ export const getManagerWorklogDay = query({
     // responsibility): pending / in-progress / review, non-archived brief.
     const allUsers = await ctx.db.query("users").collect();
     const userMap = new Map(allUsers.map((u) => [u._id, u]));
-    const OPEN = new Set(["pending", "in-progress", "review", "client-approved"]);
+    const OPEN = new Set(["pending", "in-progress", "review"]);
     const supervising = allTasks
       .filter(
         (t) =>

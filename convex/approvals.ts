@@ -18,6 +18,7 @@ import { resolveCalendarTaskTeam, saveSubmittedCopy } from "./contentCalendar";
 import { canViewTask } from "./lib/guards";
 import { tagForOversight } from "./lib/tagForOversight";
 import type { Doc, Id } from "./_generated/dataModel";
+import { isFinished } from "./lib/taskDone";
 
 // One click is one review. A deliverable already sent back waits for its
 // resubmission; reviewing it again would notify and count the change twice.
@@ -34,7 +35,7 @@ function assertNote(note: string) {
 // and a request for changes not yet answered by a newer submission (that one
 // goes through review instead).
 function openClientFeedback(d: Doc<"deliverables">, task: Doc<"tasks"> | null, taskDeliverables: Doc<"deliverables">[]) {
-  if (d.status === "rejected" || !task || task.status === "done") return false;
+  if (d.status === "rejected" || !task || isFinished(task.status)) return false;
   if (d.clientStatus === "client_denied") return true;
   return d.clientStatus === "client_changes_requested" && !isDeliverableSettled(d, task, taskDeliverables);
 }
@@ -149,7 +150,7 @@ async function isTeamLeadOf(ctx: any, leadId: string, memberId: string) {
 // calendar Copy tab lets BMs submit copy they wrote). Closed tasks are
 // reopened through Request Changes, never by a fresh submission.
 async function assertCanSubmit(ctx: any, userId: Id<"users">, task: any, brief: any) {
-  if (task.status === "done") throw new Error("This task is already done");
+  if (isFinished(task.status)) throw new Error("This task is already done");
   // Handed-in work goes to a team lead's queue, and team leads are not part of
   // hiring. Notes and files on the task itself stay among the people who are.
   if (brief?.briefType === "recruitment") {
@@ -477,7 +478,7 @@ function forManager(
   myBrandIds: ReadonlySet<string>
 ) {
   if (d.submittedBy === userId || d.teamLeadStatus !== "approved" || d.status === "rejected") return false;
-  if (!task || task.status === "done") return false;
+  if (!task || isFinished(task.status)) return false;
   const sentToMe = d.teamLeadReviewNote === ASSIGNOR_ROUTE_NOTE && task.assignedBy === userId;
   return !!(brief?.brandId && myBrandIds.has(brief.brandId)) || sentToMe;
 }
@@ -521,7 +522,7 @@ async function teamLeadTabRows(ctx: QueryCtx, userId: Id<"users">) {
   const rows: Doc<"deliverables">[] = [];
   for (const d of waiting) {
     if (!awaitsTeamLead(d) || !memberIds.has(d.submittedBy) || d.submittedBy === userId) continue;
-    if ((await ctx.db.get(d.taskId))?.status !== "done") rows.push(d);
+    if (!isFinished((await ctx.db.get(d.taskId))?.status)) rows.push(d);
   }
   return rows;
 }
@@ -595,7 +596,7 @@ async function brandTabRows(ctx: QueryCtx, userId: Id<"users">, undecidedOnly = 
         const { task, brief } = await place(d);
         if (!task || !onMyBrand(brief)) continue;
         const siblings =
-          status === "client_changes_requested" && task.status !== "done"
+          status === "client_changes_requested" && !isFinished(task.status)
             ? await ctx.db.query("deliverables").withIndex("by_task", (q) => q.eq("taskId", task._id)).collect()
             : [];
         if (openClientFeedback(d, task, siblings)) clientFeedback.push(d);
@@ -735,7 +736,7 @@ export const listDeliverables = query({
         // History. Still open and sent back to you: yours to rework. A done
         // task settles it without reading its other deliverables.
         const sentBack = !!changeRequestOf(d);
-        const needSiblings = sentBack && !!task && task.status !== "done";
+        const needSiblings = sentBack && !!task && !isFinished(task.status);
         const settled = isDeliverableSettled(d, task, needSiblings ? await siblingsOf(d.taskId) : [], userId, brief);
 
         return {
@@ -946,7 +947,7 @@ export const listManagerDeliverables = query({
           if (sourceHandoffs.length > 0) {
             for (const h of sourceHandoffs) {
               const chainTask = await ctx.db.get(h.targetTaskId);
-              if (chainTask && chainTask.status !== "done") {
+              if (chainTask && !isFinished(chainTask.status)) {
                 hasIncompleteChainTasks = true;
                 break;
               }
@@ -1364,7 +1365,7 @@ export const submitDeliverable = mutation({
     const deliverableId = await ctx.db.insert("deliverables", insert as any);
     await saveSubmittedCopy(ctx, task, brief, userId, deliverableId, { creativeCopy, caption }, now);
 
-    if (task.status !== "done" && task.status !== "review") {
+    if (!isFinished(task.status) && task.status !== "review") {
       await ctx.db.patch(taskId, {
         status: "review",
         ...(!task.submittedForReviewAt ? { submittedForReviewAt: now } : {}),
@@ -1575,7 +1576,7 @@ export const teamLeadApprove = mutation({
     // AM's decision is authoritative — a late team-lead approval must NOT
     // re-inject this deliverable into the Brand Manager queue. Close the
     // deliverable straight through instead and stop here.
-    if (task && task.status === "done") {
+    if (task && isFinished(task.status)) {
       const closedNote =
         note ?? "Task already completed, auto-closed on team lead approval";
       await ctx.db.patch(deliverableId, {
@@ -1816,7 +1817,7 @@ export const submitDeliverableDirectToManager = mutation({
     await saveSubmittedCopy(ctx, task, brief, userId, deliverableId, { creativeCopy, caption }, Date.now());
 
     // Move task to review
-    if (task.status !== "done" && task.status !== "review") {
+    if (!isFinished(task.status) && task.status !== "review") {
       await ctx.db.patch(taskId, {
         status: "review",
         ...(!task.submittedForReviewAt ? { submittedForReviewAt: Date.now() } : {}),
@@ -1927,7 +1928,7 @@ export const submitDeliverableDirectToAssignor = mutation({
     });
     await saveSubmittedCopy(ctx, task, brief, userId, deliverableId, { creativeCopy, caption }, Date.now());
 
-    if (task.status !== "done" && task.status !== "review") {
+    if (!isFinished(task.status) && task.status !== "review") {
       await ctx.db.patch(taskId, {
         status: "review",
         ...(!task.submittedForReviewAt ? { submittedForReviewAt: Date.now() } : {}),
@@ -2172,7 +2173,7 @@ export const listMainAssigneePendingReviews = query({
       subTaskDeliverables.map(async (d) => {
         const subTask = tasks.find((t) => t._id === d.taskId);
         if (!subTask?.isHelper || !subTask.parentTaskId || !myTaskIds.has(subTask.parentTaskId)) return null;
-        if (subTask.status === "done") return null;
+        if (isFinished(subTask.status)) return null;
 
         const parentTask = tasks.find((t) => t._id === subTask.parentTaskId);
         const submitter = users.find((u) => u._id === d.submittedBy);
@@ -2227,7 +2228,7 @@ async function mainAssigneeTabRows(ctx: QueryCtx, userId: Id<"users">) {
     // Sent back later in the chain, it waits for the helper, not for you.
     if (d.submittedBy === userId || changeRequestOf(d)) continue;
     const subTask = await ctx.db.get(d.taskId);
-    if (!subTask?.isHelper || subTask.status === "done" || !subTask.parentTaskId) continue;
+    if (!subTask?.isHelper || isFinished(subTask.status) || !subTask.parentTaskId) continue;
     if ((await ctx.db.get(subTask.parentTaskId))?.assigneeId === userId) rows.push(d);
   }
   return rows;
@@ -2499,9 +2500,9 @@ export const rejectDeliverable = mutation({
       const updates: Record<string, any> = {
         changesCount: (task.changesCount ?? 0) + 1,
       };
-      if (task.status === "review" || task.status === "client-approved" || task.status === "done") {
+      if (task.status === "review" || isFinished(task.status)) {
         updates.status = "in-progress";
-        if (task.status === "done") updates.completedAt = undefined;
+        if (isFinished(task.status)) updates.completedAt = undefined;
       }
       await ctx.db.patch(deliverable.taskId, updates);
 
@@ -2544,7 +2545,7 @@ export const reassignAfterClientFeedback = mutation({
 
     const task = await ctx.db.get(taskId);
     if (!task) throw new Error("Task not found");
-    if (task.status === "done") throw new Error("This task is already done");
+    if (isFinished(task.status)) throw new Error("This task is already done");
 
     // The deliverable the client sent back. None left means it was already
     // sent back to the team, or reworked since: refuse, so one click is one send-back.
@@ -2867,7 +2868,7 @@ export const listHandoffCandidateTasks = query({
         return targetTasks
           .filter(
             (t): t is NonNullable<typeof t> =>
-              !!t && t.assigneeId === assigneeId && t.status !== "done"
+              !!t && t.assigneeId === assigneeId && !isFinished(t.status)
           )
           .map((t) => ({
             _id: t._id,
@@ -2888,7 +2889,7 @@ export const listHandoffCandidateTasks = query({
         .withIndex("by_assignee", (q) => q.eq("assigneeId", assigneeId))
         .collect();
       return allAssigned
-        .filter((t) => t.status !== "done")
+        .filter((t) => !isFinished(t.status))
         .map((t) => ({
           _id: t._id,
           title: t.title,
@@ -2909,7 +2910,7 @@ export const listHandoffCandidateTasks = query({
       .collect();
 
     return allAssigned
-      .filter((t) => t.status !== "done" && brandBriefIds.has(t.briefId as string))
+      .filter((t) => !isFinished(t.status) && brandBriefIds.has(t.briefId as string))
       .map((t) => ({
         _id: t._id,
         title: t.title,
@@ -3028,7 +3029,7 @@ export const handoffDeliverable = mutation({
       for (const h of existingHandoffs) {
         if (h.targetTeamId !== targetTeamId) continue;
         const t = await ctx.db.get(h.targetTaskId);
-        if (t && t.status !== "done") {
+        if (t && !isFinished(t.status)) {
           openSingleTaskHandoff = h;
           break;
         }
@@ -3123,7 +3124,7 @@ export const handoffDeliverable = mutation({
       if (chosen.briefId !== targetBriefId) {
         throw new Error("Task must belong to this brief");
       }
-      if (chosen.status === "done") {
+      if (isFinished(chosen.status)) {
         throw new Error("Cannot attach to a completed task");
       }
       targetTaskId = targetExistingTaskId;
@@ -3137,7 +3138,7 @@ export const handoffDeliverable = mutation({
       }
     } else if (existingHandoffForTeam && !forceNewHandoffTask) {
       const existingTask = await ctx.db.get(existingHandoffForTeam.targetTaskId);
-      if (existingTask && existingTask.status !== "done") {
+      if (existingTask && !isFinished(existingTask.status)) {
         targetTaskId = existingHandoffForTeam.targetTaskId;
         reusedHandoffTask = true;
         const existingLinks = existingTask.referenceLinks ?? [];

@@ -14,6 +14,7 @@ import { taskStatusMeta } from "@/lib/status";
 import ManagerWorklogPanel from "@/components/worklog/ManagerWorklogPanel";
 import OversightBoard from "@/components/oversight/OversightBoard";
 import { fieldClass, iconButtonClass } from "@/components/ui/classes";
+import { isFinished } from "@/convex/lib/taskDone";
 
 const LOAD_LABELS: Record<string, string> = {
   idle: "Idle",
@@ -325,7 +326,7 @@ function WorkLogPageInner() {
                       .map((task: any) => {
                       const statusInfo = taskStatusMeta(task.status);
                       const deadlineDate = task.deadline ? new Date(task.deadline) : null;
-                      const isTaskOverdue = deadlineDate && deadlineDate.getTime() < Date.now() && task.status !== "done" && task.status !== "review" && task.status !== "client-approved";
+                      const isTaskOverdue = deadlineDate && deadlineDate.getTime() < Date.now() && !isFinished(task.status) && task.status !== "review";
                       return (
                         <div
                           key={task._id}
@@ -569,7 +570,7 @@ function WorkLogPageInner() {
                                 if (!ts) return "-";
                                 return new Date(ts).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
                               };
-                              const isOverdue = task.deadline && task.deadline < Date.now() && task.status !== "done" && task.status !== "review" && task.status !== "client-approved";
+                              const isOverdue = task.deadline && task.deadline < Date.now() && !isFinished(task.status) && task.status !== "review";
                               return (
                                 <tr
                                   key={task._id}

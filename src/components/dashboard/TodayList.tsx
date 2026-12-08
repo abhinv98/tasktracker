@@ -6,6 +6,7 @@ import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { Panel, PanelEmpty, useToast } from "@/components/ui";
 import { taskStatusMeta, isTaskOverdue } from "@/lib/status";
+import { isFinished } from "@/convex/lib/taskDone";
 
 type TodayTask = {
   _id: string;
@@ -51,7 +52,7 @@ export function TodayList({
   const due = (tasks ?? [])
     .filter(
       (t) =>
-        t.status !== "done" &&
+        !isFinished(t.status) &&
         t.briefStatus !== "archived" &&
         !!t.deadline &&
         t.deadline <= weekAhead

@@ -20,6 +20,7 @@ import { MyReviews } from "@/components/dashboard/MyReviews";
 import { EchoNudge } from "@/components/dashboard/EchoNudge";
 import { TaskNavigator } from "@/components/TaskNavigator";
 import { X, ArrowRight, ChevronDown, ChevronRight, ClipboardCheck, AlertTriangle, Phone, Clock, Play, CalendarClock, UserX, CalendarOff, Trash2, Calendar, LayoutGrid, List as ListIcon, Inbox, Plus, RotateCcw, type LucideIcon } from "lucide-react";
+import { isFinished } from "@/convex/lib/taskDone";
 
 function getGreeting() {
   const hour = new Date().getHours();
@@ -92,7 +93,7 @@ function EmployeeTaskCard({
   const creatives: number = (task as { creativesRequired?: number }).creativesRequired ?? 0;
 
   return (
-    <Card className={task.status === "done" ? "opacity-60" : ""} onClick={() => onSelect(task._id)}>
+    <Card className={isFinished(task.status) ? "opacity-60" : ""} onClick={() => onSelect(task._id)}>
       <div className={compact ? "flex flex-col gap-2" : "flex justify-between items-start gap-3"}>
         <div className="min-w-0 flex-1">
           <h3 className="font-medium text-[14px] leading-snug text-[var(--text-primary)]">{task.title}</h3>
@@ -239,7 +240,7 @@ function EmployeeTaskViews({
   // (whatever the count) can't trigger it.
   const { celebrate } = useCelebrate();
   const prevOpenCount = useRef<number | null>(null);
-  const openCount = activeTasks.filter((t) => t.status !== "done").length;
+  const openCount = activeTasks.filter((t) => !isFinished(t.status)).length;
   useEffect(() => {
     const prev = prevOpenCount.current;
     if (prev !== null && prev > 0 && openCount === 0) {
@@ -256,7 +257,9 @@ function EmployeeTaskViews({
     done: [],
   };
   for (const task of activeTasks) {
-    if (grouped[task.status]) grouped[task.status].push(task);
+    // Client approved is the employee's work done: it goes with Done.
+    if (isFinished(task.status)) grouped.done.push(task);
+    else if (grouped[task.status]) grouped[task.status].push(task);
     else grouped.pending.push(task);
   }
 
@@ -539,7 +542,7 @@ function AdminDashboard() {
     0
   );
 
-  const adminActiveTasks = (tasks ?? []).filter((t) => t.status !== "done");
+  const adminActiveTasks = (tasks ?? []).filter((t) => !isFinished(t.status));
   const weekAgo = Date.now() - 7 * 86_400_000;
   const newBriefsThisWeek = scopedBriefs.filter((b) => b._creationTime > weekAgo && isActiveBrief(b)).length;
   const newBriefsHint = newBriefsThisWeek > 0 ? `${newBriefsThisWeek} new this week` : "None new this week";
@@ -1519,7 +1522,7 @@ function EmployeeDashboard() {
 
   const isHalted = overdueStatus && overdueStatus.length > 0;
   const nowMs = Date.now();
-  const myOpen = (tasks ?? []).filter((t) => t.status !== "done" && t.briefStatus !== "archived");
+  const myOpen = (tasks ?? []).filter((t) => !isFinished(t.status) && t.briefStatus !== "archived");
   // The overdue tasks Needs attention lists (not on hold, not already answered, brief still open).
   const myOverdue = (overdueStatus ?? []).length;
   // One row per task there: one sent back for changes shows as that, not again as overdue.

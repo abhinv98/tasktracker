@@ -1,5 +1,6 @@
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import type { Doc, Id } from "../_generated/dataModel";
+import { isFinished } from "./taskDone";
 
 /**
  * BM/Super-Admin override: when a task is force-marked "done" by an
@@ -265,7 +266,7 @@ function unansweredRequests(taskDeliverables: Deliverable[]): ChangeRequest[] {
 
 /** The task's latest request for changes that nobody has answered yet, or null. */
 export function openChangeRequest(task: Task | null, taskDeliverables: Deliverable[]): ChangeRequest | null {
-  if (!task || task.status === "done") return null;
+  if (!task || isFinished(task.status)) return null;
   const open = unansweredRequests(taskDeliverables);
   return open.length ? open[open.length - 1] : null;
 }
@@ -295,7 +296,7 @@ export function isDeliverableSettled(
   viewer?: Id<"users">,
   brief?: Doc<"briefs"> | null
 ): boolean {
-  if (!task || task.status === "done") return true;
+  if (!task || isFinished(task.status)) return true;
   if (brief === null || brief?.status === "archived") return true;
   const r = changeRequestOf(d);
   if (r) {
@@ -326,7 +327,7 @@ export async function myOpenChangeRequests(ctx: QueryCtx, userId: Id<"users">) {
     .query("tasks")
     .withIndex("by_assignee", (q) => q.eq("assigneeId", userId))
     .collect();
-  for (const t of assigned) if (t.status !== "done") tasks.set(t._id, t);
+  for (const t of assigned) if (!isFinished(t.status)) tasks.set(t._id, t);
   // ponytail: newest 200 submissions only; an open request on an older one, on a
   // task someone else holds, is missed. Index (submittedBy, submittedAt) if it matters.
   const submitted = await ctx.db
@@ -337,7 +338,7 @@ export async function myOpenChangeRequests(ctx: QueryCtx, userId: Id<"users">) {
   for (const d of submitted) {
     if (tasks.has(d.taskId) || !changeRequestOf(d)) continue;
     const t = await ctx.db.get(d.taskId);
-    if (t && t.status !== "done") tasks.set(t._id, t);
+    if (t && !isFinished(t.status)) tasks.set(t._id, t);
   }
 
   const out: { task: Task; brief: Doc<"briefs">; request: ChangeRequest }[] = [];
@@ -374,7 +375,7 @@ export async function myReworkTaskIds(ctx: QueryCtx, userId: Id<"users">): Promi
   for (const d of mine) {
     if (out.has(d.taskId) || !changeRequestOf(d)) continue;
     const task = await ctx.db.get(d.taskId);
-    if (!task || task.status === "done") continue;
+    if (!task || isFinished(task.status)) continue;
     const brief = await ctx.db.get(task.briefId);
     const dels = await ctx.db
       .query("deliverables")

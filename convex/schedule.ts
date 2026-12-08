@@ -3,6 +3,7 @@ import { mutation, query, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { v } from "convex/values";
 import { mayOpenBrief, openableTasks } from "./lib/openableTasks";
+import { isFinished } from "./lib/taskDone";
 
 // ─── Helpers ─────────────────────────────────
 function formatMinutes(m: number): string {
@@ -213,12 +214,12 @@ export const getUnscheduledTasks = query({
       .collect();
     const briefs = new Map(
       await Promise.all(
-        [...new Set(tasks.filter((t) => t.status !== "done").map((t) => t.briefId))].map(async (id) => [id, await ctx.db.get(id)] as const)
+        [...new Set(tasks.filter((t) => !isFinished(t.status)).map((t) => t.briefId))].map(async (id) => [id, await ctx.db.get(id)] as const)
       )
     );
 
     const open = tasks.filter((t) => {
-      if (t.status === "done") return false;
+      if (isFinished(t.status)) return false;
       const brief = briefs.get(t.briefId);
       // Paused (on-hold) briefs can't be worked on, so nothing to schedule.
       return brief && brief.status !== "archived" && brief.status !== "on_hold";
@@ -555,7 +556,7 @@ export const copyDay = mutation({
     for (const block of sourceBlocks) {
       if (block.taskId) {
         const task = await ctx.db.get(block.taskId);
-        if (task?.status === "done") {
+        if (isFinished(task?.status)) {
           skipped++;
           continue;
         }

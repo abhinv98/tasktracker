@@ -256,7 +256,8 @@ export const getOversightBoard = query({
           inRange(r.completedAt)
       );
     }
-    if (status) rows = rows.filter((r) => r.status === status);
+    // Done takes in Client approved: the work is finished either way.
+    if (status) rows = rows.filter((r) => r.status === status || (status === "done" && r.status === "client-approved"));
     if (brandId) rows = rows.filter((r) => r.brandId === brandId);
     if (assigneeId) rows = rows.filter((r) => r.assigneeId === assigneeId);
     if (managerId) rows = rows.filter((r) => r.managerId === managerId);
@@ -369,7 +370,7 @@ export const getOversightBoard = query({
         pending: rows.filter((r) => r.status === "pending").length,
         inProgress: rows.filter((r) => r.status === "in-progress").length,
         review: rows.filter((r) => r.status === "review").length,
-        done: rows.filter((r) => r.status === "done").length,
+        done: rows.filter((r) => r.status === "done" || r.status === "client-approved").length,
         onHold: rows.filter((r) => r.status === "on-hold").length,
       },
       filterOptions,

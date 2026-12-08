@@ -54,6 +54,7 @@ import { taskUsesCreativeSlots, taskCreativesTarget } from "@/lib/briefCreatives
 import { fieldBaseClass, iconButtonClass, iconButtonDangerClass } from "@/components/ui/classes";
 import { useConfirm } from "./ConfirmModal";
 import { ChangeRequestForm } from "./ChangeRequestForm";
+import { isFinished } from "@/convex/lib/taskDone";
 
 function parseDuration(str: string): number {
   const m = str.match(/^(\d+)(m|h|d)$/i);
@@ -304,11 +305,12 @@ export function TaskDetailModal({ taskId, onClose, autoEdit }: TaskDetailModalPr
   const isOverdue =
     task.deadline != null &&
     task.deadline < Date.now() &&
-    task.status !== "done" &&
+    !isFinished(task.status) &&
     task.status !== "review";
-  const isDelivered = task.status === "done";
+  const isDelivered = isFinished(task.status);
   const isBriefOnHold = brief?.status === "on_hold";
-  const isEditLocked = isDelivered || isOverdue;
+  // Client approved can still be corrected before it goes live.
+  const isEditLocked = task.status === "done" || isOverdue;
   const canUpdateStatus = (isAssignee || isAdmin) && !isDelivered && !isBriefOnHold;
   const canReassignTask =
     isAdmin ||
@@ -975,7 +977,7 @@ export function TaskDetailModal({ taskId, onClose, autoEdit }: TaskDetailModalPr
           <div className={SECTION}>
             <div className="flex items-center justify-between gap-3">
               <SectionHeader title="Daily summaries" count={dailySummaries?.length} className="" />
-              {isAssignee && task.status !== "done" && (
+              {isAssignee && !isFinished(task.status) && (
                 <Button
                   variant="secondary"
                   onClick={() => { setShowSummaryForm(!showSummaryForm); setSummaryDate(new Date().toLocaleDateString("en-CA")); setSummaryText(""); }}
@@ -1095,7 +1097,7 @@ export function TaskDetailModal({ taskId, onClose, autoEdit }: TaskDetailModalPr
           <TaskTimeSection
             taskId={taskId as Id<"tasks">}
             canLog={isAssignee || isAdmin}
-            taskDone={task.status === "done"}
+            taskDone={isFinished(task.status)}
           />
 
           {/* Sub-Tasks Section */}
@@ -1103,7 +1105,7 @@ export function TaskDetailModal({ taskId, onClose, autoEdit }: TaskDetailModalPr
             <div className={SECTION}>
               <div className="flex items-center justify-between gap-3">
                 <SectionHeader title="Sub-tasks" count={subTasks?.length} className="" />
-                {canAddHelper && task.status !== "done" && (
+                {canAddHelper && !isFinished(task.status) && (
                   <Button variant="secondary" onClick={() => setShowAddHelper(!showAddHelper)}>
                     <UserPlus className="h-3.5 w-3.5" />
                     Add Helper
@@ -1185,7 +1187,7 @@ export function TaskDetailModal({ taskId, onClose, autoEdit }: TaskDetailModalPr
                         </p>
                       </div>
                       <StatusBadge color={stStatus.dot} label={stStatus.label} className="shrink-0" />
-                      {canAddHelper && st.status !== "done" && (
+                      {canAddHelper && !isFinished(st.status) && (
                         <button
                           type="button"
                           onClick={() => setHelperToRemove({ id: st._id, name: st.assigneeName })}
@@ -1278,7 +1280,7 @@ export function TaskDetailModal({ taskId, onClose, autoEdit }: TaskDetailModalPr
                     : `${deliverables?.length ?? 0} deliverable${(deliverables?.length ?? 0) !== 1 ? "s" : ""} submitted`}
                 </p>
               </div>
-              {isAssignee && status !== "done" && !hiringTask && (
+              {isAssignee && !isFinished(status) && !hiringTask && (
                 <Button
                   variant="secondary"
                   onClick={() => {

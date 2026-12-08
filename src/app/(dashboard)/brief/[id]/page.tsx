@@ -21,6 +21,7 @@ import { RecruitmentBriefView } from "@/components/recruitment/RecruitmentBriefV
 import { BriefBrandPicker } from "@/components/MoveBriefToBrand";
 import { briefTypeLabel } from "@/lib/briefTypes";
 import { fieldBaseClass, iconButtonClass, iconButtonDangerClass } from "@/components/ui/classes";
+import { isFinished } from "@/convex/lib/taskDone";
 
 function parseDuration(str: string): number {
   const m = str.match(/^(\d+)(m|h|d)$/i);
@@ -148,7 +149,7 @@ function SingleTaskBriefView({ brief, tasks, tasksData, isAdmin, user, onOpenTas
   }
 
   const statusStyle = taskStatusMeta(task.status);
-  const isDelivered = task.status === "done";
+  const isDelivered = isFinished(task.status);
 
   return (
     <div className="flex-1 grid grid-cols-1 lg:grid-cols-2 gap-0 overflow-hidden">
@@ -176,7 +177,7 @@ function SingleTaskBriefView({ brief, tasks, tasksData, isAdmin, user, onOpenTas
                 Task done by employee
               </Badge>
             )}
-            {!isDelivered && task.status !== "done" && (() => {
+            {!isDelivered && (() => {
               const nextMap: Record<string, { status: "in-progress" | "review" | "done"; label: string }> = {
                 pending: { status: "in-progress", label: "In Progress" },
                 "in-progress": { status: "review", label: "Review" },
@@ -240,7 +241,7 @@ function SingleTaskBriefView({ brief, tasks, tasksData, isAdmin, user, onOpenTas
         <div>
           <div className="flex items-center justify-between gap-3 mb-2">
             <SectionHeader title="Sub-tasks" count={subTasks?.length} className="" />
-            {canAddHelper && task.status !== "done" && (
+            {canAddHelper && !isFinished(task.status) && (
               <Button variant="secondary" onClick={() => setShowAddHelper(!showAddHelper)}>
                 <UserPlus className="h-3.5 w-3.5" />
                 Add Helper
@@ -337,7 +338,7 @@ function SingleTaskBriefView({ brief, tasks, tasksData, isAdmin, user, onOpenTas
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     <StatusBadge color={taskStatusMeta(st.status).dot} label={taskStatusMeta(st.status).label} />
-                    {canAddHelper && st.status !== "done" && (
+                    {canAddHelper && !isFinished(st.status) && (
                       <button
                         type="button"
                         onClick={() => setHelperToRemove({ id: st._id, name: st.assigneeName })}
@@ -598,10 +599,11 @@ export default function BriefPage() {
     todo: filteredTasks.filter((t) => t.status === "pending"),
     "in-progress": filteredTasks.filter((t) => t.status === "in-progress"),
     review: filteredTasks.filter((t) => t.status === "review"),
-    done: filteredTasks.filter((t) => t.status === "done"),
+    done: filteredTasks.filter((t) => isFinished(t.status)),
   };
   const totalTasks = filteredTasks.length;
-  const doneTasks = tasksByStatus.done.length;
+  // Progress counts Done (live) only, as the brief list does; the Done column also holds Client approved.
+  const doneTasks = filteredTasks.filter((t) => t.status === "done").length;
   const progressPct = totalTasks > 0 ? Math.round((doneTasks / totalTasks) * 100) : 0;
 
   /** Auto-layout: topological layering (Kahn) of the connection graph into
@@ -1258,7 +1260,7 @@ export default function BriefPage() {
                             .flatMap((g) => g.members)
                             .find((m) => m.user._id === t.assigneeId)?.user;
                           const sm = taskStatusMeta(t.status);
-                          const overdue = t.deadline && t.deadline < Date.now() && t.status !== "done" && t.status !== "review" && t.status !== "client-approved";
+                          const overdue = t.deadline && t.deadline < Date.now() && !isFinished(t.status) && t.status !== "review";
                           return (
                             <tr
                               key={t._id}

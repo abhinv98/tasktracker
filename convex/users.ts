@@ -6,6 +6,7 @@ import { internalMutation, mutation, query } from "./_generated/server";
 import type { MutationCtx } from "./_generated/server";
 import { Id } from "./_generated/dataModel";
 import { v } from "convex/values";
+import { isFinished } from "./lib/taskDone";
 
 /** Shared user teardown (teams, notifications, auth sessions, user row). Used by deleteUser, clientUsers and internal migrations. */
 export async function removeUserAndCleanup(
@@ -364,7 +365,7 @@ export const deleteUser = mutation({
         .query("tasks")
         .withIndex("by_assignee", (q) => q.eq("assigneeId", targetUserId))
         .collect()
-    ).filter((t) => t.status !== "done");
+    ).filter((t) => !isFinished(t.status));
     if (openTasks.length > 0) {
       throw new Error(`Reassign this user's ${openTasks.length} open task(s) before deleting them`);
     }

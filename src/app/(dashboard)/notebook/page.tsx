@@ -32,6 +32,7 @@ import {
 import ManagerWorklogPanel from "@/components/worklog/ManagerWorklogPanel";
 import { iconButtonClass, iconButtonDangerClass } from "@/components/ui/classes";
 import { GoogleMeetingForm, MeetingMadeModal, type Made } from "@/components/meet/GoogleMeeting";
+import { isFinished } from "@/convex/lib/taskDone";
 
 const NOTE_COLORS = [
   { name: "Default", value: "" },
@@ -1384,7 +1385,7 @@ function WorklogTab() {
       ) : (
         <div className="space-y-3">
           {entries.map((e: any) => {
-            const isDone = e.isTask ? e.taskStatus === "done" : !!e.done;
+            const isDone = e.isTask ? isFinished(e.taskStatus) : !!e.done;
             const deadlineVal = e.taskDeadline
               ? new Date(e.taskDeadline).toLocaleDateString("en-CA") // local day, as it is saved (UTC gave the day before for an early time)
               : "";

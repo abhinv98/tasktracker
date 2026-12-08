@@ -3,6 +3,7 @@ import { query } from "./_generated/server";
 import { v } from "convex/values";
 import { Doc, Id } from "./_generated/dataModel";
 import { openableTasks } from "./lib/openableTasks";
+import { isFinished } from "./lib/taskDone";
 
 export const getEmployeeWorkLog = query({
   args: { date: v.string() }, // "YYYY-MM-DD"
@@ -196,7 +197,7 @@ export const getTaskManifest = query({
             ? allBrands.find((br) => br._id === brief.brandId)
             : null;
           const tasksInBrief = empTasks.filter((t) => t.briefId === bid);
-          const doneTasks = tasksInBrief.filter((t) => t.status === "done").length;
+          const doneTasks = tasksInBrief.filter((t) => isFinished(t.status)).length;
           return {
             briefId: brief._id,
             briefTitle: brief.title,
@@ -222,7 +223,7 @@ export const getTaskManifest = query({
         },
         briefs: empBriefs,
         totalTasks: empTasks.length,
-        completedTasks: empTasks.filter((t) => t.status === "done").length,
+        completedTasks: empTasks.filter((t) => isFinished(t.status)).length,
       };
     }).filter((e) => e.briefs.length > 0);
   },
@@ -256,13 +257,13 @@ export const getTeamMemberTasks = query({
     const activeTasks = await openableTasks(
       ctx,
       caller,
-      allTasks.filter((t) => activeBriefIds.has(t.briefId) && t.status !== "done")
+      allTasks.filter((t) => activeBriefIds.has(t.briefId) && !isFinished(t.status))
     );
 
     // Tasks this member delegated to others that they must supervise:
     // pending / in-progress / review, in a live brief (not on hold, completed
     // or archived), the same set the Team Load badge counts.
-    const OPEN = new Set(["pending", "in-progress", "review", "client-approved"]);
+    const OPEN = new Set(["pending", "in-progress", "review"]);
     const delegated = await ctx.db
       .query("tasks")
       .withIndex("by_assigned_by", (q) => q.eq("assignedBy", targetUserId))
@@ -384,7 +385,7 @@ export const getTeamLoadView = query({
         )
       )
         .flat()
-        .filter((t) => t.status !== "done")
+        .filter((t) => !isFinished(t.status))
     );
 
     return teams.map((team) => {
@@ -517,7 +518,7 @@ export const getEmployeeHistory = query({
       // A held brand's unfinished work is paused, not owed: keep it out of
       // the tracker. Its done tasks stay as real history.
       // Same for a brief that is itself on hold.
-      if ((brand?.onHold || brief.status === "on_hold") && task.status !== "done") continue;
+      if ((brand?.onHold || brief.status === "on_hold") && !isFinished(task.status)) continue;
 
       if (!brandGroups.has(brandId)) {
         brandGroups.set(brandId, {

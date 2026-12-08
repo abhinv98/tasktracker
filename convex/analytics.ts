@@ -1,6 +1,7 @@
 import { getAuthUserId } from "./lib/internalAuth";
 import { query } from "./_generated/server";
 import { openableBriefs, openableTasks } from "./lib/openableTasks";
+import { isFinished } from "./lib/taskDone";
 
 export const getDashboardAnalytics = query({
   args: {},
@@ -45,7 +46,7 @@ export const getDashboardAnalytics = query({
       tasksByStatus[t.status] = (tasksByStatus[t.status] || 0) + 1;
     }
 
-    const doneTasks = tasks.filter((t) => t.status === "done");
+    const doneTasks = tasks.filter((t) => isFinished(t.status));
     // "review" tasks are already submitted and awaiting approval — they
     // shouldn't count as overdue from the assignee's perspective. Tasks in
     // completed/archived briefs are closed too.
@@ -57,9 +58,8 @@ export const getDashboardAnalytics = query({
         t.deadline &&
         !closedBriefIds.has(t.briefId) &&
         t.deadline < Date.now() &&
-        t.status !== "done" &&
-        t.status !== "review" &&
-        t.status !== "client-approved"
+        !isFinished(t.status) &&
+        t.status !== "review"
     );
 
     // Avg completion time (for done tasks with completedAt)
@@ -76,7 +76,7 @@ export const getDashboardAnalytics = query({
     const employees = users.filter((u) => u.role === "employee");
     const employeeStats = await Promise.all(employees.map(async (emp) => {
       const empTasks = tasks.filter((t) => t.assigneeId === emp._id);
-      const empDone = empTasks.filter((t) => t.status === "done").length;
+      const empDone = empTasks.filter((t) => isFinished(t.status)).length;
       const empTimeEntries = (
         await ctx.db
           .query("timeEntries")

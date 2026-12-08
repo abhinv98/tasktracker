@@ -16,6 +16,7 @@ import { ensureSheetForMonth, canEditCalendarBrief, canViewBrandCalendar, moveEn
 import { autoHandoffIfNeeded, propagateResourcesToDownstreamTasks, tasksAwaitingMyReview } from "./approvals";
 import { parseArgs } from "util";
 import { normalizeDeadlineToEndOfDay } from "./lib/endOfDay";
+import { isFinished } from "./lib/taskDone";
 
 
 export const listTasksForBrief = query({
@@ -243,7 +244,7 @@ export const listMyWork = query({
           ...d,
           // Awaiting my review: work on it waits on me (not on a team lead, another manager or the client).
           needsReview: reviewIds.has(t._id),
-          isDone: t.status === "done",
+          isDone: isFinished(t.status),
         };
       })
       .sort((a, b) => {
@@ -259,7 +260,7 @@ export const listMyWork = query({
       counts: {
         assignedToMe: assignedToMe.length,
         assignedToMeOpen: assignedToMe.filter(
-          (t) => t.status !== "done"
+          (t) => !isFinished(t.status)
         ).length,
         supervising: supervising.length,
         supervisingOpen: supervising.filter((t) => !t.isDone).length,
@@ -770,18 +771,22 @@ export const updateTaskStatus = mutation({
       );
     }
 
+    // Client approved finishes the work as Done does (Done is when the post is live): it is closed for the
+    // assignee from then on, and going on to Done changes nothing more for them.
+    // (A task made Client approved before that meant finished has no completedAt: its effects run now.)
+    const finishing = isFinished(newStatus) && (!isFinished(task.status) || !task.completedAt);
     await ctx.db.patch(taskId, {
       status: newStatus,
       // Reopening a done task clears completedAt so worklogs stop counting it.
-      ...(newStatus === "done" ? { completedAt: Date.now() } : task.completedAt ? { completedAt: undefined } : {}),
+      ...(isFinished(newStatus) ? { completedAt: task.completedAt ?? Date.now() } : task.completedAt ? { completedAt: undefined } : {}),
       ...(newStatus === "review" && !task.submittedForReviewAt ? { submittedForReviewAt: Date.now() } : {}),
     });
-    if (newStatus === "done") await stopTaskTimers(ctx, taskId);
+    if (finishing) await stopTaskTimers(ctx, taskId);
 
     // If parent task is marked done, cascade to all descendant child tasks
     // (e.g. Content Calendar parent entry → [Copy] + [Design] children).
     // Helper is idempotent and recurses through already-done middle layers.
-    if (newStatus === "done") {
+    if (finishing) {
       // The newest work handed in, read before empty creative slots are filled
       // in: it is what a calendar post passes to the next team.
       const handedIn = task.handoffTargetTeamId
@@ -931,7 +936,7 @@ export const requestTaskRedo = mutation({
     const trimmedNote = note?.trim();
     if (!trimmedNote) throw new Error("A reason is required for redo");
     // A redo reopens a done task, once: a second click finds it open already.
-    if (task.status !== "done") throw new Error("This task was already reopened");
+    if (!isFinished(task.status)) throw new Error("This task was already reopened");
 
     // Reopen the task itself. A redo starts a fresh cycle, so clear the
     // stale overdue acknowledgements (otherwise the old overdue state
@@ -1092,7 +1097,7 @@ export const reassignTask = mutation({
         .query("tasks")
         .withIndex("by_parent", (q) => q.eq("parentTaskId", taskId))
         .collect();
-      if (kids.some((k) => k.isHelper && k.assigneeId === newAssigneeId && k.status !== "done")) {
+      if (kids.some((k) => k.isHelper && k.assigneeId === newAssigneeId && !isFinished(k.status))) {
         throw new Error("This person is a helper on this task. Remove them as helper first.");
       }
     }
@@ -1213,17 +1218,18 @@ export const bulkUpdateStatus = mutation({
       // Same on-hold freeze as updateTaskStatus.
       if (brief?.status === "on_hold" && user?.role !== "admin") continue;
 
+      const finishing = isFinished(newStatus) && (!isFinished(task.status) || !task.completedAt);
       await ctx.db.patch(taskId, {
         status: newStatus,
-        ...(newStatus === "done" ? { completedAt: Date.now() } : task.completedAt ? { completedAt: undefined } : {}),
+        ...(isFinished(newStatus) ? { completedAt: task.completedAt ?? Date.now() } : task.completedAt ? { completedAt: undefined } : {}),
         ...(newStatus === "review" && !task.submittedForReviewAt ? { submittedForReviewAt: Date.now() } : {}),
       });
-      if (newStatus === "done") await stopTaskTimers(ctx, taskId);
+      if (finishing) await stopTaskTimers(ctx, taskId);
 
       // Mirror updateTaskStatus: propagate "done" down to all descendants
       // and auto-approve deliverables on the whole tree when an admin is
       // doing a bulk override.
-      if (newStatus === "done") {
+      if (finishing) {
         await cascadeDoneToChildren(ctx, taskId, userId);
         await autoApproveDeliverablesForTaskTree(ctx, taskId, userId);
       }
@@ -1258,7 +1264,7 @@ export const createSubTask = mutation({
     if (parentBrief?.status === "on_hold" || parentTask.status === "on-hold") {
       throw new Error("This task is on hold. Resume it before adding helpers.");
     }
-    if (parentTask.status === "done") throw new Error("This task is already done");
+    if (isFinished(parentTask.status)) throw new Error("This task is already done");
     if (parentTask.assigneeId === args.assigneeId) {
       throw new Error("This person is already the main assignee");
     }
@@ -1266,7 +1272,7 @@ export const createSubTask = mutation({
       .query("tasks")
       .withIndex("by_parent", (q) => q.eq("parentTaskId", args.parentTaskId))
       .collect();
-    if (siblings.some((t) => t.isHelper && t.assigneeId === args.assigneeId && t.status !== "done")) {
+    if (siblings.some((t) => t.isHelper && t.assigneeId === args.assigneeId && !isFinished(t.status))) {
       throw new Error("This person is already a helper on this task");
     }
 
@@ -1532,9 +1538,8 @@ export const getOverdueHaltStatus = query({
       (t) =>
         t.deadline &&
         t.deadline < now &&
-        t.status !== "done" &&
+        !isFinished(t.status) &&
         t.status !== "review" &&
-        t.status !== "client-approved" &&
         // Paused work can't be acted on (updateTaskStatus rejects on-hold briefs).
         t.status !== "on-hold" &&
         t.overdueAcknowledged !== true
@@ -1683,7 +1688,7 @@ export const extendTaskDeadline = mutation({
  *  answered; its brief not completed, archived or on hold. */
 export function overdueForManager(t: Doc<"tasks">, brief: Doc<"briefs"> | null | undefined, now: number) {
   if (!t.deadline || t.deadline >= now || t.overdueAcknowledged === true) return false;
-  if (t.status === "done" || t.status === "review" || t.status === "client-approved" || t.status === "on-hold") return false;
+  if (isFinished(t.status) || t.status === "review" || t.status === "on-hold") return false;
   return brief?.status !== "completed" && brief?.status !== "archived" && brief?.status !== "on_hold";
 }
 
@@ -1827,7 +1832,7 @@ export const listActionNeededTasks = query({
 
     const actionTasks = allTasks.filter((t) => {
       if (!myBriefIds.has(t.briefId)) return false;
-      if (t.status === "done") return false;
+      if (isFinished(t.status)) return false;
       const noAssignee = !t.assigneeId;
       const noDeadline = t.deadline === undefined || t.deadline === null;
       return noAssignee || noDeadline;

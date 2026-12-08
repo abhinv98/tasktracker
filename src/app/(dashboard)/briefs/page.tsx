@@ -35,6 +35,7 @@ import { BRIEF_TYPE_LABELS, briefTypeLabel } from "@/lib/briefTypes";
 import { fieldClass } from "@/components/ui/classes";
 import { FilterTray, SearchField, StatChips, Tray } from "@/components/ui/Tray";
 import { MoveAllSuggested, MoveToBrandControls, useMoveToBrand } from "@/components/MoveBriefToBrand";
+import { isFinished } from "@/convex/lib/taskDone";
 
 /** Designing / copywriting only. */
 function showCreativesRequiredField(
@@ -1618,7 +1619,7 @@ function BriefSubRowsPanel({
               const assigneeName = assignee?.name ?? assignee?.email ?? "Unassigned";
               const dl = t.deadline;
               const taskOverdue =
-                dl && t.status !== "done" && dl < Date.now();
+                dl && !isFinished(t.status) && dl < Date.now();
               const statusMeta = taskStatusMeta(t.status);
               return (
                 <div

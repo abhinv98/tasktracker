@@ -1301,12 +1301,14 @@ export const updateBrief = mutation({
         const now = Date.now();
         for (const t of tasksInBrief) {
           if (t.status !== "done") {
+            // Client approved was already finished for its assignee: it keeps its date and is not told again.
+            const finished = t.status === "client-approved";
             await ctx.db.patch(t._id, {
               status: "done",
-              completedAt: now,
+              completedAt: finished ? (t.completedAt ?? now) : now,
             });
             await stopTaskTimers(ctx, t._id);
-            if (t.assigneeId !== userId) {
+            if (!finished && t.assigneeId !== userId) {
               await ctx.db.insert("notifications", {
                 recipientId: t.assigneeId,
                 type: "task_status_changed",
@@ -1805,7 +1807,7 @@ export const closeBrief = mutation({
     let closed = 0;
     for (const t of tasks) {
       if (t.status === "done") continue;
-      await ctx.db.patch(t._id, { status: "done", completedAt: now });
+      await ctx.db.patch(t._id, { status: "done", completedAt: t.status === "client-approved" ? (t.completedAt ?? now) : now });
       await stopTaskTimers(ctx, t._id);
       await autoApproveDeliverablesForTaskTree(ctx, t._id, userId);
       closed++;

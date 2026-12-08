@@ -70,6 +70,7 @@ import type * as lib_slots from "../lib/slots.js";
 import type * as lib_stopTaskTimers from "../lib/stopTaskTimers.js";
 import type * as lib_syncBriefStatus from "../lib/syncBriefStatus.js";
 import type * as lib_tagForOversight from "../lib/tagForOversight.js";
+import type * as lib_taskDone from "../lib/taskDone.js";
 import type * as lib_taskFlowResources from "../lib/taskFlowResources.js";
 import type * as managerWorklog from "../managerWorklog.js";
 import type * as meet from "../meet.js";
@@ -200,6 +201,7 @@ declare const fullApi: ApiFromModules<{
   "lib/stopTaskTimers": typeof lib_stopTaskTimers;
   "lib/syncBriefStatus": typeof lib_syncBriefStatus;
   "lib/tagForOversight": typeof lib_tagForOversight;
+  "lib/taskDone": typeof lib_taskDone;
   "lib/taskFlowResources": typeof lib_taskFlowResources;
   managerWorklog: typeof managerWorklog;
   meet: typeof meet;

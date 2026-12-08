@@ -20,6 +20,7 @@ import {
 import { taskStatusMeta } from "@/lib/status";
 import { PaginationFooter } from "@/components/ui/PaginationFooter";
 import { fieldClass, iconButtonClass } from "@/components/ui/classes";
+import { isFinished } from "@/convex/lib/taskDone";
 
 const ICON_BTN = iconButtonClass;
 const FIELD = fieldClass;
@@ -420,7 +421,7 @@ export default function OversightBoard() {
               pageRows.map((r) => {
                 const meta = taskStatusMeta(r.status);
                 const cfg = { color: meta.dot, label: meta.label };
-                const isDone = r.status === "done";
+                const isDone = isFinished(r.status);
                 const isOpen = expanded === r._id;
                 return (
                   <FragmentRow

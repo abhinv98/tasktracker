@@ -2,6 +2,7 @@ import { getAuthUserId } from "./lib/internalAuth";
 import { settleTeams } from "./lib/candidates";
 import { mutation, query } from "./_generated/server";
 import { v } from "convex/values";
+import { isFinished } from "./lib/taskDone";
 
 export const listTeams = query({
   args: {},
@@ -252,7 +253,7 @@ export const getTeamLeadBriefOverview = query({
                 (t) => t.briefId === briefId
               ).length;
               const doneCount = memberTasks.filter(
-                (t) => t.briefId === briefId && t.status === "done"
+                (t) => t.briefId === briefId && isFinished(t.status)
               ).length;
               return {
                 _id: brief._id,

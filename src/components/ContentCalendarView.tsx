@@ -26,6 +26,7 @@ import {
   RotateCcw,
 } from "lucide-react";
 import { fieldClass, iconButtonClass, iconButtonDangerClass } from "@/components/ui/classes";
+import { isFinished } from "@/convex/lib/taskDone";
 
 const PLATFORMS = [
   "Instagram",
@@ -162,7 +163,7 @@ function rowDeadlineInfo(task: {
   ];
 
   const incompleteWithDl = pieces.filter(
-    (p) => p.status !== "done" && p.dl != null
+    (p) => !isFinished(p.status) && p.dl != null
   ) as Array<{ status?: string; dl: number }>;
 
   if (incompleteWithDl.length === 0) {
@@ -2277,7 +2278,7 @@ export function ContentCalendarEntrySidebar({
 
         {/* Request Changes — entry-level. Reopens the parent calendar
             task when it has been marked done. */}
-        {viewingMain && task.status === "done" && (
+        {viewingMain && isFinished(task.status) && (
           <RequestChangesControl
             taskId={task._id}
             currentDeadlineMs={task.deadline ?? null}
@@ -2487,7 +2488,7 @@ export function ContentCalendarEntrySidebar({
         {/* Request Changes — appears whenever this Copy / Design task is
             done. Reopens the task, captures the iteration count, and
             prompts for a new deadline. */}
-        {teamView && task.status === "done" && (
+        {teamView && isFinished(task.status) && (
           <div>
             <RequestChangesControl
               taskId={task._id}

@@ -13,6 +13,7 @@ import {
 import { FilePreviewModal } from "@/components/ui/FilePreviewModal";
 import type { Id } from "@/convex/_generated/dataModel";
 import { fieldBaseClass } from "@/components/ui/classes";
+import { isFinished } from "@/convex/lib/taskDone";
 
 type TabType = "my" | "helper_reviews" | "team_approvals" | "brand_deliverables" | "history";
 
@@ -560,7 +561,7 @@ export default function DeliverablesPage() {
       <PageHeader
         title="Deliverables"
         actions={
-          (myTasks ?? []).some((t) => t.status !== "done") && (
+          (myTasks ?? []).some((t) => !isFinished(t.status)) && (
             <Button variant="primary" onClick={() => setShowSubmit(!showSubmit)}>
               Submit Deliverable
             </Button>
@@ -602,7 +603,7 @@ export default function DeliverablesPage() {
                 className={FIELD}
               >
                 <option value="">Select task...</option>
-                {myTasks?.filter((t) => t.status !== "done").map((t) => (
+                {myTasks?.filter((t) => !isFinished(t.status)).map((t) => (
                   <option key={t._id} value={t._id}>{t.title} ({t.briefName})</option>
                 ))}
               </select>
