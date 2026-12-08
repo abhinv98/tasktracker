@@ -8,7 +8,7 @@ import { ExternalLink } from "lucide-react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import type { FunctionReturnType } from "convex/server";
-import { Button, PageHeader, Panel, PanelEmpty, SkeletonList, Textarea, useToast } from "@/components/ui";
+import { Button, PageHeader, Panel, PanelEmpty, SegmentedTabs, SkeletonList, Textarea, useToast } from "@/components/ui";
 import { HealthBadge, fmtDate } from "@/components/recruitment/hrShared";
 import { REVIEW_DECISIONS, type ReviewDecision } from "@/convex/lib/hrTrackers";
 import { webLink } from "@/convex/lib/links";
@@ -61,6 +61,7 @@ function MyRecruitWork() {
   const data = useQuery(api.recruitReview.mine);
   const opened = useSearchParams().get("open");
   const today = todayIST();
+  const [show, setShow] = useState<"all" | "assignments" | "interviews">("all");
 
   if (data === undefined) {
     return (
@@ -77,8 +78,23 @@ function MyRecruitWork() {
 
   return (
     <div className="p-4 sm:p-6 lg:p-8">
-      <PageHeader title="Assigned to me" subtitle="The assignments you review and the interviews you take. What you decide goes straight to HR." />
+      <PageHeader
+        title="Assigned to me"
+        subtitle="The assignments you review and the interviews you take. What you decide goes straight to HR."
+        actions={
+          <SegmentedTabs
+            value={show}
+            onChange={setShow}
+            options={[
+              { value: "all", label: "All", count: assignments.length + interviews.length },
+              { value: "assignments", label: "Assignments", count: assignments.length },
+              { value: "interviews", label: "Interviews", count: interviews.length },
+            ]}
+          />
+        }
+      />
       <div className="flex flex-col gap-4">
+        {show !== "interviews" && (
         <Panel title="Assignments to review" count={toReview || undefined}>
           {assignments.length === 0 ? (
             <PanelEmpty>No assignments yet. When HR makes you the reviewer of one, it shows here and you get a notification.</PanelEmpty>
@@ -90,7 +106,9 @@ function MyRecruitWork() {
             </ul>
           )}
         </Panel>
+        )}
 
+        {show !== "assignments" && (
         <Panel title="Interviews" count={toDo || undefined}>
           {interviews.length === 0 ? (
             <PanelEmpty>No interviews yet. When HR makes you the interviewer, it shows here and on your dashboard.</PanelEmpty>
@@ -102,6 +120,7 @@ function MyRecruitWork() {
             </ul>
           )}
         </Panel>
+        )}
       </div>
     </div>
   );
@@ -169,7 +188,14 @@ function AssignmentRow({ a, today, start }: { a: Assignment; today: string; star
         </div>
         <HealthBadge label={status} />
         {!open && (
-          <button type="button" onClick={edit} className={`${BUTTON} ${!a.decided && a.submission ? PRIMARY : QUIET}`}>
+          // Their work has to be in before there is anything to review.
+          <button
+            type="button"
+            onClick={edit}
+            disabled={!a.decided && !a.submission}
+            title={!a.decided && !a.submission ? "Opens once their work is handed in" : undefined}
+            className={`${BUTTON} ${!a.decided && a.submission ? PRIMARY : QUIET} disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-white`}
+          >
             {a.decided ? "Change" : "Review"}
           </button>
         )}

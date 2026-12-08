@@ -145,6 +145,8 @@ export const review = mutation({
     if (!me || !row || row.tracker !== "assignments") throw new Error("Assignment not found");
     const full = (await recruitAccess(ctx))?.full === true;
     if (reviewerOf(row.fields) !== me._id && !full) throw new Error("This assignment is not yours to review");
+    // A reviewer reviews the work once it is in; HR can record a decision whenever.
+    if (!full && !text(row.fields, "submission") && !decided(row.fields)) throw new Error("Their work is not in yet. You will get a notification when HR adds it.");
     const note = feedback.trim();
     if (!note) throw new Error("Write a line or two on the work");
     if (note.length > 5000) throw new Error("Feedback is too long (5000 characters at most)");
