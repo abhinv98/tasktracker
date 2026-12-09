@@ -429,7 +429,7 @@ export const TRACKERS = {
       f("date", "Date", "date", { required: true, initial: "@today", ...col }),
       f("member", "HR team member", "user", { initial: "@me", ...col }),
       f("workstream", "Workstream", "select", {
-        options: ["Hiring", "Candidate", "Interview", "Assignment", "Offer", "Onboarding", "Interns", "Campus", "HR Project", "Brief task", "Admin"],
+        options: ["Hiring", "Candidate", "Interview", "Assignment", "Offer", "Background verification", "Onboarding", "Interns", "Campus", "HR Project", "Brief task", "Admin"],
         ...col,
       }),
       f("linkedId", "Linked req / project ID", "text"),
